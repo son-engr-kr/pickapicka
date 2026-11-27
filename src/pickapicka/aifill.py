@@ -51,7 +51,7 @@ from typing import Any
 import numpy as np
 
 from . import healing as healing_mod
-from . import modelstore
+from . import modelstore, onnxopts
 
 # The model file, its source and its pin live with the other optional models
 # (modelstore.PACKS["aifill"]); the editor downloads it, after saying so,
@@ -87,8 +87,7 @@ def _get_session():
     with _SESSION_LOCK:
         if _session is None:
             assert is_model_ready(), "the AI fill model is not downloaded"
-            import onnxruntime as ort
-            _session = ort.InferenceSession(str(model_path()), providers=["CPUExecutionProvider"])
+            _session = onnxopts.session(str(model_path()))
         return _session
 
 

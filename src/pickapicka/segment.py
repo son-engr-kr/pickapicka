@@ -39,7 +39,7 @@ from typing import Any, Callable
 import cv2
 import numpy as np
 
-from . import paths
+from . import onnxopts, paths
 
 # ----- the model ----------------------------------------------------------
 
@@ -128,12 +128,7 @@ def _get_session():
     global _session
     with _SESSION_LOCK:
         if _session is None:
-            import onnxruntime as ort
-            so = ort.SessionOptions()
-            so.log_severity_level = 3
-            _session = ort.InferenceSession(
-                str(ensure_model()), so, providers=["CPUExecutionProvider"],
-            )
+            _session = onnxopts.session(str(ensure_model()), log_severity=3)
     return _session
 
 

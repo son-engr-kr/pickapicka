@@ -151,7 +151,7 @@ from typing import Any
 
 import cv2
 import numpy as np
-from . import faceparams
+from . import faceparams, onnxopts
 from .reshape import CONTOUR_L, CONTOUR_R, EYE_RING_L, EYE_RING_R, SHAPE_KEYS, SHAPE_RANGE
 from .sliders import tenth
 
@@ -331,9 +331,7 @@ def _face_app():
     with _APP_LOCK:
         if _APP is not None:
             return _APP
-        from insightface.app import FaceAnalysis
-        app = FaceAnalysis(allowed_modules=["detection", "landmark_2d_106"],
-                           providers=["CPUExecutionProvider"])
+        app = onnxopts.face_analysis(["detection", "landmark_2d_106"])
         app.prepare(ctx_id=-1, det_size=(640, 640))
         _APP = app
         return _APP

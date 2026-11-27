@@ -11,7 +11,7 @@ from typing import Any
 import cv2
 import numpy as np
 
-from .. import imfile
+from .. import imfile, onnxopts
 
 DETECT_LONG_EDGE = 1600
 
@@ -21,11 +21,7 @@ _app = None
 def _get_app():
     global _app
     if _app is None:
-        from insightface.app import FaceAnalysis
-        _app = FaceAnalysis(
-            allowed_modules=["detection", "recognition"],
-            providers=["CPUExecutionProvider"],
-        )
+        _app = onnxopts.face_analysis(["detection", "recognition"])
         _app.prepare(ctx_id=-1, det_size=(640, 640))
     return _app
 
