@@ -96,6 +96,40 @@ def test_auto_tone_shape() -> None:
     assert edit["exposure"] > 0
 
 
+def _grey_scene(mean: float, sd: float) -> tuple[np.ndarray, np.ndarray]:
+    rng = np.random.default_rng(0)
+    y = np.clip(rng.normal(mean, sd, (200, 300)), 0, 1)
+    rgb = (np.repeat(y[..., None], 3, 2) * 255).astype(np.uint8)
+    return rgb, editing._luma(rgb.astype(np.float32) / 255.0).ravel()
+
+
+@pytest.mark.parametrize("mean, sd", [(0.25, 0.12), (0.15, 0.15), (0.42, 0.18)])
+def test_auto_tone_clips_no_more_than_the_top_percent(mean, sd) -> None:
+    """Exposure, then Whites measured after it: a dim or night photo used to
+    come back at Whites 100 with 3-12% of it blown out, its brightening counted
+    twice."""
+    rgb, y = _grey_scene(mean, sd)
+    edit = editing.auto_tone(rgb)
+    out = editing._tone_at(edit, y)
+    assert edit["whites"] < 100
+    assert np.mean(out >= 0.999) <= 0.012
+    assert float(np.percentile(out, 99)) == pytest.approx(1.0, abs=0.02)
+
+
+def test_auto_tone_whites_and_blacks_are_what_the_sliders_need() -> None:
+    """Solved against the tone curve: one step either side lands the
+    percentile no closer to its end."""
+    rgb, y = _grey_scene(0.42, 0.18)
+    edit = editing.auto_tone(rgb)
+    p1, p99 = np.percentile(y, [1, 99])
+    for key, at, end in (("whites", p99, 1.0), ("blacks", p1, 0.0)):
+        miss = lambda v: abs(float(editing._tone_at({**edit, key: v}, [at])[0]) - end)  # noqa: E731
+        lo, hi = editing._RANGES[key]
+        for step in (-1, 1):
+            if lo <= edit[key] + step <= hi:
+                assert miss(edit[key]) <= miss(edit[key] + step) + 1e-9
+
+
 def _cast(rgb: tuple[float, float, float], level: float = 0.55) -> np.ndarray:
     """A flat patch of one colour, as the picker will meet it."""
     px = np.array(rgb, dtype=np.float32) * level * 255.0

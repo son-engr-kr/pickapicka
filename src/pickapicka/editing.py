@@ -2930,27 +2930,49 @@ def render_bands(rgb: np.ndarray, edit: dict[str, Any] | None,
 
 # ----- auto tone ----------------------------------------------------------
 
+def _tone_at(e: dict[str, Any], v: list[float]) -> np.ndarray:
+    """Where the encoded values `v` land under `e`'s tone LUT."""
+    return np.interp(v, np.linspace(0.0, 1.0, _LUT_N), _tone_lut(normalize(e)))
+
+
+def _solve_slider(e: dict[str, Any], key: str, values: range, at: float,
+                  target: float) -> int:
+    """The value of `key` that takes the encoded value `at` closest to
+    `target` with the rest of `e` as it is; the smallest on a tie, so a slider
+    that cannot reach the value at all (Whites below its ramp) stays at 0."""
+    got = [abs(float(_tone_at({**e, key: v}, [at])[0]) - target) for v in values]
+    return values[int(np.argmin(got))]
+
+
 def auto_tone(rgb: np.ndarray) -> dict[str, Any]:
-    """Suggest a starting edit from the luma histogram: set the black/white points
-    from the 1st/99th percentiles and nudge exposure so the median lands near a
-    pleasant midtone. Returns an edit dict (never saved implicitly)."""
+    """Suggest a starting edit from the luma histogram: exposure so the median
+    lands near a pleasant midtone, then the 99th and 1st percentiles to white
+    and black. Returns an edit dict (never saved implicitly).
+
+    Each step is measured on the photo as the steps before it leave it, and
+    Whites and Blacks are solved against the tone curve itself. Reading all
+    four from the original histogram, as this once did, counted the brightening
+    twice: exposure lifted a dim photo's highlights, then Whites (taken as
+    (1 - p99) * 300, which is not what the slider does) stretched them again as
+    if they were still dark, so a dim photo came back at Whites 100 with its
+    highlights clipped."""
     y = _luma(rgb.astype(np.float32) / 255.0)
     p1, p50, p99 = (float(v) for v in np.percentile(y, [1, 50, 99]))
     # The median goes to 0.45 encoded, or as far towards it as a factor of
     # 2^1.5 on the encoded value takes it (process 1's limit), said in stops.
     target = max(p50, 1e-3) * 2.0 ** float(np.clip(np.log2(0.45 / max(p50, 1e-3)), -1.5, 1.5))
-    exposure = round(float(np.log2(_srgb_to_linear(min(target, 1.0))
-                                   / max(float(_srgb_to_linear(max(p50, 1e-3))), 1e-6))), 2)
-    blacks = int(np.clip(round(-p1 * 300), -100, 0))
-    whites = int(np.clip(round((1.0 - p99) * 300), 0, 100))
-    contrast = 10 if (p99 - p1) < 0.6 else 0
-    return normalize({
-        "pv": PROCESS_VERSION,
-        "exposure": exposure,
-        "blacks": blacks,
-        "whites": whites,
-        "contrast": contrast,
-    })
+    exposure = float(np.log2(_srgb_to_linear(min(target, 1.0))
+                             / max(float(_srgb_to_linear(max(p50, 1e-3))), 1e-6)))
+    # Exposure alone takes no more than the top 1% to white: the share the
+    # Whites target below allows, so exposure never clips what Whites would not.
+    room = float(-np.log2(max(float(_srgb_to_linear(p99)), 1e-6)))
+    exposure = math.floor(min(exposure, room) * 100.0) / 100.0
+    e: dict[str, Any] = {"pv": PROCESS_VERSION, "exposure": exposure}
+    q1, q99 = (float(v) for v in _tone_at(e, [p1, p99]))
+    e["contrast"] = 10 if (q99 - q1) < 0.6 else 0
+    e["whites"] = _solve_slider(e, "whites", range(0, 101), p99, 1.0)
+    e["blacks"] = _solve_slider(e, "blacks", range(0, -101, -1), p1, 0.0)
+    return normalize(e)
 
 
 def _exposure_in_stops(old: float) -> float:
