@@ -61,6 +61,13 @@ def decode_raw(path: Path, half_size: bool = False) -> np.ndarray:
     """Full (or half) oriented RGB uint8 from a RAW file: camera white balance,
     8-bit sRGB, no auto-brightness (deterministic base so preview == export).
 
+    sRGB in its transfer curve as well as its primaries: libraw's gamma at
+    (2.4, 12.92), which dcraw's curve solves to the sRGB formula to within
+    0.002 of an 8-bit level. rawpy's default (2.222, 4.5) is BT.709's video
+    curve, and the page shows these JPEGs as sRGB, so every RAW came out dark
+    in the midtones: mid grey at 0.41 where sRGB puts it at 0.46. The editor's
+    exposure works in sRGB's linear light, so its stops are now exact on a RAW.
+
     Fujifilm's X-Trans sensors (a 6x6 colour pattern) are demosaiced with
     Markesteijn's 1-pass method rather than libraw's default 3-pass: 0.5 s
     against 10.7 s on an X100V file and 2.0 s against 17.7 s on an X-T5,
@@ -78,7 +85,8 @@ def decode_raw(path: Path, half_size: bool = False) -> np.ndarray:
             use_camera_wb=True, no_auto_bright=True, output_color=rawpy.ColorSpace.sRGB,
             half_size=half_size,
             demosaic_algorithm=rawpy.DemosaicAlgorithm.LINEAR if xtrans else None,
-            **({"output_bps": 16, "gamma": (1, 1)} if linear else {"output_bps": 8}),
+            **({"output_bps": 16, "gamma": (1, 1)} if linear
+               else {"output_bps": 8, "gamma": SRGB_GAMMA}),
         )
     if linear:
         rgb = dng_tone_lut(stops, curve)[rgb]
@@ -97,8 +105,8 @@ def decode_raw(path: Path, half_size: bool = False) -> np.ndarray:
 #
 # The order is Adobe's DNG SDK (dng_render.cpp): the exposure ramp, a linear
 # gain clipped at white, then the profile's tone curve, both on linear values,
-# then the output encoding. Here that encoding is libraw's own 8-bit curve, so a
-# DNG and any other RAW come out of the same transfer function. Measured against
+# then the output encoding. Here that encoding is libraw's own 8-bit sRGB curve,
+# so a DNG and any other RAW come out of the same transfer function. Measured against
 # the preview DJI embeds, on four files at +2 to +4: mean distance of the luma
 # percentiles 0.334 before, 0.087 with the gain alone, 0.042 with the curve too.
 # The SDK applies the curve hue-preservingly in ProPhoto; here it is per channel
@@ -155,10 +163,14 @@ def dng_rendering(path: Path) -> tuple[float, np.ndarray | None]:
     return float(stops), curve
 
 
-def libraw_gamma(linear: np.ndarray, pwr: float = 1 / 2.222, ts: float = 4.5) -> np.ndarray:
+SRGB_GAMMA = (2.4, 12.92)
+
+
+def libraw_gamma(linear: np.ndarray, pwr: float = 1 / SRGB_GAMMA[0],
+                 ts: float = SRGB_GAMMA[1]) -> np.ndarray:
     """libraw's output curve for linear values in [0, 1]: dcraw's
-    `gamma_curve`, forward, at rawpy's default gamma (2.222, 4.5). A power
-    law with a linear toe, the two joined where value and slope agree."""
+    `gamma_curve`, forward, at the gamma `decode_raw` asks for. A power law
+    with a linear toe, the two joined where value and slope agree."""
     lo, hi = 0.0, 1.0
     for _ in range(48):
         g2 = (lo + hi) / 2
@@ -227,10 +239,9 @@ def decode_preview(path: Path, max_edge: int) -> np.ndarray:
 # build are rewritten rather than trusted. Compared against mtime, which keeps
 # the filename stable: nothing that reads a cached preview by path (clustering,
 # thumbnails) can find itself pointed at a file that was never written.
-PREVIEW_EPOCH = 1786298816.0  # 2026-08-09, the switch off the embedded JPEG
-# DNGs only: a DNG's BaselineExposure and ProfileToneCurve are applied from here
-# on, so the previews written before then are 2 to 4 stops too dark on a DJI file.
-DNG_PREVIEW_EPOCH = 1795838400.0  # 2026-11-27
+# 2026-08-09: the switch off the embedded JPEG. 2026-11-27: the sRGB curve for
+# every RAW, and a DNG's BaselineExposure and ProfileToneCurve.
+PREVIEW_EPOCH = 1795837373.0
 
 
 def raw_cache_path(cache_root: Path, ident: str) -> Path:
@@ -242,8 +253,7 @@ def raw_cache_path(cache_root: Path, ident: str) -> Path:
 def cache_is_fresh(raw_path: Path, cache_root: Path, ident: str) -> bool:
     dst = raw_cache_path(cache_root, ident)
     return (dst.exists()
-            and dst.stat().st_mtime >= max(raw_path.stat().st_mtime, PREVIEW_EPOCH,
-                                           DNG_PREVIEW_EPOCH if raw_path.suffix.lower() == ".dng" else 0.0))
+            and dst.stat().st_mtime >= max(raw_path.stat().st_mtime, PREVIEW_EPOCH))
 
 
 def ensure_cache(raw_path: Path, cache_root: Path, ident: str, max_edge: int = 2560) -> Path:

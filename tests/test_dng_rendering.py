@@ -1,4 +1,5 @@
-"""A DNG's BaselineExposure and ProfileToneCurve, read and applied (raw.py says why).
+"""A DNG's BaselineExposure and ProfileToneCurve, read and applied, and the sRGB
+output curve every RAW gets (raw.py says why).
 
 The files are built here: only the first IFD of a TIFF is read.
 """
@@ -53,13 +54,14 @@ def test_a_dng_without_them_is_left_alone(tmp_path) -> None:
     assert raw.dng_rendering(_dng(tmp_path / "b.dng", "<")) == (0.0, None)
 
 
-def test_libraws_curve_is_bt709_at_rawpys_default() -> None:
-    """dcraw's gamma_curve at (1/2.222, 4.5) is BT.709: the toe meets the
-    power law at 0.018, and mid grey goes to 0.409."""
-    assert float(raw.libraw_gamma(np.array(0.018))) == pytest.approx(0.081, abs=1e-3)
-    assert float(raw.libraw_gamma(np.array(0.18))) == pytest.approx(0.409, abs=1e-3)
-    assert float(raw.libraw_gamma(np.array(1.0))) == pytest.approx(1.0, abs=1e-9)
-    assert float(raw.libraw_gamma(np.array(0.005))) == pytest.approx(0.0225, abs=1e-9)
+def test_the_output_curve_is_srgb() -> None:
+    """dcraw's gamma_curve at (1/2.4, 12.92) is the sRGB formula, and BT.709
+    is still what (1/2.222, 4.5) gives."""
+    x = np.linspace(0.0, 1.0, 10001)
+    srgb = np.where(x <= 0.0031308, 12.92 * x, 1.055 * x ** (1 / 2.4) - 0.055)
+    assert np.abs(raw.libraw_gamma(x) - srgb).max() < 1e-4
+    assert float(raw.libraw_gamma(np.array(0.18))) == pytest.approx(0.4614, abs=1e-3)
+    assert float(raw.libraw_gamma(np.array(0.18), 1 / 2.222, 4.5)) == pytest.approx(0.409, abs=1e-3)
 
 
 def test_the_gain_brightens_by_its_stops_and_clips_at_white() -> None:
@@ -73,16 +75,17 @@ def test_the_profile_curve_goes_on_after_the_gain() -> None:
     assert raw.dng_tone_lut(1.0, darken)[20000] == raw.dng_tone_lut(0.0, None)[20000]
 
 
-def test_only_dng_previews_from_before_the_change_are_stale(tmp_path) -> None:
+def test_previews_from_before_the_change_are_stale(tmp_path) -> None:
     cache = tmp_path / "raw"
     cache.mkdir()
-    old = raw.DNG_PREVIEW_EPOCH - 3600
-    for name in ("a.DNG", "a.ARW"):
+    for name, at in (("old.ARW", raw.PREVIEW_EPOCH - 3600), ("old.DNG", raw.PREVIEW_EPOCH - 3600),
+                     ("new.ARW", raw.PREVIEW_EPOCH + 60)):
         src = tmp_path / name
         src.write_bytes(b"x")
-        os.utime(src, (old - 60, old - 60))
+        os.utime(src, (raw.PREVIEW_EPOCH - 7200, raw.PREVIEW_EPOCH - 7200))
         dst = raw.raw_cache_path(cache, name)
         dst.write_bytes(b"jpeg")
-        os.utime(dst, (old, old))
-    assert not raw.cache_is_fresh(tmp_path / "a.DNG", cache, "a.DNG")
-    assert raw.cache_is_fresh(tmp_path / "a.ARW", cache, "a.ARW")
+        os.utime(dst, (at, at))
+    assert not raw.cache_is_fresh(tmp_path / "old.ARW", cache, "old.ARW")
+    assert not raw.cache_is_fresh(tmp_path / "old.DNG", cache, "old.DNG")
+    assert raw.cache_is_fresh(tmp_path / "new.ARW", cache, "new.ARW")
