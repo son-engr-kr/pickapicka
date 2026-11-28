@@ -70,14 +70,117 @@ def decode_raw(path: Path, half_size: bool = False) -> np.ndarray:
     the one asked for here. Bayer sensors keep the default.
     """
     import rawpy
+    stops, curve = dng_rendering(path) if path.suffix.lower() == ".dng" else (0.0, None)
+    linear = bool(stops) or curve is not None
     with rawpy.imread(str(path)) as r:
         xtrans = not half_size and r.raw_pattern is not None and r.raw_pattern.shape == (6, 6)
         rgb = r.postprocess(
-            use_camera_wb=True, no_auto_bright=True, output_bps=8,
-            output_color=rawpy.ColorSpace.sRGB, half_size=half_size,
+            use_camera_wb=True, no_auto_bright=True, output_color=rawpy.ColorSpace.sRGB,
+            half_size=half_size,
             demosaic_algorithm=rawpy.DemosaicAlgorithm.LINEAR if xtrans else None,
+            **({"output_bps": 16, "gamma": (1, 1)} if linear else {"output_bps": 8}),
         )
+    if linear:
+        rgb = dng_tone_lut(stops, curve)[rgb]
     return np.ascontiguousarray(rgb)
+
+
+# ----- the rendering a DNG asks for -----------------------------------------
+#
+# A DNG carries two tags on how to render it that libraw reads past.
+# BaselineExposure says how many stops to brighten the data by default: a DJI
+# camera records 2 to 4 stops under and writes +2 to +4 here, a different value
+# per shot, so libraw's rendering of those files came out 2 to 4 stops dark
+# (median luma 0.01-0.08 where DJI's own rendering of the same frames is
+# 0.28-0.46). ProfileToneCurve is the curve the camera's profile lays over the
+# result, rolling off the highlights the brightening would otherwise clip.
+#
+# The order is Adobe's DNG SDK (dng_render.cpp): the exposure ramp, a linear
+# gain clipped at white, then the profile's tone curve, both on linear values,
+# then the output encoding. Here that encoding is libraw's own 8-bit curve, so a
+# DNG and any other RAW come out of the same transfer function. Measured against
+# the preview DJI embeds, on four files at +2 to +4: mean distance of the luma
+# percentiles 0.334 before, 0.087 with the gain alone, 0.042 with the curve too.
+# The SDK applies the curve hue-preservingly in ProPhoto; here it is per channel
+# in the output space, which can differ a little in saturation.
+
+_TIFF_BASELINE_EXPOSURE = 50730
+_TIFF_BASELINE_EXPOSURE_OFFSET = 51109
+_TIFF_PROFILE_TONE_CURVE = 50940
+_TIFF_TYPES = {5: ("I", 8), 10: ("i", 8), 11: ("f", 4), 12: ("d", 8)}
+
+
+def _tiff_ifd0(path: Path, wanted: set[int]) -> dict[int, tuple[float, ...]]:
+    """The numeric values of the `wanted` tags in a TIFF file's first IFD,
+    where a DNG keeps its camera profile. Rationals come back as floats."""
+    with open(path, "rb") as f:
+        head = f.read(8)
+        assert head[:4] in (b"II*\x00", b"MM\x00*"), f"not a TIFF: {path}"
+        bo = "<" if head[:2] == b"II" else ">"
+        f.seek(struct.unpack_from(bo + "I", head, 4)[0])
+        n = struct.unpack(bo + "H", f.read(2))[0]
+        entries = f.read(12 * n)
+        out: dict[int, tuple[float, ...]] = {}
+        for i in range(n):
+            tag, typ, count = struct.unpack_from(bo + "HHI", entries, 12 * i)
+            if tag not in wanted:
+                continue
+            assert typ in _TIFF_TYPES, f"tag {tag} has TIFF type {typ}"
+            code, size = _TIFF_TYPES[typ]
+            nbytes = size * count
+            if nbytes <= 4:
+                raw = entries[12 * i + 8:12 * i + 8 + nbytes]
+            else:
+                f.seek(struct.unpack_from(bo + "I", entries, 12 * i + 8)[0])
+                raw = f.read(nbytes)
+            if typ in (5, 10):
+                pairs = struct.unpack(f"{bo}{2 * count}{code}", raw)
+                out[tag] = tuple(a / b for a, b in zip(pairs[::2], pairs[1::2]))
+            else:
+                out[tag] = struct.unpack(f"{bo}{count}{code}", raw)
+        return out
+
+
+def dng_rendering(path: Path) -> tuple[float, np.ndarray | None]:
+    """BaselineExposure plus the profile's BaselineExposureOffset, in stops,
+    and ProfileToneCurve as (input, output) rows; 0.0 and None when absent."""
+    tags = _tiff_ifd0(path, {_TIFF_BASELINE_EXPOSURE, _TIFF_BASELINE_EXPOSURE_OFFSET,
+                             _TIFF_PROFILE_TONE_CURVE})
+    stops = (tags.get(_TIFF_BASELINE_EXPOSURE, (0.0,))[0]
+             + tags.get(_TIFF_BASELINE_EXPOSURE_OFFSET, (0.0,))[0])
+    curve = None
+    if _TIFF_PROFILE_TONE_CURVE in tags:
+        curve = np.asarray(tags[_TIFF_PROFILE_TONE_CURVE], dtype=np.float64).reshape(-1, 2)
+        assert np.all(np.diff(curve[:, 0]) > 0), "ProfileToneCurve inputs must rise"
+    return float(stops), curve
+
+
+def libraw_gamma(linear: np.ndarray, pwr: float = 1 / 2.222, ts: float = 4.5) -> np.ndarray:
+    """libraw's output curve for linear values in [0, 1]: dcraw's
+    `gamma_curve`, forward, at rawpy's default gamma (2.222, 4.5). A power
+    law with a linear toe, the two joined where value and slope agree."""
+    lo, hi = 0.0, 1.0
+    for _ in range(48):
+        g2 = (lo + hi) / 2
+        if (pow(g2 / ts, -pwr) - 1) / pwr - 1 / g2 > -1:
+            hi = g2
+        else:
+            lo = g2
+    g3, g4 = g2 / ts, g2 * (1 / pwr - 1)
+    x = np.clip(linear, 0.0, 1.0)
+    return np.where(x < g3, x * ts, np.power(x, pwr) * (1 + g4) - g4)
+
+
+def dng_tone_lut(stops: float, curve: np.ndarray | None) -> np.ndarray:
+    """16-bit linear libraw output to 8-bit: the gain, the profile curve and
+    libraw's own encoding, as one 65536-entry table. Scaled and truncated as
+    libraw does it (a 16-bit curve over 0x10000, shifted down by 8), so with no
+    gain and no curve this is exactly libraw's 8-bit output."""
+    x = np.minimum(np.arange(65536, dtype=np.float64) / 65536.0 * 2.0 ** stops, 1.0)
+    if curve is not None:
+        x = np.interp(x, curve[:, 0], curve[:, 1])
+    curve16 = np.minimum(np.floor(libraw_gamma(x) * 65536.0), 65535).astype(np.uint32)
+    return (curve16 >> 8).astype(np.uint8)
 
 
 def output_size(path: Path) -> tuple[int, int]:
@@ -125,6 +228,9 @@ def decode_preview(path: Path, max_edge: int) -> np.ndarray:
 # the filename stable: nothing that reads a cached preview by path (clustering,
 # thumbnails) can find itself pointed at a file that was never written.
 PREVIEW_EPOCH = 1786298816.0  # 2026-08-09, the switch off the embedded JPEG
+# DNGs only: a DNG's BaselineExposure and ProfileToneCurve are applied from here
+# on, so the previews written before then are 2 to 4 stops too dark on a DJI file.
+DNG_PREVIEW_EPOCH = 1795838400.0  # 2026-11-27
 
 
 def raw_cache_path(cache_root: Path, ident: str) -> Path:
@@ -136,7 +242,8 @@ def raw_cache_path(cache_root: Path, ident: str) -> Path:
 def cache_is_fresh(raw_path: Path, cache_root: Path, ident: str) -> bool:
     dst = raw_cache_path(cache_root, ident)
     return (dst.exists()
-            and dst.stat().st_mtime >= max(raw_path.stat().st_mtime, PREVIEW_EPOCH))
+            and dst.stat().st_mtime >= max(raw_path.stat().st_mtime, PREVIEW_EPOCH,
+                                           DNG_PREVIEW_EPOCH if raw_path.suffix.lower() == ".dng" else 0.0))
 
 
 def ensure_cache(raw_path: Path, cache_root: Path, ident: str, max_edge: int = 2560) -> Path:
