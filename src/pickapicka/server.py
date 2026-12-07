@@ -1044,10 +1044,11 @@ class AppContext:
 
     def portrait_faces(self, rel_path: str,
                        edit: dict[str, Any] | None) -> list[dict[str, Any]] | None:
-        """The faces an edit's portrait panel works on, found on the corrected
-        preview frame and cached per photo and optics. None when the edit has
-        no portrait panel, so no other photo pays for a face model."""
-        if editing.normalize(edit)["portrait"] is None:
+        """The faces an edit's portrait panel works on, or its film grain keeps
+        off, found on the corrected preview frame and cached per photo and
+        optics. None when nothing in the edit reads them, so no other photo
+        pays for a face model."""
+        if not editing.reads_faces(edit):
             return None
         return self.faces_for(rel_path, edit)
 
@@ -4403,6 +4404,10 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
         a preset that keeps the brightness changes none of them."""
         e = editing.normalize(edit)
         e = {**e, "masks": [], "healing": None, "redeye": None, "portrait": None, "watermark": None}
+        if e["film"] is not None:
+            # Grain is zero-mean, so where it is kept off skin moves no median:
+            # measured without, the brightness needs no face model.
+            e["film"] = {**e["film"], "grain_skin": 0}
         return editing.render(ctx.measure_base(rel_path), e,
                               meta=ctx.photo_meta(rel_path), with_watermark=False,
                               luts=_lut_tables(ctx, e), ca=ctx.ca_for(rel_path, e))
@@ -4410,7 +4415,9 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
     @app.get("/api/film/stocks")
     def film_stocks() -> dict[str, Any]:
         """The named parameter sets, and the neutral one to reset to."""
-        return {"stocks": [{"name": n, **v} for n, v in film_mod.STOCKS.items()],
+        # Each stock whole: a setting it does not name is the default, not
+        # whatever the photo's film had before.
+        return {"stocks": [{"name": n, **film_mod.stock(n)} for n in film_mod.STOCKS],
                 "defaults": film_mod.DEFAULT_FILM}
 
     @app.get("/api/presets")

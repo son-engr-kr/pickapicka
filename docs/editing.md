@@ -685,12 +685,20 @@ noise actually lives, and negative texture can be brushed onto skin alone.
 - **Creative effects**, global or masked: **defocus** (disc-shaped lens blur, so
   highlights bloom into circles — put it on an inverted radial for fake shallow
   depth of field), **motion** blur with an angle (mask the car out of it and you
-  have a panned shot), **glow** for headlights and low sun, and **mosaic** for a
-  number plate. All sized relative to the frame, so the preview is the export.
+  have a panned shot), **glow** for headlights and low sun, **burn** for a light
+  leak, and **mosaic** for a number plate. All sized relative to the frame, so
+  the preview is the export.
+- **Burn** is light reaching film where it should not. Painted with a brush
+  layer it follows the stroke: red where it is faint (the red-sensitive layer
+  records it first), orange, then yellow white at the core, with a haze carrying
+  past the stroke. Its **colour** keeps it red or turns it yellow sooner. On the
+  whole photo it comes in from the frame's two short edges, where film leaks
+  between frames. Light added to light saturates rather than clipping, so the
+  core keeps its colour.
 
 ## Film emulation
 
-- **Film emulation** — the chain, not a filter. A "film look" shipped as a colour
+- **Film emulation** is the chain, not a filter. A "film look" shipped as a colour
   LUT plus white noise reads as a filter because that is what it is. This builds
   the effects in the order the physics happens: a characteristic (Hurter-Driffield)
   response applied to **log exposure** and anchored on mid grey, with independent
@@ -698,11 +706,16 @@ noise actually lives, and negative texture can be brushed onto skin alone.
   what produces the shadow/highlight colour crossover a per-channel curve cannot;
   **halation**, light scattering off the film base and re-exposing from behind,
   weighted red-first because that layer sits deepest, so a bright edge bleeds
-  warm; and **grain** on a lattice defined against the frame — correlated rather
-  than per-pixel, strongest in the mid-densities, the same size whether it is
-  rendered as a thumbnail or at 1:1, and the same grain every time so the preview
-  is the export. Seven stocks plus a Default button, each one click, then
-  twelve parameters underneath. Reading behind it: Newson/Delon/Galerne (CGF 2017) on
+  warm, as a tight ring round a light and a wider haze; its **colour** runs from
+  deep red to yellow and its **threshold** says how bright a light has to be to
+  bleed, down to a haze over everything bright; and **grain** fixed against the
+  frame, correlated rather than per-pixel, the same size whether it is rendered
+  as a thumbnail or at 1:1, and the same grain every time so the preview is the
+  export. The grain mixes three crystal sizes rather than one, can give each dye
+  layer its own (**colour**), peaks where **tone** puts it (shadows to
+  highlights), and **Protect skin** keeps it off faces and necks found by the
+  face model, so a portrait is not gritty. Seven stocks plus a Default button,
+  each one click, then seventeen parameters underneath. Reading behind it: Newson/Delon/Galerne (CGF 2017) on
   resolution-independent grain, Norkin/Birkbeck (DCC 2018) and AV1 §7.18.3 on
   autoregressive grain synthesis.
 
@@ -778,8 +791,13 @@ licence and whether it is here.
   gamma-encoded value per unit, about 2.2 stops at mid grey) and changed the
   colour mixer's luminance (see Colour mixer). An edit made before keeps
   process 1 and renders exactly as it did; the header says **Old process** and
-  **Update** moves it across, converting exposure so mid grey stays put. New
-  edits, Auto and a reset are made at the current process.
+  **Update** moves it across, converting exposure so mid grey stays put.
+  Process 3 changed only the film: the grain in three sizes, with colour, tone
+  and Protect skin, and a halation with colour, threshold, a ring and a stronger
+  top end. An edit at process 2 with film keeps the old film and shows the
+  badge; one without film looks the same at either, so it shows none, and film
+  put on it starts at process 3. New edits, Auto and a reset are made at the
+  current process.
 - **Four tabs, one open at a time**: **Adjust**, then what is done to the
   photo itself, **Retouch** (heal and red eye, portrait) and **Geometry** (crop
   and straighten, lens and perspective), and **Output** (watermark, slots).

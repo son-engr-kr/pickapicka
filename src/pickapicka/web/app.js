@@ -102,6 +102,10 @@ const EDIT_SCHEMA = {
       hint: "Direction of the motion blur, in degrees. 0 is horizontal." },
     { k: "glow",         label: "Glow",      min: 0,    max: 100, step: 1, fmt: 0,
       hint: "Bloom off the highlights — headlights, neon, low sun." },
+    { k: "burn",         label: "Burn",      min: 0,    max: 100, step: 1, fmt: 0,
+      hint: "A light leak, as on film that saw light. Paint it with a brush layer: red where it is faint, orange, then yellow white where it is strongest, with a haze past the stroke. On the whole photo it comes in from the two short edges, as film leaks between frames." },
+    { k: "burn_color",   label: "\u00b7 colour", min: -100, max: 100, step: 1, fmt: 0,
+      hint: "\u2212 keeps the leak red even at its core, + turns it yellow sooner." },
     { k: "pixelate",     label: "Mosaic",    min: 0,    max: 100, step: 1, fmt: 0,
       hint: "Censor blocks. Mask it over a number plate or a face." },
   ]},
@@ -109,7 +113,7 @@ const EDIT_SCHEMA = {
 const EDIT_FIELDS = Object.values(EDIT_SCHEMA).flatMap((g) => g.fields);
 // Mirrors editing.PROCESS_VERSION. An edit without `pv` was made with process 1
 // and keeps rendering that way; a new edit is made at this version.
-const PROCESS_VERSION = 2;
+const PROCESS_VERSION = 3;
 // Mirrors server.EDIT_SLOTS. Per-photo scratchpad: stash the working edit,
 // try something else, bring the first one back.
 const EDIT_SLOTS = 6;
@@ -4456,10 +4460,22 @@ async function upgradedEdit(edit) {
   return mergeNeutralEdit((await res.json()).edit);
 }
 
+// Process 3 changed only the film, so an edit at 2 without film would look the
+// same after an Update: no badge for it.
+function usesFilm(edit) {
+  return !!(edit.film && edit.film.enabled)
+    || (edit.masks || []).some((m) => m.adj && m.adj.film && m.adj.film.enabled);
+}
+
 function syncProcessBadge() {
-  const old = !!editSession.edit && (editSession.edit.pv || 1) < PROCESS_VERSION
-    && !isNeutralEdit(editSession.edit);
-  $("#edit-process").classList.toggle("hidden", !old);
+  const e = editSession.edit;
+  const pv = (e && e.pv) || 1;
+  const old = !!e && !isNeutralEdit(e) && (pv < 2 || (pv < 3 && usesFilm(e)));
+  const btn = $("#edit-process");
+  btn.classList.toggle("hidden", !old);
+  if (old) btn.title = pv < 2
+    ? "Made with the old maths: exposure about 2.2 times as strong per unit, and the colour mixer's luminance moving shadows too. It still looks as it was made. Update to use the current maths (exposure is converted so mid grey stays put)."
+    : "Made with the old film maths: grain of one size and no colour, and a halation with a fixed colour and threshold. It still looks as it was made. Update for the current film: grain in three sizes that can keep off faces, and a halation that can burn red. The other settings stay as they are.";
 }
 
 async function upgradeProcess() {
@@ -4986,8 +5002,8 @@ const FILM_DEFAULT = {
   enabled: false, stock: "", strength: 100,
   contrast: 45, toe: 40, shoulder: 45,
   crosstalk: 25, warmth: 0, split: 0,
-  halation: 30, halation_radius: 35,
-  grain: 35, grain_size: 40, grain_rough: 55,
+  halation: 30, halation_radius: 35, halation_color: 50, halation_threshold: 70,
+  grain: 35, grain_size: 40, grain_rough: 55, grain_tone: -25, grain_color: 20, grain_skin: 50,
 };
 
 const FILM_FIELDS = [
@@ -5000,9 +5016,14 @@ const FILM_FIELDS = [
   { k: "warmth",          label: "· warmth",   min: -100, max: 100, hint: "A density offset, so it acts like a filter over the lamp." },
   { k: "halation",        label: "Halation",   min: 0,    max: 100, hint: "Light scattering off the film base and re-exposing from behind. Strongest in red because that layer sits deepest." },
   { k: "halation_radius", label: "· radius",   min: 0,    max: 100, hint: "Relative to the frame, so the preview is the export." },
+  { k: "halation_color",  label: "· colour",   min: 0,    max: 100, pv: 3, hint: "From deep red at 0, through the usual orange at 50, to yellow at 100." },
+  { k: "halation_threshold", label: "· threshold", min: 0, max: 100, pv: 3, hint: "How bright a light has to be before it bleeds. Lower lets more of the frame glow, towards a haze over everything bright." },
   { k: "grain",           label: "Grain",      min: 0,    max: 100, hint: "Crystal density. Strongest in the mid-tones, as on real film." },
   { k: "grain_size",      label: "· size",     min: 0,    max: 100, hint: "Crystal size, fixed against the frame — it will not turn to sand in a thumbnail." },
   { k: "grain_rough",     label: "· structure", min: 0,   max: 100, hint: "How much the grain clumps. At zero it is closer to sensor noise." },
+  { k: "grain_tone",      label: "· tone",     min: -100, max: 100, pv: 3, hint: "Where the grain is strongest: \u2212 in the shadows, + in the highlights. Faces and skies sit bright, so \u2212 keeps them cleaner." },
+  { k: "grain_color",     label: "· colour",   min: 0,    max: 100, pv: 3, hint: "Each dye layer's own grain. At zero the grain is grey." },
+  { k: "grain_skin",      label: "Protect skin", min: 0,  max: 100, pv: 3, hint: "Less grain on faces and necks, found by the face model. At 100 skin keeps none." },
 ];
 
 const filmState = { stocks: [], defaults: null };
@@ -6324,16 +6345,24 @@ function renderFilmPanel() {
       updateFilm({ ...params, enabled: true, stock: name });
     });
   });
+  // A setting newer than the edit's process does nothing until it is updated.
+  const pv = (editSession.edit && editSession.edit.pv) || 1;
   for (const fld of FILM_FIELDS) {
     const sl = $(`#film-fields input[data-film="${fld.k}"]`);
     sl.value = f[fld.k];
     $(`#film-fields [data-film-val="${fld.k}"]`).textContent = fmtSlider(sl, f[fld.k]);
+    if (fld.pv) $(`#film-fields [data-film-row="${fld.k}"]`).classList.toggle("hidden", pv < fld.pv);
   }
   $$("#film-fields input").forEach((i) => { i.disabled = !on; });
 }
 
 function updateFilm(patch) {
+  // Processes 2 and 3 differ only in the film, so an edit at 2 with no film
+  // yet renders the same at 3: film put on it starts at the current maths.
+  const e = editSession.edit;
+  if (e && e.pv === 2 && !usesFilm(e)) e.pv = PROCESS_VERSION;
   adjTarget().film = { ...currentFilm(), ...patch };
+  syncProcessBadge();
   renderFilmPanel();
   setEditDirty();
   previewDuringDrag();
@@ -8476,7 +8505,7 @@ function slotSummary(e) {
   if (e.grading) parts.push("grading");
   if (CURVE_CHANNELS.some((c) => !curveIsIdentity(e[c.k]))) parts.push("curves");
   if (any(["clarity", "texture", "dehaze", "denoise", "sharpen", "vignette",
-           "blur", "motion", "glow", "pixelate"])) parts.push("detail");
+           "blur", "motion", "glow", "burn", "pixelate"])) parts.push("detail");
   if (e.film && e.film.enabled) parts.push("film");
   if (e.watermark) parts.push("watermark");
   if (e.crop || Math.abs(Number(e.tilt) || 0) > 1e-4) parts.push("crop");

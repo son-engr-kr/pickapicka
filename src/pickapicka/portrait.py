@@ -755,6 +755,33 @@ def skin_weights(params: dict[str, Any] | None, faces: list[dict[str, Any]],
     return (x0, y0, x1, y1), np.ascontiguousarray(weight[y0:y1, x0:x1])
 
 
+def skin_alpha(faces: list[dict[str, Any]], shape: tuple[int, ...],
+               roi: tuple[float, float, float, float] = FULL_ROI) -> np.ndarray | None:
+    """How much of each pixel of an array sitting at `roi` is a face's skin or
+    neck (0..1, the array's own shape), from the alphas `analyze` stored, or
+    None when no face reaches into it. Film grain kept off skin reads this.
+    Unlike `skin_weights` it is the skin alone, at full strength, whatever the
+    portrait panel says: what is done with it is the caller's setting."""
+    frame_w, frame_h, ox, oy = _frame(shape, roi)
+    h, w = shape[:2]
+    out: np.ndarray | None = None
+    for face in faces:
+        if face["box"][2] * frame_w < 8:
+            continue            # too small to have skin worth keeping clean
+        cx, cy, cw, ch = face["crop"]
+        region = (max(0, int(math.floor(cx * frame_w - ox))), max(0, int(math.floor(cy * frame_h - oy))),
+                  min(w, int(math.ceil((cx + cw) * frame_w - ox))), min(h, int(math.ceil((cy + ch) * frame_h - oy))))
+        if region[2] - region[0] < 1 or region[3] - region[1] < 1:
+            continue            # this face is outside the window
+        alpha = np.maximum(_stored_alpha(face, "skin", region, frame_w, frame_h, ox, oy),
+                           _stored_alpha(face, "neck", region, frame_w, frame_h, ox, oy))
+        if out is None:
+            out = np.zeros((h, w), np.float32)
+        sub = out[region[1]:region[3], region[0]:region[2]]
+        np.maximum(sub, alpha, out=sub)
+    return out
+
+
 def _box_round(alpha: np.ndarray, reach: float) -> tuple[int, int, int, int] | None:
     """The box round where `alpha` is set, grown by `reach` and clipped to it,
     or None when it is empty."""

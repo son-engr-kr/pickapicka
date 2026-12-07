@@ -89,6 +89,8 @@ DEFAULT_EDIT: dict[str, Any] = {
     "motion": 0,       # directional blur amount, 0..100
     "motion_angle": 0, # its direction in degrees
     "glow": 0,         # highlight bloom, 0..100
+    "burn": 0,         # a light leak where the layer is, 0..100; see _apply_burn
+    "burn_color": 0,   # its colour: -100 stays red, +100 runs to yellow
     "pixelate": 0,     # mosaic block size, 0..100
     "vignette": 0,
     "tilt": 0.0,       # straighten, degrees; + levels a horizon drooping right
@@ -147,6 +149,8 @@ _RANGES: dict[str, tuple[float, float]] = {
     "motion": (0, 100),
     "motion_angle": (-180, 180),
     "glow": (0, 100),
+    "burn": (0, 100),
+    "burn_color": (-100, 100),
     "pixelate": (0, 100),
     "vignette": (-100, 100),
     "tilt": (-45.0, 45.0),
@@ -169,7 +173,13 @@ _tenth = sliders_mod.tenth   # see the sliders module
 #   - colour-mixer luminance multiplies the light, weighted by chroma, where
 #     process 1 pushed towards white or black by a fixed fraction and so moved
 #     dark, nearly grey pixels most (see `_apply_hsl`).
-PROCESS_VERSION = 2
+# What version 3 changed, all in the film chain (see the film module):
+#   - grain has three crystal sizes and a grain per dye layer, where it was one
+#     size and grey; its strength peaks where `grain_tone` says, and it keeps
+#     off a face's skin by `grain_skin` (the render needs the faces for that);
+#   - halation takes a colour and a threshold, and its strength goes on past
+#     the old ceiling to a burnt-in bleed.
+PROCESS_VERSION = 3
 
 
 def process_version(e: dict[str, Any]) -> int:
@@ -454,14 +464,14 @@ LOCAL_KEYS: tuple[str, ...] = (
     "temp", "tint", "vibrance", "saturation", "clean", "clarity", "texture",
     "dehaze", "denoise", "sharpen", "sharpen_radius", "sharpen_detail",
     "sharpen_masking",
-    "blur", "motion", "motion_angle", "glow", "pixelate", "vignette",
+    "blur", "motion", "motion_angle", "glow", "burn", "burn_color", "pixelate", "vignette",
 )
 LOCAL_STRUCT_KEYS: tuple[str, ...] = CURVE_KEYS + ("hsl", "points", "grading", "lut", "film")
 
 # Keys that describe *how* an effect looks rather than how much of it there is —
 # on their own they change nothing, so they do not make a mask "active".
 _MODIFIER_KEYS = frozenset({"motion_angle", "sharpen_radius", "sharpen_detail",
-                            "sharpen_masking"})
+                            "sharpen_masking", "burn_color"})
 
 MASK_MAX = 16              # masks per photo
 STROKE_MAX = 400           # brush strokes per mask
@@ -720,6 +730,26 @@ def auto_groups(edit: dict[str, Any] | None) -> set[str]:
     return groups
 
 
+def _holds_skin(film: dict[str, Any] | None, pv: int) -> bool:
+    return (pv >= 3 and not film_mod.is_neutral(film)
+            and film["grain"] > 0 and film["grain_skin"] > 0)
+
+
+def _film_holds_skin(e: dict[str, Any]) -> bool:
+    """Whether a normalized edit's film, the photo's or a layer's, keeps its
+    grain off skin, which needs the faces."""
+    pv = process_version(e)
+    return _holds_skin(e["film"], pv) or any(
+        _holds_skin(m["adj"]["film"], pv) for m in e["masks"] if mask_is_active(m))
+
+
+def reads_faces(edit: dict[str, Any] | None) -> bool:
+    """Whether a render of `edit` needs the caller's `portrait.analyze` faces:
+    for the portrait panel, or for film grain that keeps off skin."""
+    e = normalize(edit)
+    return e["portrait"] is not None or _film_holds_skin(e)
+
+
 def mask_groups(mask: dict[str, Any]) -> set[str]:
     """The segmentation groups a normalized mask reads, from its own shape and
     its parts: what the caller has to supply as `auto` fields to render it."""
@@ -809,7 +839,7 @@ def normalize(edit: dict[str, Any] | None) -> dict[str, Any]:
     if not edit:
         return out
     pv = edit.get("pv", 1)
-    assert pv in (1, PROCESS_VERSION), f"unknown process version: {pv!r}"
+    assert pv in (1, 2, PROCESS_VERSION), f"unknown process version: {pv!r}"
     if pv != 1:
         out["pv"] = pv   # absent means 1, so an old edit hashes as it always did
     if edit.get("portrait") is not None:
@@ -1748,6 +1778,56 @@ def _apply_glow(rgb: np.ndarray, glow: int, frame_long: float) -> np.ndarray:
     return 1.0 - (1.0 - rgb) * (1.0 - amount * np.clip(spread, 0.0, 1.0))
 
 
+# A light leak: light reaching the film where it should not, through the back
+# or past the gate. Where little of it arrives only the red-sensitive layer,
+# nearest the base, records it; more reaches the green layer and turns it
+# orange; where it is strong every layer is exposed and the core burns towards
+# a yellow white. The stroke (the layer's alpha) says where the light came in,
+# and a wide haze carries it past the stroke, as light scattering in the
+# emulsion and the lens does.
+_BURN_HAZE_FRAC = 0.04       # the haze's sigma, as a fraction of the long edge
+_BURN_GAIN = 2.4             # light at full burn, as an exposure-like gain
+_BURN_RAMP = np.array([[1.0, 0.10, 0.03],     # faint: the red layer alone
+                       [1.0, 0.45, 0.10],     # orange
+                       [1.0, 0.85, 0.55]],    # the core: every layer exposed
+                      dtype=np.float32)
+
+
+_BURN_EDGE = 0.3            # how far in from a short edge a whole-photo leak reaches
+
+
+def _burn_edges(shape: tuple[int, int], roi: tuple[float, float, float, float]) -> np.ndarray:
+    """Where a leak on the whole photo comes in: the frame's two short edges,
+    the gaps between frames along the film, fading over `_BURN_EDGE` of the
+    long side. In frame coordinates, so a window is the same part of it."""
+    h, w = shape
+    if w / roi[2] >= h / roi[3]:      # landscape: the film ran across
+        x = roi[0] + (np.arange(w, dtype=np.float32) + 0.5) * (roi[2] / w)
+        d = np.minimum(x, 1.0 - x)[None, :]
+    else:
+        y = roi[1] + (np.arange(h, dtype=np.float32) + 0.5) * (roi[3] / h)
+        d = np.minimum(y, 1.0 - y)[:, None]
+    a = np.clip(1.0 - d / _BURN_EDGE, 0.0, 1.0) ** 2
+    return np.broadcast_to(a, shape).astype(np.float32)
+
+
+def _apply_burn(rgb: np.ndarray, alpha: np.ndarray, burn: float, color: float,
+                frame_long: float) -> np.ndarray:
+    """Add the leak's light over `rgb`. `alpha` is where it came in (this
+    array's shape, 0..1). Light added to light saturates rather than clipping,
+    1 - (1 - x) e^-g, so the core keeps its colour."""
+    t = (alpha * (burn / 100.0)).astype(np.float32)
+    sigma = max(1.0, _BURN_HAZE_FRAC * frame_long)
+    haze = _at_reduced(t, sigma, lambda im, s: cv2.GaussianBlur(im, (0, 0), max(0.6, s)))
+    light = 0.7 * t + 0.9 * haze
+    # How far along the ramp: the more light, the further from red; the colour
+    # slider scales that, so -100 stays red even at the core.
+    pos = np.clip(light * (2.0 * (1.0 + 0.8 * color / 100.0)), 0.0, 2.0)
+    i = np.minimum(pos.astype(np.int32), 1)
+    c = _BURN_RAMP[i] + (_BURN_RAMP[i + 1] - _BURN_RAMP[i]) * (pos - i)[..., None]
+    return 1.0 - (1.0 - rgb) * np.exp(-_BURN_GAIN * light[..., None] * c)
+
+
 def _apply_pixelate(rgb: np.ndarray, pixelate: int, frame_long: float,
                     origin_px: tuple[float, float]) -> np.ndarray:
     """Mosaic. `origin_px` is where this array starts inside the whole photo, so
@@ -2216,7 +2296,8 @@ def _apply_masks(img: np.ndarray, masks: list[dict[str, Any]],
                  frame_size: tuple[int, int] | None = None,
                  pv: int = 1,
                  luts: dict[str, dict[str, Any]] | None = None,
-                 seed: int = 0, sel: np.ndarray | None = None) -> np.ndarray:
+                 seed: int = 0, sel: np.ndarray | None = None,
+                 hold: np.ndarray | None = None) -> np.ndarray:
     """Blend a locally graded copy through each mask, in order. `img` is float32
     RGB clipped to [0,1] and is modified in place. A layer's look goes on its
     crop before the rest of its grade, as the photo's look does before the
@@ -2274,8 +2355,17 @@ def _apply_masks(img: np.ndarray, masks: list[dict[str, Any]],
         else:
             crop = sub.copy()
         graded = np.clip(_grade(crop, adj, sub_roi, seed,
-                                None if sel is None else sel[y0:y1, x0:x1]), 0.0, 1.0)
+                                None if sel is None else sel[y0:y1, x0:x1],
+                                None if hold is None else hold[y0:y1, x0:x1]), 0.0, 1.0)
         img[y0:y1, x0:x1] = sub + (graded - sub) * alpha[..., None]
+        if adj["burn"]:
+            # The haze reaches past the layer's box, so the leak is laid over
+            # the whole array from the layer's whole alpha.
+            whole = small if (sh, sw) == (h, w) else \
+                cv2.resize(small, (w, h), interpolation=cv2.INTER_LINEAR)
+            frame_long = max(w / roi[2], h / roi[3])
+            img[:] = np.clip(_apply_burn(img, whole, adj["burn"], adj["burn_color"],
+                                         frame_long), 0.0, 1.0)
     return img
 
 
@@ -2491,14 +2581,17 @@ def _pregrade(rgb: np.ndarray, e: dict[str, Any], roi: tuple[float, float, float
 
 def _grade(img: np.ndarray, e: dict[str, Any],
            roi: tuple[float, float, float, float] = FULL_ROI,
-           seed: int = 0, sel: np.ndarray | None = None) -> np.ndarray:
+           seed: int = 0, sel: np.ndarray | None = None,
+           hold: np.ndarray | None = None) -> np.ndarray:
     """Run the adjustment stages of a normalized edit over float32 RGB in [0,1].
     Shared by the global pass and by every local mask (masks reuse the same maths
     on their own slider values, so a local +1 EV means what a global +1 EV means).
     The result may sit slightly outside [0,1]; the caller clips.
 
     `sel` is the photo as shot where `img` is, which the mixer's picked colours
-    select on (see `_apply_points`); needed only when the edit has some."""
+    select on (see `_apply_points`); needed only when the edit has some.
+    `hold` is where `img` is a face's skin (see `skin_hold`), for process 3
+    grain that keeps off it."""
     h, w = img.shape[:2]
     # The whole photo's size in this array's pixels. Effects size themselves off
     # it so they look the same at any render resolution, and `origin` is where
@@ -2567,7 +2660,8 @@ def _grade(img: np.ndarray, e: dict[str, Any],
     # The capture medium goes on after the frame-wide falloff and before the
     # mosaic, which is a deliberate post step rather than part of the photograph.
     if e["film"] is not None:
-        img = film_mod.apply_film(np.clip(img, 0.0, 1.0), e["film"], roi, seed)
+        img = film_mod.apply_film(np.clip(img, 0.0, 1.0), e["film"], roi, seed,
+                                  pv=process_version(e), hold=hold)
     if e["pixelate"]:
         img = _apply_pixelate(img, e["pixelate"], frame_long, origin)
     return img
@@ -2642,6 +2736,8 @@ def effect_padding(edit: dict[str, Any] | None, frame_long: float,
             need = max(need, a["motion"] / 100.0 * _MOTION_MAX_FRAC * frame_long / 2.0)
         if a.get("glow"):
             need = max(need, _GLOW_SIGMA_FRAC * frame_long * 3.0)
+        if a.get("burn"):
+            need = max(need, _BURN_HAZE_FRAC * frame_long * 3.0)
         if a.get("clarity"):
             # _lowfreq blurs at sigma 8 on a 512-long working copy.
             need = max(need, 8.0 * 3.0 * frame_long / 512.0)
@@ -2807,8 +2903,17 @@ def render(rgb: np.ndarray, edit: dict[str, Any] | None,
         # is seeded from the photo rather than from chance.
         seed = film_mod.seed_for(str((meta or {}).get("file") or ""))
         pkey = None if cache_key is None else f"{cache_key}|{optics_key(e)}"
+        hold = None
+        if _film_holds_skin(e):
+            assert faces is not None, \
+                "process 3 grain keeps off skin: pass the caller's portrait.analyze faces"
+            hold = portrait_mod.skin_alpha(faces, rgb.shape, roi)
         img = _pregrade(rgb, e, roi, faces, luts, pkey, given, fills)
-        img = _grade(img, e, roi, seed, sel=rgb)
+        img = _grade(img, e, roi, seed, sel=rgb, hold=hold)
+        if e["burn"]:
+            frame_long = max(img.shape[1] / roi[2], img.shape[0] / roi[3])
+            img = _apply_burn(img, _burn_edges(img.shape[:2], roi), e["burn"],
+                              e["burn_color"], frame_long)
         img = np.clip(img, 0.0, 1.0)
         # Before the masks: what a mask does to a face is meant, and is left be.
         if not portrait_mod.skin_tone_is_neutral(e["portrait"]) and not _colour_is_neutral(e):
@@ -2816,7 +2921,7 @@ def render(rgb: np.ndarray, edit: dict[str, Any] | None,
             img = _hold_skin(img, rgb, e, roi, faces, auto, pkey, given, fills, seed)
         if e["masks"]:
             img = _apply_masks(img, e["masks"], roi, auto, src, frame_size, process_version(e),
-                               luts, seed, sel=rgb)
+                               luts, seed, sel=rgb, hold=hold)
         # The face's shape last, so that everything placed on the face (its
         # retouching, heals and masks) moves with it; see the reshape module.
         if reshape_mod.is_active(e["portrait"]):
@@ -2995,9 +3100,13 @@ def upgrade(edit: dict[str, Any] | None) -> dict[str, Any]:
     e = normalize(edit)
     if process_version(e) >= PROCESS_VERSION:
         return e
-    e["exposure"] = _exposure_in_stops(e["exposure"])
-    for m in e["masks"]:
-        m["adj"]["exposure"] = _exposure_in_stops(m["adj"]["exposure"])
+    if process_version(e) < 2:
+        e["exposure"] = _exposure_in_stops(e["exposure"])
+        for m in e["masks"]:
+            m["adj"]["exposure"] = _exposure_in_stops(m["adj"]["exposure"])
+    # Process 3 changes only what the film's numbers draw (see the note on
+    # PROCESS_VERSION), so its film keeps its settings and takes the new ones
+    # at their defaults, which `normalize` already filled in.
     e["pv"] = PROCESS_VERSION
     return normalize(e)
 

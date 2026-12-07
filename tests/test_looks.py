@@ -52,7 +52,7 @@ def test_a_look_leaves_the_photos_own_corrections_alone() -> None:
 def test_every_look_renders_and_changes_the_photo() -> None:
     rgb = _photo()
     for lk in looks.LOOKS:
-        out = editing.render(rgb, presets.apply(None, lk))
+        out = editing.render(rgb, presets.apply(None, lk), faces=[])
         assert out.shape == rgb.shape and out.dtype == np.uint8
         assert np.abs(out.astype(int) - rgb).mean() > 2, f"{lk['name']} hardly changes anything"
 
@@ -62,7 +62,7 @@ def test_the_black_and_white_looks_leave_no_colour() -> None:
     for lk in looks.LOOKS:
         if lk["group"] != "Black & white":
             continue
-        out = editing.render(rgb, presets.apply(None, lk)).astype(int)
+        out = editing.render(rgb, presets.apply(None, lk), faces=[]).astype(int)
         assert (out.max(axis=2) - out.min(axis=2)).max() <= 1, lk["name"]
 
 
@@ -118,18 +118,18 @@ def _median(rgb: np.ndarray) -> float:
 
 
 def _kept(rgb: np.ndarray, base: dict | None, lk: dict) -> dict:
-    return presets.keep_light(base, presets.apply(base, lk), lambda e: editing.render(rgb, e))
+    return presets.keep_light(base, presets.apply(base, lk), lambda e: editing.render(rgb, e, faces=[]))
 
 
 @pytest.mark.parametrize("median", [0.06, 0.2, 0.45])
 def test_keep_brightness_puts_the_midtone_back_whatever_it_was(median) -> None:
     """A night frame, an unedited RAW and a frame after Auto: each keeps its own."""
     rgb = _scene(median)
-    before = _median(editing.render(rgb, None))
+    before = _median(editing.render(rgb, None, faces=[]))
     for key in ("seventies", "heritage", "noir", "pastel"):
         lk = next(x for x in looks.LOOKS if x["id"] == f"look-{key}")
-        loose = _median(editing.render(rgb, presets.apply(None, lk)))
-        kept = _median(editing.render(rgb, _kept(rgb, None, lk)))
+        loose = _median(editing.render(rgb, presets.apply(None, lk), faces=[]))
+        kept = _median(editing.render(rgb, _kept(rgb, None, lk), faces=[]))
         assert abs(kept - before) <= max(0.012, 0.25 * abs(loose - before)), (key, median, before, loose, kept)
 
 
@@ -140,8 +140,8 @@ def test_keep_brightness_does_not_blow_out_what_the_look_kept() -> None:
     dark = presets.make({"pv": editing.PROCESS_VERSION,
                          "curve": [[0, 0], [0.5, 0.3], [0.97, 0.9], [1, 0.92]]}, ["curve"])
     dark = {**dark, "id": "dark", "parts": dark["parts"] + [presets.KEEP_LIGHT]}
-    look_only = editing.render(rgb, presets.apply(None, dark))
-    kept = editing.render(rgb, _kept(rgb, None, dark))
+    look_only = editing.render(rgb, presets.apply(None, dark), faces=[])
+    kept = editing.render(rgb, _kept(rgb, None, dark), faces=[])
     blown = lambda a: float(((a.astype(np.float32) / 255) @ np.array([0.2126, 0.7152, 0.0722]) >= 0.985).mean())
     assert blown(kept) <= blown(look_only) + 0.004
     assert _median(kept) > _median(look_only)        # it still came back as far as it could
@@ -175,4 +175,4 @@ def test_the_server_keeps_an_unedited_photos_brightness(tmp_path) -> None:
     assert out["edit"]["exposure"] == 0
     with Image.open(photos / "a.jpg") as im:
         a = np.asarray(im.convert("RGB"))
-    assert abs(_median(editing.render(a, out["edit"])) - _median(a)) < 0.015
+    assert abs(_median(editing.render(a, out["edit"], faces=[])) - _median(a)) < 0.015

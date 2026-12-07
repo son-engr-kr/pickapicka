@@ -19,6 +19,7 @@ of taste but the properties are what separate a film chain from a filter:
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from pickapicka import editing, film
 
@@ -432,3 +433,145 @@ def _main() -> None:
 
 if __name__ == "__main__":
     _main()
+
+
+# ----- process 3 ------------------------------------------------------------
+#
+# Process 3 draws the grain in three crystal sizes and a grain per dye layer,
+# weights it by `grain_tone` and keeps it off skin by `grain_skin`; halation
+# takes a colour and a threshold and goes on to a burnt-in bleed. An edit made
+# before it keeps the old maths, which every test above still checks.
+
+PV3 = editing.PROCESS_VERSION
+_GRAIN3 = {**_GRAIN, "grain_tone": 0, "grain_color": 0, "grain_skin": 0}
+
+
+def _render3(src: np.ndarray, f: dict, **kw) -> np.ndarray:
+    return editing.render(src, {"pv": PV3, "film": f}, meta={"file": "g3"}, faces=[], **kw)
+
+
+def test_process_2_film_is_process_1_film() -> None:
+    """The film chain did not change until process 3."""
+    src = np.random.default_rng(21).integers(0, 256, (200, 300, 3)).astype(np.uint8)
+    st = film.stock("Push-processed")
+    a = editing.render(src, {"film": st}, meta={"file": "p"})
+    b = editing.render(src, {"pv": 2, "film": st}, meta={"file": "p"})
+    assert np.array_equal(a, b)
+
+
+def test_process_3_grain_is_exact_in_a_window() -> None:
+    """Tiles anchored to the frame: a window computes the full render's tiles."""
+    src = np.random.default_rng(22).integers(0, 256, (700, 1100, 3)).astype(np.uint8)
+    f = {**_GRAIN3, "grain_color": 40, "grain_size": 30}
+    full = _render3(src, f)
+    px0, py0, pw, ph = 437, 291, 520, 330
+    win = _render3(src[py0:py0 + ph, px0:px0 + pw], f,
+                   roi=(px0 / 1100, py0 / 700, pw / 1100, ph / 700))
+    assert np.array_equal(win, full[py0:py0 + ph, px0:px0 + pw])
+
+
+def test_process_3_grain_keeps_its_size_and_strength_across_resolutions() -> None:
+    def stats(scale: float, size: int) -> tuple[float, float]:
+        h, w = int(600 * scale), int(800 * scale)
+        flat = np.full((h, w, 3), 128, np.uint8)
+        n = _render3(flat, {**_GRAIN3, "grain": 100, "grain_size": size})[..., 1].astype(np.float32) - 128
+        nn = (n - n.mean()) / (n.std() + 1e-9)
+        lag = next((d for d in range(1, 120) if float((nn[:, :-d] * nn[:, d:]).mean()) < 0.5), 120)
+        return float(n.std()), lag / w
+    coarse = [stats(s, 100) for s in (1.0, 2.0, 3.0)]
+    sizes = [c[1] for c in coarse]
+    assert max(sizes) / min(sizes) < 1.35, f"grain size follows the render: {sizes}"
+    assert max(c[0] for c in coarse) / min(c[0] for c in coarse) < 1.15, coarse
+    fine = [stats(s, 0)[0] for s in (1.0, 2.0, 3.0)]
+    assert fine == sorted(fine) and fine[-1] > fine[0] * 1.15, \
+        f"fine grain is not averaged in a small render: {fine}"
+
+
+def test_process_3_colour_gives_each_layer_its_own_grain() -> None:
+    flat = np.full((300, 400, 3), 128, np.uint8)
+    mono = _render3(flat, {**_GRAIN3, "grain": 100}).astype(np.float32)
+    colour = _render3(flat, {**_GRAIN3, "grain": 100, "grain_color": 100}).astype(np.float32)
+    assert np.abs(mono[..., 0] - mono[..., 2]).max() <= 1, "mono grain differs by channel"
+    r, b = (colour[..., c].ravel() - 128 for c in (0, 2))
+    assert abs(float(np.corrcoef(r, b)[0, 1])) < 0.1, "each layer's grain should be its own"
+
+
+def test_process_3_grain_has_more_than_one_size() -> None:
+    """The point of the classes: a broader spectrum than one blurred noise. The
+    energy an octave below the peak and an octave above stays substantial."""
+    def octave_ratio(f: dict) -> float:
+        flat = np.full((512, 512, 3), 128, np.uint8)
+        n = _render3(flat, f)[..., 1].astype(np.float32) - 128
+        p = np.abs(np.fft.fft2(n - n.mean())) ** 2
+        fy, fx = np.meshgrid(np.fft.fftfreq(512), np.fft.fftfreq(512), indexing="ij")
+        r = np.hypot(fx, fy)
+        bands = [float(p[(r >= lo) & (r < lo * 2)].sum()) for lo in (0.01, 0.02, 0.04, 0.08, 0.16)]
+        return sorted(bands)[-2] / max(bands)
+    f = {**_GRAIN3, "grain": 100, "grain_size": 60, "grain_rough": 50}
+    assert octave_ratio(f) > 0.45
+
+
+def test_process_3_tone_moves_where_the_grain_peaks() -> None:
+    ramp = np.repeat(np.tile(np.linspace(0, 255, 800, dtype=np.uint8), (400, 1))[..., None], 3, axis=2)
+
+    def peak(tone: int) -> int:
+        f = {**_GRAIN3, "grain": 100, "grain_tone": tone}
+        res = (_render3(ramp, f).astype(np.float32) - _render3(ramp, {**f, "grain": 0}))[..., 1]
+        bands = [float(res[:, i * 100:(i + 1) * 100].std()) for i in range(8)]
+        return int(np.argmax(bands))
+    assert peak(-100) < peak(0) < peak(100), (peak(-100), peak(0), peak(100))
+
+
+def test_process_3_grain_keeps_off_skin() -> None:
+    flat = np.full((200, 300, 3), 128, np.uint8)
+    f = {**_GRAIN3, "grain": 100, "grain_skin": 60}
+    hold = np.zeros((200, 300), np.float32)
+    hold[:, 150:] = 1.0
+    img = flat.astype(np.float32) / 255.0
+    out = film.apply_film(img, f, seed=3, pv=PV3, hold=hold)[..., 1] - img[..., 1]
+    off, on = float(out[:, :140].std()), float(out[:, 160:].std())
+    assert on == pytest.approx(off * 0.4, rel=0.15), (off, on)
+
+
+def test_process_3_grain_on_skin_needs_the_faces() -> None:
+    flat = np.full((60, 80, 3), 128, np.uint8)
+    edit = {"pv": PV3, "film": {**_GRAIN3, "grain_skin": 50}}
+    assert editing.reads_faces(edit)
+    assert not editing.reads_faces({**edit, "pv": 2})
+    with pytest.raises(AssertionError):
+        editing.render(flat, edit)
+    editing.render(flat, edit, faces=[])      # a photo without people
+
+
+def test_process_3_halation_colour_threshold_and_strength() -> None:
+    # A 200 px window of a 2000 px frame, so the haze is 28 px wide.
+    _LONG = 2000.0
+    img = np.zeros((200, 200, 3), np.float32)
+    img[95:105, :] = 0.97                                     # a thin bright line
+    base = {**film.DEFAULT_FILM, "enabled": True, "contrast": 0, "crosstalk": 0,
+            "warmth": 0, "split": 0, "grain": 0, "halation_radius": 40}
+
+    def bleed(**kw) -> np.ndarray:
+        out = film._apply_halation(img.copy(), {**base, **kw}, _LONG, PV3)
+        return out[70:90].mean(axis=(0, 1))                   # beside the line
+    red, yellow = bleed(halation=80, halation_color=0), bleed(halation=80, halation_color=100)
+    assert red[1] / red[0] < 0.2 < yellow[1] / yellow[0], (red, yellow)
+    def red(pv: int, rows: slice) -> float:
+        out = film._apply_halation(img.copy(), {**base, "halation": 100}, _LONG, pv) - img
+        return float(out[rows, :, 0].mean())
+    edge, haze = slice(89, 95), slice(70, 85)    # beside the line; further out
+    assert red(PV3, edge) > 2.0 * red(2, edge), "no red edge beside the light"
+    assert red(PV3, haze) > red(2, haze), "the haze got weaker"
+    low = bleed(halation=60, halation_threshold=0)
+    assert low.mean() > bleed(halation=60, halation_threshold=70).mean()
+    full = film._apply_halation(img.copy(), {**base, "halation": 100}, _LONG, PV3)
+    assert float(full.max()) < 1.0, "the bleed must not clip to white"
+    # 50 and 70 are the old colour and knee, and the first half of the slider
+    # the old gain: the same light, only moved from the haze into the ring.
+    same = {**base, "halation": 40, "halation_color": 50, "halation_threshold": 70}
+    dark = np.zeros((200, 200, 3), np.float32)
+    dark[98:102, 98:102] = 1.0                                # a lamp
+    old3, new3 = (film._apply_halation(dark.copy(), same, _LONG, pv) - dark for pv in (2, PV3))
+    # Within 6%: the ring lays more of the light back on the lamp, already white.
+    assert float(new3.sum()) == pytest.approx(float(old3.sum()), rel=0.06)
+    assert float(new3[100, 104, 0]) > 2 * float(old3[100, 104, 0]), "no ring beside the lamp"

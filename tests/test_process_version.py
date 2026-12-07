@@ -51,7 +51,7 @@ def test_an_old_edit_keeps_process_1_and_its_hash() -> None:
 
 def test_an_unknown_process_version_is_refused() -> None:
     with pytest.raises(AssertionError):
-        editing.normalize({"pv": 3, "exposure": 1})
+        editing.normalize({"pv": editing.PROCESS_VERSION + 1, "exposure": 1})
 
 
 def test_process_2_exposure_is_in_stops() -> None:
@@ -87,7 +87,7 @@ def test_upgrade_keeps_mid_grey_and_converts_masks() -> None:
     old = {"exposure": 0.5, "contrast": 12,
            "masks": [{"type": "radial", "adj": {"exposure": -0.5}}]}
     new = editing.upgrade(old)
-    assert new["pv"] == 2 and new["contrast"] == 12
+    assert new["pv"] == editing.PROCESS_VERSION and new["contrast"] == 12
     grey = float(editing._linear_to_srgb(np.float32(0.18)))
     assert _encoded_at(new, grey) == pytest.approx(_encoded_at(old, grey), abs=1 / 255)
     assert new["exposure"] == pytest.approx(1.09, abs=0.01)
@@ -96,11 +96,22 @@ def test_upgrade_keeps_mid_grey_and_converts_masks() -> None:
     assert editing.upgrade(new) == new
 
 
+def test_upgrading_from_process_2_keeps_the_exposure() -> None:
+    """Process 3 changed only the film's maths, so an edit made at 2 keeps its
+    numbers, and its film takes the new settings at their defaults."""
+    old = {"pv": 2, "exposure": 0.7, "film": {"enabled": True, "grain": 40},
+           "masks": [{"type": "radial", "adj": {"exposure": -0.3}}]}
+    new = editing.upgrade(old)
+    assert new["pv"] == editing.PROCESS_VERSION
+    assert new["exposure"] == 0.7 and new["masks"][0]["adj"]["exposure"] == -0.3
+    assert new["film"]["grain"] == 40 and new["film"]["grain_skin"] > 0
+
+
 def test_auto_tone_lands_the_median_where_process_1_did() -> None:
     rng = np.random.default_rng(3)
     img = np.clip(rng.normal(70, 25, (120, 160, 3)), 0, 255).astype(np.uint8)
     auto = editing.auto_tone(img)
-    assert auto["pv"] == 2
+    assert auto["pv"] == editing.PROCESS_VERSION
     y = editing._luma(img.astype(np.float32) / 255.0)
     p50 = float(np.percentile(y, 50))
     old_ev = float(np.clip(np.log2(0.45 / p50), -1.5, 1.5))

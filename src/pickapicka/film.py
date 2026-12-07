@@ -58,10 +58,18 @@ DEFAULT_FILM: dict[str, Any] = {
     # --- halation -------------------------------------------------------
     "halation": 66,
     "halation_radius": 29,
+    # Process 3 reads these two; before it the bleed was always 50 and 70.
+    "halation_color": 50,      # 0 deep red .. 100 orange-yellow
+    "halation_threshold": 70,  # how bright a pixel must be to bleed
     # --- grain ----------------------------------------------------------
     "grain": 86,
     "grain_size": 0,      # 0 is the finest grain that survives being looked at
     "grain_rough": 49,    # how correlated the structure is
+    # Process 3 reads these three; before it the grain was mono, peaked at mid
+    # grey and the same on skin as anywhere else.
+    "grain_tone": -25,    # -100 strongest in the shadows .. +100 in the highlights
+    "grain_color": 20,    # 0 one grain for all three dye layers .. 100 each its own
+    "grain_skin": 50,     # how much less grain on a face's skin, in percent
 }
 
 _RANGES: dict[str, tuple[float, float]] = {
@@ -74,9 +82,14 @@ _RANGES: dict[str, tuple[float, float]] = {
     "split": (-100, 100),
     "halation": (0, 100),
     "halation_radius": (0, 100),
+    "halation_color": (0, 100),
+    "halation_threshold": (0, 100),
     "grain": (0, 100),
     "grain_size": (0, 100),
     "grain_rough": (0, 100),
+    "grain_tone": (-100, 100),
+    "grain_color": (0, 100),
+    "grain_skin": (0, 100),
 }
 
 _EPS = 1e-5
@@ -226,32 +239,89 @@ _HALATION_WEIGHT = np.array([1.0, 0.42, 0.16], dtype=np.float32)
 _HALATION_BLUR_CAP = 20.0
 
 
+# Process 3's bleed colour runs through three anchors: a deep red, where only
+# the red-sensitive layer catches the scatter (a film with no anti-halation
+# backing, the CineStill look), the orange of before at 50, and an orange-yellow
+# where the scatter is strong enough to reach the green layer too.
+_HALATION_COLORS = np.array([[1.0, 0.12, 0.04],
+                             [1.0, 0.42, 0.16],
+                             [1.0, 0.78, 0.40]], dtype=np.float32)
+
+
+def _halation_weight(f: dict[str, Any], pv: int) -> np.ndarray:
+    if pv < 3:
+        return _HALATION_WEIGHT
+    t = f["halation_color"] / 50.0          # 0..2 across the three anchors
+    i = min(1, int(t))
+    return _HALATION_COLORS[i] + (_HALATION_COLORS[i + 1] - _HALATION_COLORS[i]) * (t - i)
+
+
+def _halation_knee(f: dict[str, Any], pv: int) -> float:
+    # 70 is the 0.80 of before; 0 lets mid-light areas bleed, 100 only the
+    # brightest few levels.
+    return 0.80 if pv < 3 else 0.45 + 0.5 * f["halation_threshold"] / 100.0
+
+
+def _halation_gain(amount: float, pv: int) -> float:
+    # Before process 3 the gain stopped at 1.9, which on a thin bright line is a
+    # faint warm rim at most. The first half of the slider keeps that response;
+    # the second half goes on to a burnt-in bleed, 4.9 at the end: a lamp that
+    # clipped has lost most of its light, and the bleed has to stand in for it.
+    if pv < 3:
+        return amount * 1.9
+    return amount * 1.9 + 12.0 * max(0.0, amount - 0.5) ** 2
+
+
+# Process 3's ring: its blur against the haze's, and its share of the light.
+_HALATION_RING = 0.2
+_HALATION_RING_SHARE = 0.5
+
+
+def _halation_spread(hot: np.ndarray, radius: float) -> np.ndarray:
+    """`hot` blurred by `radius`, at reduced resolution when wide: a wide
+    gaussian over a soft mask does not need full resolution, and this is the
+    expensive part."""
+    scale = min(1.0, 320.0 / max(1.0, radius * 6.0), _HALATION_BLUR_CAP / radius)
+    if scale < 1.0:
+        small = cv2.resize(hot, None, fx=scale, fy=scale,
+                           interpolation=cv2.INTER_AREA)
+        small = cv2.GaussianBlur(small, (0, 0), radius * scale)
+        return cv2.resize(small, (hot.shape[1], hot.shape[0]),
+                          interpolation=cv2.INTER_LINEAR)
+    return cv2.GaussianBlur(hot, (0, 0), radius)
+
+
 def _apply_halation(img: np.ndarray, f: dict[str, Any],
-                    frame_long: float) -> np.ndarray:
+                    frame_long: float, pv: int = 2) -> np.ndarray:
     amount = f["halation"] / 100.0
     if amount <= 0:
         return img
     # Radius against the frame, so the preview is the export.
     radius = max(1.0, (f["halation_radius"] / 100.0) * 0.035 * frame_long)
     lum = cv2.transform(img, _LUMA_ROW)
-    # A soft knee, but a high one. Scatter comes off specular highlights and
-    # bright edges, not off every light area: a knee at 0.55 catches a whole sky
-    # and washes it to paper white, which is the difference between halation and
-    # a veiling glare. The square keeps the ramp near the top end.
-    hot = np.clip((lum - 0.80) / 0.20, 0.0, 1.0) ** 2.0
-    # Blurred at reduced resolution: a wide gaussian over a soft mask does not
-    # need full resolution, and this is the expensive part.
-    scale = min(1.0, 320.0 / max(1.0, radius * 6.0), _HALATION_BLUR_CAP / radius)
-    if scale < 1.0:
-        small = cv2.resize(hot, None, fx=scale, fy=scale,
-                           interpolation=cv2.INTER_AREA)
-        small = cv2.GaussianBlur(small, (0, 0), radius * scale)
-        spread = cv2.resize(small, (hot.shape[1], hot.shape[0]),
-                            interpolation=cv2.INTER_LINEAR)
-    else:
-        spread = cv2.GaussianBlur(hot, (0, 0), radius)
-    glow = spread[..., None] * _HALATION_WEIGHT * (amount * 1.9)
-    return img + glow * (1.0 - img)      # screen, so it cannot clip past white
+    # A soft knee, but a high one by default. Scatter comes off specular
+    # highlights and bright edges, not off every light area: a knee at 0.55
+    # catches a whole sky and washes it to paper white, which is the difference
+    # between halation and a veiling glare. The square keeps the ramp near the
+    # top end. Process 3 lets the threshold move, for a deliberate glare.
+    knee = _halation_knee(f, pv)
+    hot = np.clip((lum - knee) / (1.0 - knee), 0.0, 1.0) ** 2.0
+    spread = _halation_spread(hot, radius)
+    if pv >= 3:
+        # Light reflected off the film base comes back close to where it went
+        # in, as a tight ring, as well as scattering wide. One wide gaussian
+        # spreads a lamp's light so thin that a small source shows none of it;
+        # splitting the same light between a ring and the haze keeps a large
+        # bright area's glow and gives a small light its red edge.
+        ring = _halation_spread(hot, max(1.0, radius * _HALATION_RING))
+        spread = (1.0 - _HALATION_RING_SHARE) * spread + _HALATION_RING_SHARE * ring
+    glow = spread[..., None] * _halation_weight(f, pv) * _halation_gain(amount, pv)
+    if pv < 3:
+        return img + glow * (1.0 - img)      # screen, so it cannot clip past white
+    # The gain now goes past 1, where a plain screen would overshoot white. Light
+    # added to light saturates instead: 1 - (1 - x) e^-g is the screen for small
+    # g and never reaches white, so the red of the bleed survives its core.
+    return 1.0 - (1.0 - img) * np.exp(-glow)
 
 
 # ----- 3. grain ------------------------------------------------------------
@@ -267,15 +337,19 @@ _GRAIN_LOCK = threading.Lock()
 
 def _grain_field(f: dict[str, Any], shape: tuple[int, int],
                  roi: tuple[float, float, float, float], frame_w: float,
-                 frame_h: float, seed: int) -> np.ndarray:
-    key = (f["grain_size"], f["grain_rough"], tuple(shape), tuple(roi),
+                 frame_h: float, seed: int, pv: int = 2) -> np.ndarray:
+    # Process 3's field also depends on the colour mix; the tone and the skin
+    # only weight it, so they stay out of the key.
+    model = (3, f["grain_color"]) if pv >= 3 else (2,)
+    key = (model, f["grain_size"], f["grain_rough"], tuple(shape), tuple(roi),
            float(frame_w), float(frame_h), seed)
     with _GRAIN_LOCK:
         hit = _GRAIN_CACHE.get(key)
         if hit is not None:
             _GRAIN_CACHE.move_to_end(key)
             return hit
-    field = _build_grain_field(f, shape, roi, frame_w, frame_h, seed)
+    build = _build_grain_field_v2 if pv >= 3 else _build_grain_field
+    field = build(f, shape, roi, frame_w, frame_h, seed)
     field.flags.writeable = False
     with _GRAIN_LOCK:
         _GRAIN_CACHE[key] = field
@@ -368,6 +442,190 @@ def _apply_grain(img: np.ndarray, f: dict[str, Any],
 
 # ----- the chain -----------------------------------------------------------
 
+# ----- 3b. grain, process 3 ------------------------------------------------
+#
+# The lattice above has one structure size: white noise blurred once, so every
+# clump is the same size and shape, and the same clump goes on all three
+# channels with a strength that only follows mid grey. Measured, it is neither
+# periodic nor anisotropic; it reads as regular because it is one size, grey
+# and even, which no emulsion is. A negative holds crystals of many sizes in
+# three dye layers, each with its own grain.
+#
+# Process 3 keeps the lattice's guarantees and changes what is drawn:
+#   - three size classes, half, once and twice the mean crystal radius, with
+#     `grain_rough` moving variance from the middle class to the two ends;
+#   - a field per channel, mixed from one shared field and one of the
+#     channel's own by `grain_color`;
+#   - the strength follows `grain_tone` (where it peaks, shadows to
+#     highlights) and `grain_skin` (less on a face's skin).
+#
+# Each class is white noise blurred by a gaussian. Its variance is normalised
+# for the continuous field, sqrt(4 pi) sigma, so a class finer than a pixel is
+# averaged down in a small render, as a small print averages it, rather than
+# scaled back up to full strength.
+#
+# Resolution independence is kept by drawing everything against the frame:
+# noise comes in blocks anchored to the frame's pixel grid, and each class is
+# computed per fixed tile of the frame (with a margin the blur can read). A
+# window computes the same tiles a full render does, from the same numbers in
+# the same arrays, so a 1:1 view is the export's own grain, exactly. A coarse
+# class is drawn on a coarser grid (a power of two) and blurred there by 1.5-3
+# of its cells, then scaled up: the cost stays flat however large the grain.
+
+_G_TILE = 512                 # render px per tile, a multiple of every grid spacing
+_G_BLOCK = 128                # noise is drawn in blocks of this many grid cells
+_G_CLASSES = (0.5, 1.0, 2.0)  # class sizes, as multiples of the mean crystal radius
+_G_SPAN = 1.5                 # a class is blurred by at least this many of its cells
+_G_REACH = 4.0                # OpenCV's float gaussian reads four sigmas out
+_G_SEED_OFF = 1 << 24         # block indices made non-negative for SeedSequence
+# Amplitude at grain 100 and size 50 in the export, matched to the lattice's,
+# so a number on the slider means about what it did (see test_film).
+_G_SIGMA = 0.045
+
+
+# The lattice's blur and cubic sampling made each of its crystals read larger
+# than a cell. Measured as the lag where the autocorrelation falls to a half, at
+# structure 50 in a 7028 px export, 1.9 times the half-cell radius gives the same
+# grain size from size 0 to 100 (5, 6, 7-8 and 34-40 px), so the size slider
+# means what it did.
+_G_RADIUS = 1.9
+
+
+def _grain_radius_px(f: dict[str, Any], frame_long: float) -> float:
+    """Mean crystal radius in render pixels, on the lattice's crystal count, so
+    the size slider keeps its range."""
+    cells = max(8.0, _GRAIN_FINE - (f["grain_size"] / 100.0) * (_GRAIN_FINE - _GRAIN_COARSE))
+    return _G_RADIUS * 0.5 * frame_long / cells
+
+
+def _grain_classes(f: dict[str, Any], frame_long: float) -> list[tuple[float, float]]:
+    """(sigma in render px, share of the variance) for each size class. The
+    shares sum to one, so the field's variance does not depend on structure."""
+    r = _grain_radius_px(f, frame_long)
+    s = f["grain_rough"] / 100.0
+    shares = (0.30, 0.55 - 0.35 * s, 0.15 + 0.35 * s)
+    return [(r * m, sh) for m, sh in zip(_G_CLASSES, shares)]
+
+
+def _grid_spacing(sigma: float) -> int:
+    """The coarsest power-of-two grid, at most 64 px, on which `sigma` still
+    spans `_G_SPAN` cells."""
+    s = 1
+    while s < 64 and sigma / (2 * s) >= _G_SPAN:
+        s *= 2
+    return s
+
+
+def _noise(seed: int, key: tuple[int, ...], gx0: int, gy0: int, gw: int, gh: int,
+           memo: dict[tuple, np.ndarray]) -> np.ndarray:
+    """Standard normal noise over cells [gx0, gx0+gw) x [gy0, gy0+gh) of one
+    grid, drawn in blocks anchored to the frame, so any region of the grid gets
+    the same numbers. `key` names the grid: class, layer and spacing."""
+    b = _G_BLOCK
+    out = np.empty((gh, gw), np.float32)
+    for by in range(gy0 // b, (gy0 + gh - 1) // b + 1):
+        for bx in range(gx0 // b, (gx0 + gw - 1) // b + 1):
+            mk = (key, bx, by)
+            blk = memo.get(mk)
+            if blk is None:
+                ss = np.random.SeedSequence([seed, *key, bx + _G_SEED_OFF, by + _G_SEED_OFF])
+                blk = np.random.default_rng(ss).standard_normal((b, b), dtype=np.float32)
+                memo[mk] = blk
+            x0, x1 = max(gx0, bx * b), min(gx0 + gw, (bx + 1) * b)
+            y0, y1 = max(gy0, by * b), min(gy0 + gh, (by + 1) * b)
+            out[y0 - gy0:y1 - gy0, x0 - gx0:x1 - gx0] = \
+                blk[y0 - by * b:y1 - by * b, x0 - bx * b:x1 - bx * b]
+    return out
+
+
+def _grain_tile(f: dict[str, Any], classes: list[tuple[float, float]], seed: int,
+                tx: int, ty: int, memo: dict[tuple, np.ndarray]) -> np.ndarray:
+    """One tile of the field, (T, T, 3): the same numbers whichever window asks."""
+    t = _G_TILE
+    cc = f["grain_color"] / 100.0
+    mono, own = np.float32(np.sqrt(1.0 - cc)), np.float32(np.sqrt(cc))
+    out = np.zeros((t, t, 3), np.float32)
+    for k, (sigma, share) in enumerate(classes):
+        if share <= 0.0:
+            continue
+        s = _grid_spacing(sigma)
+        sl = sigma / s                       # the class, in this grid's cells
+        # Each cell is the average of the field over its area, and a box of one
+        # cell adds 1/12 to a gaussian's variance on each axis. Blurring the
+        # cell noise by the class's own sigma instead overstates a class finer
+        # than a cell (at 0.3 cells, 2.5 times the variance), so fine grain grew
+        # stronger in a small render rather than averaging away.
+        sb = float(np.sqrt(sl * sl + 1.0 / 12.0))
+        n = t // s                            # the tile, in cells
+        m = int(np.ceil(_G_REACH * sb)) + 3   # what the blur and the cubic read beyond it
+        gx0, gy0, size = tx * n - m, ty * n - m, n + 2 * m
+        # sqrt(4 pi) sigma makes the continuous field's variance one; averaged
+        # over a cell it then comes out sigma^2 / sb^2 of that, as it should.
+        gain = np.float32(np.sqrt(share) * np.sqrt(4.0 * np.pi) * sl)
+        shared = _noise(seed, (k, 0, s), gx0, gy0, size, size, memo)
+
+        def draw(layer: np.ndarray) -> np.ndarray:
+            g = cv2.GaussianBlur(layer, (0, 0), sb, borderType=cv2.BORDER_REFLECT)
+            if s > 1:
+                g = cv2.resize(g, None, fx=s, fy=s, interpolation=cv2.INTER_CUBIC)
+            off = m * s
+            return g[off:off + t, off:off + t]
+
+        if cc <= 0.0:
+            out += (gain * draw(shared))[..., None]
+            continue
+        for c in range(3):
+            mixed = shared * mono + _noise(seed, (k, c + 1, s), gx0, gy0, size, size, memo) * own
+            out[..., c] += gain * draw(mixed)
+    return out
+
+
+def _build_grain_field_v2(f: dict[str, Any], shape: tuple[int, int],
+                          roi: tuple[float, float, float, float], frame_w: float,
+                          frame_h: float, seed: int) -> np.ndarray:
+    """The process 3 field for one window, (h, w, 3), cut from frame tiles."""
+    h, w = shape
+    classes = _grain_classes(f, max(frame_w, frame_h))
+    ox, oy = int(round(roi[0] * frame_w)), int(round(roi[1] * frame_h))
+    t = _G_TILE
+    out = np.empty((h, w, 3), np.float32)
+    memo: dict[tuple, np.ndarray] = {}
+    for ty in range(oy // t, (oy + h - 1) // t + 1):
+        for tx in range(ox // t, (ox + w - 1) // t + 1):
+            tile = _grain_tile(f, classes, seed, tx, ty, memo)
+            x0, x1 = max(ox, tx * t), min(ox + w, (tx + 1) * t)
+            y0, y1 = max(oy, ty * t), min(oy + h, (ty + 1) * t)
+            out[y0 - oy:y1 - oy, x0 - ox:x1 - ox] = \
+                tile[y0 - ty * t:y1 - ty * t, x0 - tx * t:x1 - tx * t]
+    return out
+
+
+def _tone_weight(lum: np.ndarray, tone: float) -> np.ndarray:
+    """Grain strength by brightness, peaking at 1. At tone 0 it is the old
+    4L(1-L), peaking at mid grey; `tone` moves the peak from 0.2 (shadows) to
+    0.8 (highlights), as (L/p)^2p ((1-L)/(1-p))^2(1-p) does."""
+    p = 0.5 + 0.3 * tone / 100.0
+    if abs(p - 0.5) < 1e-6:
+        return (4.0 * lum * (1.0 - lum)).astype(np.float32)
+    lo = np.power(np.clip(lum, 0.0, 1.0) / p, 2.0 * p)
+    hi = np.power(np.clip(1.0 - lum, 0.0, 1.0) / (1.0 - p), 2.0 * (1.0 - p))
+    return (lo * hi).astype(np.float32)
+
+
+def _apply_grain_v2(img: np.ndarray, f: dict[str, Any],
+                    roi: tuple[float, float, float, float], frame_w: float,
+                    frame_h: float, seed: int, hold: np.ndarray | None) -> np.ndarray:
+    amount = f["grain"] / 100.0
+    if amount <= 0:
+        return img
+    field = _grain_field(f, img.shape[:2], roi, frame_w, frame_h, seed, pv=3)
+    weight = _tone_weight(cv2.transform(img, _LUMA_ROW), f["grain_tone"])
+    if hold is not None and f["grain_skin"] > 0:
+        assert hold.shape == img.shape[:2], "the skin map is not this array's"
+        weight = weight * (1.0 - (f["grain_skin"] / 100.0) * hold)
+    return img + field * (weight * (amount * _G_SIGMA))[..., None]
+
+
 def seed_for(key: str) -> int:
     """A stable seed per photo, so the grain does not crawl between renders."""
     return int.from_bytes(hashlib.blake2b(key.encode("utf-8"), digest_size=4).digest(),
@@ -376,11 +634,16 @@ def seed_for(key: str) -> int:
 
 def apply_film(img: np.ndarray, film: dict[str, Any] | None,
                roi: tuple[float, float, float, float] = (0.0, 0.0, 1.0, 1.0),
-               seed: int = 0) -> np.ndarray:
+               seed: int = 0, pv: int = 2,
+               hold: np.ndarray | None = None) -> np.ndarray:
     """Run the chain over float32 RGB in [0,1]. Returns float32 in [0,1].
 
     `roi` says where `img` sits in the whole photo, so the halation radius and
     the grain lattice are measured against the frame rather than this array.
+    `pv` is the edit's process version: before 3 the halation and the grain are
+    exactly what they were. `hold` is how much of each pixel is a face's skin
+    (0..1, this array's shape), for process 3's `grain_skin`; None when the
+    window holds no face.
     """
     if is_neutral(film):
         return img
@@ -390,8 +653,11 @@ def apply_film(img: np.ndarray, film: dict[str, Any] | None,
     frame_long = max(frame_w, frame_h)
 
     out = _apply_tone(img, f)
-    out = _apply_halation(out, f, frame_long)
-    out = _apply_grain(out, f, roi, frame_w, frame_h, seed)
+    out = _apply_halation(out, f, frame_long, pv)
+    if pv >= 3:
+        out = _apply_grain_v2(out, f, roi, frame_w, frame_h, seed, hold)
+    else:
+        out = _apply_grain(out, f, roi, frame_w, frame_h, seed)
     out = np.clip(out, 0.0, 1.0)
 
     s = f["strength"] / 100.0
