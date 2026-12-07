@@ -4999,7 +4999,7 @@ async function pickPoint(f) {
 // worth pushing per photo. The rest of the chain's parameters live in the stock
 // definitions on the server, where they belong.
 const FILM_DEFAULT = {
-  enabled: false, stock: "", strength: 100,
+  enabled: false, stock: "", emulsion: "", strength: 100,
   contrast: 45, toe: 40, shoulder: 45,
   crosstalk: 25, warmth: 0, split: 0,
   halation: 30, halation_radius: 35, halation_color: 50, halation_threshold: 70,
@@ -5008,12 +5008,12 @@ const FILM_DEFAULT = {
 
 const FILM_FIELDS = [
   { k: "strength",        label: "Strength",   min: 0,    max: 100, hint: "How far towards the film response to go." },
-  { k: "contrast",        label: "Curve",      min: 0,    max: 100, hint: "How much of the characteristic response to apply. At zero the tone is untouched." },
-  { k: "toe",             label: "· toe",      min: 0,    max: 100, hint: "How pronounced the shadow roll-off is. Zero leaves the curve straight." },
-  { k: "shoulder",        label: "· shoulder", min: 0,    max: 100, hint: "How pronounced the highlight roll-off is — film's highlight retention. Zero leaves the curve straight." },
-  { k: "crosstalk",       label: "Crosstalk",  min: 0,    max: 100, hint: "Dye layers absorbing outside their own band, in density space. Half of what people call film colour." },
-  { k: "split",           label: "· crossover", min: -100, max: 100, hint: "Which way the shadows and the highlights part company." },
-  { k: "warmth",          label: "· warmth",   min: -100, max: 100, hint: "A density offset, so it acts like a filter over the lamp." },
+  { k: "contrast",        label: "Curve",      min: 0,    max: 100, tone: true, hint: "How much of the characteristic response to apply. At zero the tone is untouched." },
+  { k: "toe",             label: "· toe",      min: 0,    max: 100, tone: true, hint: "How pronounced the shadow roll-off is. Zero leaves the curve straight." },
+  { k: "shoulder",        label: "· shoulder", min: 0,    max: 100, tone: true, hint: "How pronounced the highlight roll-off is — film's highlight retention. Zero leaves the curve straight." },
+  { k: "crosstalk",       label: "Crosstalk",  min: 0,    max: 100, tone: true, hint: "Dye layers absorbing outside their own band, in density space. Half of what people call film colour." },
+  { k: "split",           label: "· crossover", min: -100, max: 100, tone: true, hint: "Which way the shadows and the highlights part company." },
+  { k: "warmth",          label: "· warmth",   min: -100, max: 100, tone: true, hint: "A density offset, so it acts like a filter over the lamp." },
   { k: "halation",        label: "Halation",   min: 0,    max: 100, hint: "Light scattering off the film base and re-exposing from behind. Strongest in red because that layer sits deepest." },
   { k: "halation_radius", label: "· radius",   min: 0,    max: 100, hint: "Relative to the frame, so the preview is the export." },
   { k: "halation_color",  label: "· colour",   min: 0,    max: 100, pv: 3, hint: "From deep red at 0, through the usual orange at 50, to yellow at 100." },
@@ -5026,13 +5026,14 @@ const FILM_FIELDS = [
   { k: "grain_skin",      label: "Protect skin", min: 0,  max: 100, pv: 3, hint: "Less grain on faces and necks, found by the face model. At 100 skin keeps none." },
 ];
 
-const filmState = { stocks: [], defaults: null };
+const filmState = { stocks: [], emulsions: [], defaults: null };
 
 async function loadFilmStocks() {
   const res = await fetch("/api/film/stocks", { cache: "no-store" });
   if (!res.ok) return;
   const info = await res.json();
   filmState.stocks = info.stocks || [];
+  filmState.emulsions = info.emulsions || [];
   filmState.defaults = info.defaults || null;
   renderFilmPanel();
 }
@@ -6322,7 +6323,9 @@ function renderFilmPanel() {
   const f = currentFilm();
   const on = !!f.enabled;
   $("#film-enabled").checked = on;
-  $("#film-summary-state").textContent = on ? (f.stock ? `· ${f.stock}` : "· on") : "";
+  const em = filmState.emulsions.find((x) => x.id === f.emulsion);
+  const label = em ? em.name : f.stock;
+  $("#film-summary-state").textContent = on ? (label ? `· ${label}` : "· on") : "";
   $("#edit-film-group").classList.toggle("film-on", on);
   // "Default" is a chip like the stocks, because getting back to the starting
   // point is the same kind of action as picking one.
@@ -6345,13 +6348,23 @@ function renderFilmPanel() {
       updateFilm({ ...params, enabled: true, stock: name });
     });
   });
+  // The datasheet stocks change only the curve and colour; grain, halation
+  // and strength stay as they are.
+  $("#film-emulsions").innerHTML = filmState.emulsions.map((em) =>
+    `<button class="film-stock${em.id === f.emulsion ? " active" : ""}" ` +
+    `data-emulsion="${escapeHtml(em.id)}" title="${escapeHtml(em.source)}">${escapeHtml(em.name)}</button>`).join("");
+  $$("#film-emulsions .film-stock").forEach((b) => {
+    b.addEventListener("click", () => updateFilm({ emulsion: b.dataset.emulsion, enabled: true, stock: "" }));
+  });
   // A setting newer than the edit's process does nothing until it is updated.
   const pv = (editSession.edit && editSession.edit.pv) || 1;
   for (const fld of FILM_FIELDS) {
     const sl = $(`#film-fields input[data-film="${fld.k}"]`);
     sl.value = f[fld.k];
     $(`#film-fields [data-film-val="${fld.k}"]`).textContent = fmtSlider(sl, f[fld.k]);
-    if (fld.pv) $(`#film-fields [data-film-row="${fld.k}"]`).classList.toggle("hidden", pv < fld.pv);
+    // A datasheet stock brings its own curve and colour: those sliders go.
+    $(`#film-fields [data-film-row="${fld.k}"]`).classList.toggle("hidden",
+      (!!fld.pv && pv < fld.pv) || (!!fld.tone && !!f.emulsion));
   }
   $$("#film-fields input").forEach((i) => { i.disabled = !on; });
 }

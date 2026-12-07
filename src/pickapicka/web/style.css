@@ -1736,6 +1736,7 @@ input[type="range"] { accent-color: var(--accent); }
 .film-stock.film-default { border-color: var(--line-strong);
   color: var(--ink-dim); }
 .film-stock.film-default:hover { color: var(--ink); }
+.film-emulsions-note { margin-bottom: var(--s1); }
 
 /* =====================================================================
    First launch

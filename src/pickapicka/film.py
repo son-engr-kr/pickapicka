@@ -34,18 +34,25 @@ References behind the choices:
 from __future__ import annotations
 
 import hashlib
+import json
 import threading
 from collections import OrderedDict
+from functools import lru_cache
+from pathlib import Path
 from typing import Any
 
 import cv2
 import numpy as np
+from . import lut as lut_mod
 from .sliders import tenth
 
 # A stock is nothing but a named set of these numbers.
 DEFAULT_FILM: dict[str, Any] = {
     "enabled": False,
     "stock": "",          # which preset these came from, for the UI only
+    # A datasheet stock (see `emulsions`): its table takes the place of the
+    # curve and colour below. "" draws them from the sliders.
+    "emulsion": "",
     "strength": 100,      # blend the whole chain against the ungraded input
     # --- characteristic curve -------------------------------------------
     "contrast": 69,       # how far towards the film response to go
@@ -115,6 +122,10 @@ def normalize(raw: Any) -> dict[str, Any] | None:
     out["enabled"] = bool(raw.get("enabled", False))
     stock = raw.get("stock")
     out["stock"] = str(stock)[:40] if isinstance(stock, str) else ""
+    emulsion = raw.get("emulsion")
+    if isinstance(emulsion, str) and emulsion:
+        assert emulsion in emulsions(), f"unknown film emulsion {emulsion!r}"
+        out["emulsion"] = emulsion
     for key, (lo, hi) in _RANGES.items():
         if raw.get(key) is None:
             continue
@@ -135,6 +146,8 @@ def is_neutral(film: dict[str, Any] | None) -> bool:
     f = {**DEFAULT_FILM, **film}
     if f["strength"] <= 0:
         return True
+    if f["emulsion"]:
+        return False
     # Every stage at zero: no response shaping, no scatter, no crystals.
     return (f["contrast"] == 0 and f["crosstalk"] == 0 and f["warmth"] == 0
             and f["split"] == 0 and f["halation"] == 0 and f["grain"] == 0)
@@ -652,7 +665,7 @@ def apply_film(img: np.ndarray, film: dict[str, Any] | None,
     frame_w, frame_h = w / max(roi[2], _EPS), h / max(roi[3], _EPS)
     frame_long = max(frame_w, frame_h)
 
-    out = _apply_tone(img, f)
+    out = _apply_emulsion(img, f["emulsion"]) if f["emulsion"] else _apply_tone(img, f)
     out = _apply_halation(out, f, frame_long, pv)
     if pv >= 3:
         out = _apply_grain_v2(out, f, roi, frame_w, frame_h, seed, hold)
@@ -720,6 +733,44 @@ STOCKS: dict[str, dict[str, Any]] = {
         "grain": 70, "grain_size": 0, "grain_rough": 45,
     },
 }
+
+# ----- datasheet emulsions --------------------------------------------------
+#
+# Kodak colour negatives computed from their published curves by
+# tools/film_stocks/bake.py, each seen two ways: scanned (`<id>`, a neutral
+# inversion, soft) and printed on Endura Premier paper (`<id>-print`, punchy).
+# They ship as 33^3 tables over encoded sRGB and keep mid grey where it was.
+# The data's source and licence: tools/film_stocks/NOTICE.md.
+
+_EMULSION_DIR = Path(__file__).resolve().parent / "stocks"
+
+
+@lru_cache(maxsize=1)
+def emulsions() -> dict[str, dict[str, Any]]:
+    """Every shipped emulsion by id, in display order: each stock's scan,
+    then its print."""
+    found = {}
+    for path in sorted(_EMULSION_DIR.glob("*.json")):
+        e = json.loads(path.read_text())
+        assert e["id"] == path.stem, f"{path.name} holds {e['id']!r}"
+        # base64 of size^3 entries of three uint16s
+        assert len(e["table"]) == 4 * -(-(e["size"] ** 3 * 6) // 3), f"{path.name}: wrong table length"
+        found[e["id"]] = e
+    assert found, f"no film emulsions in {_EMULSION_DIR}"
+    return dict(sorted(found.items(), key=lambda kv: kv[1]["order"]))
+
+
+@lru_cache(maxsize=None)
+def _emulsion_lut(emulsion: str) -> dict[str, Any]:
+    e = emulsions()[emulsion]
+    lut_mod.unpack_table(e["table"], e["size"] ** 3)      # checks the count
+    return {"enabled": True, "name": e["name"], "amount": 100, "dim": 3, "size": e["size"],
+            "domain_min": [0.0, 0.0, 0.0], "domain_max": [1.0, 1.0, 1.0], "table": e["table"]}
+
+
+def _apply_emulsion(img: np.ndarray, emulsion: str) -> np.ndarray:
+    return lut_mod.apply_lut(img.astype(np.float32, copy=False), _emulsion_lut(emulsion))
+
 
 def stock(name: str) -> dict[str, Any] | None:
     """A stock as a full film dict, ready to store on an edit."""

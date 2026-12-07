@@ -715,7 +715,20 @@ noise actually lives, and negative texture can be brushed onto skin alone.
   layer its own (**colour**), peaks where **tone** puts it (shadows to
   highlights), and **Protect skin** keeps it off faces and necks found by the
   face model, so a portrait is not gritty. Seven stocks plus a Default button,
-  each one click, then seventeen parameters underneath. Reading behind it: Newson/Delon/Galerne (CGF 2017) on
+  each one click, then seventeen parameters underneath.
+- **Stocks from film datasheets**: Natural 160, 400 and 800, Everyday 200 and
+  Vivid 100 are Kodak colour negatives computed from their published curves
+  (spectral sensitivities and characteristic curves, anchored at each sheet's
+  reference exposure), so mid grey keeps its value. Each comes two ways. The
+  plain one is the negative inverted as a scan: soft, with the film's colour
+  response and its roll-off into the highlights. The **print** is the negative
+  printed on Endura Premier paper from that paper's datasheet: punchy with deep
+  blacks, and a photo darker than mid grey gets darker still. A stock replaces
+  the curve and colour sliders; grain, halation and strength stay. The tables
+  are baked by `tools/film_stocks/bake.py`, which stops unless each stock
+  passes its ISO 5800 speed check, Kodak's grey-card aim, an ordered grey axis
+  and a table-against-model check; the source data and its MIT licence are in
+  `tools/film_stocks/NOTICE.md`. Reading behind it: Newson/Delon/Galerne (CGF 2017) on
   resolution-independent grain, Norkin/Birkbeck (DCC 2018) and AV1 §7.18.3 on
   autoregressive grain synthesis.
 

@@ -4418,6 +4418,8 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
         # Each stock whole: a setting it does not name is the default, not
         # whatever the photo's film had before.
         return {"stocks": [{"name": n, **film_mod.stock(n)} for n in film_mod.STOCKS],
+                "emulsions": [{"id": i, "name": e["name"], "source": e["source"]}
+                              for i, e in film_mod.emulsions().items()],
                 "defaults": film_mod.DEFAULT_FILM}
 
     @app.get("/api/presets")

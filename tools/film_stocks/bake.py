@@ -2,11 +2,21 @@
 
     uv run --with colour-science python tools/film_stocks/bake.py
 
-Each stock is a Kodak colour negative printed on Kodak Endura Premier paper,
-computed from the manufacturers' published curves (tables in ./data, copied by
-extract.py from spectral_film_lut; see NOTICE.md) and written to
-src/pickapicka/stocks/<id>.json as a 33^3 table over encoded sRGB. The app
-applies it in the film chain's tone stage; grain and halation stay spatial.
+Each stock is a Kodak colour negative, computed from the manufacturers'
+published curves (tables in ./data, copied by extract.py from
+spectral_film_lut; see NOTICE.md), seen two ways and written to
+src/pickapicka/stocks/<id>.json as 33^3 tables over encoded sRGB:
+
+- `<id>`, scanned: the negative inverted by each layer's own mid-scale
+  gamma, with black at the film base. Lab scanners are proprietary, so this
+  is a neutral inversion, not a model of one; it keeps the film's colour
+  response and its toe and shoulder at a system contrast near one.
+- `<id>-print`, printed on Kodak Endura Premier paper, every stage below.
+  A print's system contrast is about 1.7, so it is punchy, and a photo darker
+  than mid grey gets darker still.
+
+The app applies the table in the film chain's tone stage; grain and halation
+stay spatial.
 
 The pipeline, stage by stage, with where each number comes from:
 
@@ -64,9 +74,9 @@ WL = np.arange(380.0, 781.0, 1.0)
 # id -> (data file, neutral name, datasheet, Log H Ref printed on it, the
 # datasheet's grey-card red Status M density band, or None where it prints none)
 STOCKS = {
-    "portrait-160": ("kodak_portra_160", "Portrait 160", "Kodak Professional Portra 160 (E-4051)", -1.051, (0.79, 0.89)),
-    "portrait-400": ("kodak_portra_400", "Portrait 400", "Kodak Professional Portra 400 (E-4050)", -1.44, (0.77, 0.87)),
-    "portrait-800": ("kodak_portra_800", "Portrait 800", "Kodak Professional Portra 800 (E-4040)", -1.74, None),
+    "natural-160": ("kodak_portra_160", "Natural 160", "Kodak Professional Portra 160 (E-4051)", -1.051, (0.79, 0.89)),
+    "natural-400": ("kodak_portra_400", "Natural 400", "Kodak Professional Portra 400 (E-4050)", -1.44, (0.77, 0.87)),
+    "natural-800": ("kodak_portra_800", "Natural 800", "Kodak Professional Portra 800 (E-4040)", -1.74, None),
     "everyday-200": ("kodak_gold_200", "Everyday 200", "Kodak Gold 200 (E-7022)", -1.14, (0.85, 1.05)),
     "vivid-100": ("kodak_ektar_100", "Vivid 100", "Kodak Professional Ektar 100 (E-4046)", -0.84, (0.77, 0.87)),
 }
@@ -227,6 +237,22 @@ class Print:
         _, d = self.negative(lin)
         return self._from_negative(d, self.log_t)
 
+    def scan(self, lin: np.ndarray) -> np.ndarray:
+        """The negative inverted: each layer's density back to light by its
+        gamma at Log H Ref (the slope over half a stop either side), grey to
+        G0, and the film base to black, as an inversion sets it."""
+        _, d = self.negative(lin)
+        _, d_grey = self.negative(np.full((1, 3), G0))
+        out = np.empty_like(d)
+        for k, (x, y) in enumerate(self.neg):
+            half = 0.15
+            gamma = (np.interp(self.log_h_ref + half, x, y)
+                     - np.interp(self.log_h_ref - half, x, y)) / (2 * half)
+            assert gamma > 0.3, f"layer {k}: no straight line at Log H Ref (gamma {gamma:.2f})"
+            base = 10.0 ** ((y.min() - d_grey[0, k]) / gamma)
+            out[:, k] = G0 * (10.0 ** ((d[:, k] - d_grey[0, k]) / gamma) - base) / (1.0 - base)
+        return out
+
 
 # ----- checks --------------------------------------------------------------
 
@@ -280,22 +306,22 @@ def check_grey_card(stock_id: str, pr: Print) -> str:
     return f"grey card red {red:.3f} (band {band[0]}-{band[1]}, {gap / 0.301:.2f} stop off)"
 
 
-def check_neutral_axis(pr: Print) -> str:
+def check_neutral_axis(render) -> str:
     g = np.linspace(0, 1, 256)
-    out = _encode(pr.render(np.repeat(_decode(g)[:, None], 3, axis=1)))
+    out = _encode(render(np.repeat(_decode(g)[:, None], 3, axis=1)))
     lab = _lab(out)
     assert np.all(np.diff(lab[:, 0]) >= -1e-6), "greys must stay in order"
     chroma = np.hypot(lab[:, 1], lab[:, 2])
-    grey = _encode(pr.render(np.full((1, 3), G0)))
+    grey = _encode(render(np.full((1, 3), G0)))
     assert np.abs(grey - _encode(np.full((1, 3), G0))).max() < 1e-4, "the grey card moved"
     return f"greys max C*ab {chroma.max():.2f} at {g[np.argmax(chroma)]:.2f}"
 
 
-def check_bake(pr: Print, table: np.ndarray) -> str:
+def check_bake(render, table: np.ndarray) -> str:
     """The table as the app applies it against the model itself."""
     rng = np.random.default_rng(5)
     enc = np.concatenate([rng.random((10000, 3)), np.repeat(np.linspace(0, 1, 256)[:, None], 3, axis=1)])
-    direct = _encode(pr.render(_decode(enc)))
+    direct = _encode(render(_decode(enc)))
     params = lut._params("check", 100, 3, SIZE, [0.0] * 3, [1.0] * 3, table)
     applied = lut.apply_lut(enc.astype(np.float32).reshape(1, -1, 3), params).reshape(-1, 3)
     de = colour.delta_E(_lab(direct), _lab(applied.astype(np.float64)), method="CIE 2000")
@@ -306,31 +332,44 @@ def check_bake(pr: Print, table: np.ndarray) -> str:
 
 # ----- main ----------------------------------------------------------------
 
-def bake(stock_id: str) -> dict:
-    name, label, source, log_h_ref, _ = STOCKS[stock_id]
-    report = [check_speed(stock_id)]
-    pr = Print(stock_id)
-    report.append(check_grey_card(stock_id, pr))
+def _table(stock_id: str, render) -> tuple[np.ndarray, list[str]]:
     nodes = lut.identity_table(3, SIZE).astype(np.float64)
-    out = _encode(pr.render(_decode(nodes)))
+    out = _encode(render(_decode(nodes)))
     assert np.isfinite(out).all() and out.min() >= 0 and out.max() <= 1
     table = out.astype(np.float32)
-    report.append(check_neutral_axis(pr))
-    report.append(check_bake(pr, table))
-    print(f"{stock_id}: " + "; ".join(report))
-    return {
-        "id": stock_id,
-        "name": label,
-        "source": f"From the published curves of {source}, printed on {PAPER_SOURCE}.",
-        "size": SIZE,
-        "table": lut.pack_table(table),
-    }
+    return table, [check_neutral_axis(render), check_bake(render, table)]
+
+
+def bake(stock_id: str, place: int) -> list[dict]:
+    _, label, source, _, _ = STOCKS[stock_id]
+    common = [check_speed(stock_id)]
+    pr = Print(stock_id)
+    common.append(check_grey_card(stock_id, pr))
+    print(f"{stock_id}: " + "; ".join(common))
+    out = []
+    for n, (suffix, render, name, how) in enumerate((
+            ("", pr.scan, label, "inverted as a scan"),
+            ("-print", pr.render, f"{label} print", f"printed on {PAPER_SOURCE}"))):
+        table, report = _table(stock_id, render)
+        print(f"  {stock_id + suffix}: " + "; ".join(report))
+        out.append({
+            "id": stock_id + suffix,
+            "name": name,
+            "order": 2 * place + n,         # the app lists them as STOCKS does
+            "source": f"From the published curves of {source}, {how}.",
+            "size": SIZE,
+            "table": lut.pack_table(table),
+        })
+    return out
 
 
 def main() -> None:
     OUT.mkdir(exist_ok=True)
-    for stock_id in STOCKS:
-        (OUT / f"{stock_id}.json").write_text(json.dumps(bake(stock_id)) + "\n")
+    for old in OUT.glob("*.json"):
+        old.unlink()
+    for place, stock_id in enumerate(STOCKS):
+        for entry in bake(stock_id, place):
+            (OUT / f"{entry['id']}.json").write_text(json.dumps(entry) + "\n")
 
 
 if __name__ == "__main__":

@@ -31,7 +31,9 @@ a = Analysis(
     # The two Haar cascades redeye.py finds faces and eyes with. PyInstaller's
     # cv2 hook collects cv2's config files but not cv2/data/, so without these
     # "Find red eyes" fails in the bundle with the cascade missing.
-    datas=[(str(WEB_DIR), "pickapicka/web")] + collect_data_files(
+    # The datasheet film stocks' tables (film.emulsions).
+    datas=[(str(WEB_DIR), "pickapicka/web"),
+           (str(ROOT / "src" / "pickapicka" / "stocks"), "pickapicka/stocks")] + collect_data_files(
         "cv2", includes=["data/haarcascade_frontalface_default.xml",
                          "data/haarcascade_eye.xml"]),
     hiddenimports=[
