@@ -675,7 +675,15 @@ def apply_film(img: np.ndarray, film: dict[str, Any] | None,
     frame_w, frame_h = w / max(roi[2], _EPS), h / max(roi[3], _EPS)
     frame_long = max(frame_w, frame_h)
 
-    out = _apply_emulsion(img, f["emulsion"]) if f["emulsion"] else _apply_tone(img, f)
+    if f["emulsion"]:
+        out = _apply_emulsion(img, f["emulsion"])
+        # The curve and colour sliders go on top of a stock, from zero: at zero
+        # Curve, Crosstalk and Warmth the stage is the identity (crossover only
+        # tilts the crosstalk), so the stock alone skips it.
+        if f["contrast"] or f["crosstalk"] or f["warmth"]:
+            out = _apply_tone(out, f)
+    else:
+        out = _apply_tone(img, f)
     out = _apply_halation(out, f, frame_long, pv)
     if pv >= 3:
         out = _apply_grain_v2(out, f, roi, frame_w, frame_h, seed, hold)

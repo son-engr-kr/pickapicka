@@ -21,7 +21,9 @@ _TRADEMARKS = ("kodak", "portra", "gold", "ektar", "endura", "fuji")
 
 
 def _film(emulsion: str, **kw) -> dict:
+    """A stock as the film panel picks it: the curve and colour sliders at zero."""
     return {**film.DEFAULT_FILM, "enabled": True, "emulsion": emulsion,
+            "contrast": 0, "crosstalk": 0, "warmth": 0, "split": 0,
             "grain": 0, "halation": 0, **kw}
 
 
@@ -58,11 +60,19 @@ def test_a_print_is_punchier_than_its_scan(base: str) -> None:
     assert prnt[0] < scan[0] and prnt[2] > scan[2] - 2, (scan, prnt)
 
 
-def test_the_curve_and_colour_sliders_give_way_to_a_stock() -> None:
+def test_the_curve_and_colour_sliders_add_to_a_stock_from_zero() -> None:
     src = np.random.default_rng(3).integers(0, 256, (40, 60, 3)).astype(np.uint8)
-    a = _render(src, _film("natural-400"))
-    b = _render(src, _film("natural-400", contrast=10, toe=90, crosstalk=0, warmth=-80, split=60))
-    assert np.array_equal(a, b)
+    alone = _render(src, _film("natural-400"))
+    table = film._apply_emulsion(src.astype(np.float32) / 255, "natural-400")
+    assert np.abs(alone - np.round(table * 255)).max() <= 1, "zero sliders moved the stock"
+    # Toe, shoulder and crossover only shape what Curve and Crosstalk do.
+    assert np.array_equal(alone, _render(src, _film("natural-400", toe=90, shoulder=10, split=60)))
+    flat = np.full((8, 8, 3), GREY, np.uint8)
+    for kw in ({"contrast": 80}, {"crosstalk": 80, "split": 40}, {"warmth": 60}):
+        assert not np.array_equal(alone, _render(src, _film("natural-400", **kw))), kw
+    curved = _render(src, _film("natural-400", contrast=80))
+    assert curved.std() > alone.std(), "Curve added no contrast"
+    assert np.abs(_render(flat, _film("natural-400", contrast=80))[0, 0] - GREY).max() <= 1
 
 
 def test_strength_blends_a_stock_with_the_photo() -> None:

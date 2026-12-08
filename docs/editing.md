@@ -725,8 +725,9 @@ noise actually lives, and negative texture can be brushed onto skin alone.
   plain one is the negative inverted as a scan: soft, with the film's colour
   response and its roll-off into the highlights. The **print** is the negative
   printed on Endura Premier paper from that paper's datasheet: punchy with deep
-  blacks, and a photo darker than mid grey gets darker still. A stock replaces
-  the curve and colour sliders; grain, halation and strength stay. The tables
+  blacks, and a photo darker than mid grey gets darker still. Picking a stock
+  sets the curve and colour sliders to zero, where they leave it as it is, and
+  from there they add to it; grain, halation and strength stay. The tables
   are baked by `tools/film_stocks/bake.py`, which stops unless each stock
   passes its ISO 5800 speed check, Kodak's grey-card aim, an ordered grey axis
   and a table-against-model check; the source data and its MIT licence are in
