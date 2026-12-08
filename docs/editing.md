@@ -692,12 +692,14 @@ noise actually lives, and negative texture can be brushed onto skin alone.
   layer it follows the stroke: red where it is faint (the red-sensitive layer
   records it first), orange, then yellow white at the core, with a haze carrying
   past the stroke. Its **colour** keeps it red or turns it yellow sooner. On the
-  whole photo it places a leak itself: in from a short edge, where film leaks
-  between frames, unevenly along it and sometimes faintly from the other edge
-  too. Each photo has its own, the same every time it is rendered, and
-  **shape** picks another. The leak does not follow what is in the photo,
-  because stray light does not. Light added to light saturates rather than
-  clipping, so the core keeps its colour.
+  whole photo it places a leak itself, as light through the gap between
+  frames: in from a short edge, unevenly along it, or as a band crossing the
+  frame parallel to the short edges, or both. Stray light does not care what is
+  in the photo, but a leak over a bright part reads as part of the light, so
+  the placement is drawn towards where the original photo is bright. Each photo
+  has its own, the same every time it is rendered, and **shape** picks
+  another. Light added to light saturates rather than clipping, so the core
+  keeps its colour.
 
 ## Film emulation
 

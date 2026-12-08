@@ -1066,7 +1066,8 @@ class AppContext:
 
     def range_src(self, rel_path: str,
                   edit: dict[str, Any] | None) -> np.ndarray | None:
-        """The whole ungraded frame, for any mask carrying a range refinement.
+        """The whole ungraded frame, for any mask carrying a range refinement
+        and for a Burn on the whole photo, which is placed from it.
 
         `editing.render` needs the SAME array for every render of a photo, or the
         selector's fixed grid would be derived from a different input for an
@@ -1074,12 +1075,10 @@ class AppContext:
         things. The cached preview decode is that array — deliberately not
         `decode_full`, which would be a different one.
 
-        None when no mask asks for it, so a photo without a range refinement
-        never pays for a decode it does not need.
+        None when nothing asks for it, so a photo without either never pays for
+        a decode it does not need.
         """
-        wanted = any(editing.mask_reads_ranges(m) for m in editing.normalize(edit)["masks"]
-                     if editing.mask_is_active(m))
-        return self.get_corrected_base(rel_path, edit) if wanted else None
+        return self.get_corrected_base(rel_path, edit) if editing.reads_src(edit) else None
 
     def photo_meta(self, rel_path: str) -> dict[str, Any]:
         """Shooting info for the watermark and the info panel. Normally cached
@@ -4410,6 +4409,7 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
             e["film"] = {**e["film"], "grain_skin": 0}
         return editing.render(ctx.measure_base(rel_path), e,
                               meta=ctx.photo_meta(rel_path), with_watermark=False,
+                              src=ctx.range_src(rel_path, e),
                               luts=_lut_tables(ctx, e), ca=ctx.ca_for(rel_path, e))
 
     @app.get("/api/film/stocks")

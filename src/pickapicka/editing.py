@@ -1789,46 +1789,112 @@ _BURN_RAMP = np.array([[1.0, 0.10, 0.03],     # faint: the red layer alone
 
 
 # A whole-photo leak's shape. These are a design judged by eye on real photos,
-# not a measurement: how far in it reaches, as a share of the long edge, how
-# often the far edge leaks too and how strongly, and the lobes along the edge.
+# not a measurement: how far an edge leak reaches in, as a share of the long
+# edge, how often the far edge leaks too and how strongly, the lobes along an
+# edge, a band's width, and how much a bright part of the photo draws the leak.
 _BURN_REACH = (0.15, 0.40)
 _BURN_BOTH_SIDES = 0.35
 _BURN_FAR_SIDE = (0.25, 0.5)
 _BURN_LOBES = (1, 3)
 _BURN_LOBE_WIDTH = (0.12, 0.45)
+_BURN_BAND_WIDTH = (0.03, 0.12)
+_BURN_BAND_TILT = 0.08
+_BURN_KINDS = (0.4, 0.8)        # below the first an edge leak, then a band, then both
+_BURN_DRAW = 4.0                # the brightest place this many times as likely as a dark one
+_BURN_GRID = 48                 # the brightness map's long side, in cells
+
+
+def reads_src(edit: dict[str, Any] | None) -> bool:
+    """Whether a render of `edit` needs the whole ungraded frame (`src`): a
+    layer selecting by tone, or a Burn on the whole photo, which is placed
+    from where the photo is bright."""
+    e = normalize(edit)
+    return bool(e["burn"]) or any(mask_reads_ranges(m) for m in e["masks"]
+                                  if mask_is_active(m))
+
+
+def _burn_brightness(src: np.ndarray) -> np.ndarray:
+    """Where the ungraded photo is bright, on a small grid over the whole frame:
+    how far each cell's highlights reach above the midtones, 0..1."""
+    h, w = src.shape[:2]
+    k = 256.0 / max(h, w)
+    small = cv2.resize(src, (max(1, round(w * k)), max(1, round(h * k))),
+                       interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
+    hot = np.clip((cv2.transform(small, _LUMA_ROW) - 0.55) / 0.45, 0.0, 1.0)
+    g = _BURN_GRID / max(h, w)
+    return cv2.resize(hot, (max(1, round(w * g)), max(1, round(h * g))),
+                      interpolation=cv2.INTER_AREA)
+
+
+def _burn_pick(rng: np.random.Generator, weight: np.ndarray, lo: float, hi: float) -> float:
+    """A place in [lo, hi] along a profile, drawn more often where `weight`
+    (sampled evenly over 0..1) is high: a bright place `_BURN_DRAW` times as
+    often as a dark one."""
+    n = len(weight)
+    pos = (np.arange(n) + 0.5) / n
+    keep = (pos >= lo) & (pos <= hi)
+    wgt = weight[keep]
+    p = 1.0 + (_BURN_DRAW - 1.0) * (wgt / wgt.max() if wgt.max() > 0 else wgt)
+    cdf = np.cumsum(p) / p.sum()
+    i = min(int(np.searchsorted(cdf, rng.random())), len(cdf) - 1)
+    return float(pos[keep][i] + (rng.random() - 0.5) / n)
 
 
 def _burn_leak(shape: tuple[int, int], roi: tuple[float, float, float, float],
-               seed: int, variant: float) -> np.ndarray:
-    """Where a leak on the whole photo comes in. Light gets in through a gap
-    between frames, so from a short edge, and unevenly along it: in one to
-    three lobes, reaching further in where it is strong. Which edge, where the
-    lobes sit and how far they reach come from the photo's seed and `variant`
-    (Burn > shape), so each photo has its own leak and every render of it is
-    the same. In frame coordinates, so a window is the same part of it."""
+               seed: int, variant: float, bright: np.ndarray) -> np.ndarray:
+    """Where a leak on the whole photo comes in. Light gets in through the gap
+    between frames, so it either comes in from a short edge, unevenly along it
+    in one to three lobes, or crosses the frame as a band parallel to the short
+    edges, or both. Which, and where, come from the photo's seed and `variant`
+    (Burn > shape), drawn towards where `bright` (`_burn_brightness` of the
+    whole ungraded frame) says the photo is bright, where a leak looks like part
+    of the light. Every render of a photo places the same leak. In frame
+    coordinates, so a window is the same part of it."""
     h, w = shape
     rng = np.random.default_rng([seed, int(round(variant))])
     x = (roi[0] + (np.arange(w, dtype=np.float32) + 0.5) * (roi[2] / w))[None, :]
     y = (roi[1] + (np.arange(h, dtype=np.float32) + 0.5) * (roi[3] / h))[:, None]
     # u runs along the film, across the frame's long side; s along a short edge.
-    u, s = (x, y) if w / roi[2] >= h / roi[3] else (y, x)
-    first = int(rng.integers(2))
-    sides = [(first, 1.0)]
-    if rng.random() < _BURN_BOTH_SIDES:
-        sides.append((1 - first, float(rng.uniform(*_BURN_FAR_SIDE))))
-    alpha = np.zeros(shape, np.float32)
-    for side, strength in sides:
-        d = u if side == 0 else 1.0 - u
-        profile = np.zeros_like(s)
-        # The first lobe is the leak itself, whole and on the frame; the others
-        # may be weaker or half off it.
+    # The brightness map turned the same way: rows along s, columns along u.
+    landscape = w / roi[2] >= h / roi[3]
+    u, s = (x, y) if landscape else (y, x)
+    b = bright if landscape else bright.T
+
+    def lobes(centre: float, base: float) -> np.ndarray:
+        # The first lobe is the leak itself, whole and on the frame; the
+        # others may be weaker or half off it.
+        prof = np.zeros_like(s)
         for i in range(int(rng.integers(_BURN_LOBES[0], _BURN_LOBES[1] + 1))):
-            centre = rng.uniform(0.15, 0.85) if i == 0 else rng.uniform(-0.1, 1.1)
-            width = rng.uniform(*_BURN_LOBE_WIDTH)
+            c = centre if i == 0 else rng.uniform(-0.1, 1.1)
             height = 1.0 if i == 0 else rng.uniform(0.5, 1.0)
-            profile = np.maximum(profile, height * np.exp(-0.5 * ((s - centre) / width) ** 2))
-        reach = rng.uniform(*_BURN_REACH) * (0.45 + 0.55 * profile)
-        alpha = np.maximum(alpha, strength * profile * np.clip(1.0 - d / reach, 0.0, 1.0) ** 2)
+            prof = np.maximum(prof, height * np.exp(
+                -0.5 * ((s - c) / rng.uniform(*_BURN_LOBE_WIDTH)) ** 2))
+        return base + (1.0 - base) * prof
+
+    alpha = np.zeros(shape, np.float32)
+    kind = rng.random()
+    if kind < _BURN_KINDS[0] or kind >= _BURN_KINDS[1]:
+        n = b.shape[1]
+        near = (b[:, : max(1, n // 4)].mean(), b[:, -max(1, n // 4):].mean())
+        first = 0 if rng.random() * (2.0 + sum(near)) < 1.0 + near[0] else 1
+        sides = [(first, 1.0)]
+        if rng.random() < _BURN_BOTH_SIDES:
+            sides.append((1 - first, float(rng.uniform(*_BURN_FAR_SIDE))))
+        for side, strength in sides:
+            d = u if side == 0 else 1.0 - u
+            strip = b[:, : max(1, n // 4)] if side == 0 else b[:, -max(1, n // 4):]
+            profile = lobes(_burn_pick(rng, strip.mean(axis=1), 0.15, 0.85), 0.0)
+            reach = rng.uniform(*_BURN_REACH) * (0.45 + 0.55 * profile)
+            alpha = np.maximum(alpha, strength * profile
+                               * np.clip(1.0 - d / reach, 0.0, 1.0) ** 2)
+    if kind >= _BURN_KINDS[0]:
+        u0 = _burn_pick(rng, b.mean(axis=0), 0.08, 0.92)
+        col = b[:, min(b.shape[1] - 1, int(u0 * b.shape[1]))]
+        profile = lobes(_burn_pick(rng, col, 0.1, 0.9), 0.35)
+        centre = u0 + rng.uniform(-_BURN_BAND_TILT, _BURN_BAND_TILT) * (s - 0.5)
+        width = rng.uniform(*_BURN_BAND_WIDTH)
+        alpha = np.maximum(alpha, profile
+                           * np.clip(1.0 - np.abs(u - centre) / width, 0.0, 1.0) ** 1.5)
     return alpha.astype(np.float32)
 
 
@@ -2933,8 +2999,11 @@ def render(rgb: np.ndarray, edit: dict[str, Any] | None,
         img = _grade(img, e, roi, seed, sel=rgb, hold=hold)
         if e["burn"]:
             frame_long = max(img.shape[1] / roi[2], img.shape[0] / roi[3])
-            img = _apply_burn(img, _burn_leak(img.shape[:2], roi, seed, e["burn_shape"]),
-                              e["burn"], e["burn_color"], frame_long)
+            assert src is not None, (
+                "a Burn on the whole photo is placed from the whole ungraded frame: "
+                "pass src= to render()")
+            leak = _burn_leak(img.shape[:2], roi, seed, e["burn_shape"], _burn_brightness(src))
+            img = _apply_burn(img, leak, e["burn"], e["burn_color"], frame_long)
         img = np.clip(img, 0.0, 1.0)
         # Before the masks: what a mask does to a face is meant, and is left be.
         if not portrait_mod.skin_tone_is_neutral(e["portrait"]) and not _colour_is_neutral(e):
