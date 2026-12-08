@@ -106,6 +106,8 @@ const EDIT_SCHEMA = {
       hint: "A light leak, as on film that saw light. Paint it with a brush layer: red where it is faint, orange, then yellow white where it is strongest, with a haze past the stroke. On the whole photo it comes in from the two short edges, as film leaks between frames." },
     { k: "burn_color",   label: "\u00b7 colour", min: -100, max: 100, step: 1, fmt: 0,
       hint: "\u2212 keeps the leak red even at its core, + turns it yellow sooner." },
+    { k: "burn_shape",   label: "\u00b7 shape", min: 0,    max: 100, step: 1, fmt: 0, photoOnly: true,
+      hint: "Which leak, on the whole photo: every value is a different one, and every photo has its own. On a layer the brush says where." },
     { k: "pixelate",     label: "Mosaic",    min: 0,    max: 100, step: 1, fmt: 0,
       hint: "Censor blocks. Mask it over a number plate or a face." },
   ]},
@@ -172,7 +174,8 @@ const EDIT_NEUTRAL = (() => {
 // What a layer carries: every slider (mirrors editing.LOCAL_KEYS), and the
 // curves, mixer, wheels, look and film (editing.LOCAL_STRUCT_KEYS). The
 // geometry, repairs, portrait and watermark stay with the photo.
-const MASK_LOCAL_KEYS = new Set(EDIT_FIELDS.map((f) => f.k));
+// A photo-only slider is about the whole frame (Burn's shape), so a layer has none.
+const MASK_LOCAL_KEYS = new Set(EDIT_FIELDS.filter((f) => !f.photoOnly).map((f) => f.k));
 const MASK_MAX = 16;
 
 function fieldByKey(k) { return EDIT_FIELDS.find((f) => f.k === k); }

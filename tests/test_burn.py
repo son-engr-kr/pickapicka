@@ -64,22 +64,33 @@ def test_a_window_shows_the_full_render_of_a_burn() -> None:
     assert d.max() <= 2 and d.mean() < 0.1, (d.max(), d.mean())
 
 
-def test_on_the_whole_photo_it_burns_in_from_the_short_edges() -> None:
-    out = _render({"burn": 60})
-    mid, left, right = out[150, 200], out[150, 3], out[150, 396]
-    assert abs(mid - GREY).max() <= 2, f"the middle of the frame should stay clean: {mid}"
-    assert left[0] > GREY + 30 and right[0] > GREY + 30, (left, right)
-    top = out[3, 200]
-    assert abs(top - GREY).max() <= 2, "a long edge is not where the film was open"
-    tall = _render({"burn": 60}, np.full((400, 300, 3), GREY, np.uint8))
-    assert tall[3, 150, 0] > GREY + 30 and abs(tall[200, 3] - GREY).max() <= 2
+def test_on_the_whole_photo_each_photo_has_its_own_leak_from_a_short_edge() -> None:
+    seen = set()
+    for name in ("a.jpg", "b.jpg", "c.jpg", "d.jpg"):
+        out = _render({"burn": 60}, meta={"file": name})
+        assert max(out[:, :4, 0].max(), out[:, -4:, 0].max()) > GREY + 30, name
+        assert abs(out[150, 200] - GREY).max() <= 2, "the middle of the frame should stay clean"
+        assert abs(out[:4, 170:230] - GREY).max() <= 2, "a long side is not where the film was open"
+        seen.add(out.tobytes())
+    assert len(seen) == 4, "two photos had the same leak"
+    tall = _render({"burn": 60}, np.full((400, 300, 3), GREY, np.uint8), meta={"file": "a.jpg"})
+    assert max(tall[:4, :, 0].max(), tall[-4:, :, 0].max()) > GREY + 30
+    assert abs(tall[170:230, :4] - GREY).max() <= 2
+
+
+def test_the_shape_slider_picks_another_leak_and_a_layer_has_none() -> None:
+    a = _render({"burn": 60, "burn_shape": 0}, meta={"file": "a.jpg"})
+    assert np.array_equal(a, _render({"burn": 60, "burn_shape": 0}, meta={"file": "a.jpg"}))
+    assert not np.array_equal(a, _render({"burn": 60, "burn_shape": 1}, meta={"file": "a.jpg"}))
+    assert "burn_shape" not in editing.LOCAL_KEYS, "on a layer the brush says where"
 
 
 def test_a_window_of_a_whole_photo_burn_is_that_part_of_it() -> None:
     src = np.random.default_rng(10).integers(0, 256, (600, 800, 3)).astype(np.uint8)
     edit = {"burn": 70}
     full = _render(edit, src)
-    px0, py0, pw, ph = 20, 100, 260, 200
+    assert np.abs(full[100:300, 520:780] - src[100:300, 520:780]).max() > 30, "no leak in the window"
+    px0, py0, pw, ph = 520, 100, 260, 200
     pad = int(round(editing.effect_padding(edit, 800))) + 2
     ax0, ay0 = max(0, px0 - pad), max(0, py0 - pad)
     ax1, ay1 = min(800, px0 + pw + pad), min(600, py0 + ph + pad)

@@ -92,6 +92,7 @@ DEFAULT_EDIT: dict[str, Any] = {
     "glow": 0,         # highlight bloom, 0..100
     "burn": 0,         # a light leak where the layer is, 0..100; see _apply_burn
     "burn_color": 0,   # its colour: -100 stays red, +100 runs to yellow
+    "burn_shape": 0,   # which leak a whole-photo burn is, 0..100; see _burn_leak
     "pixelate": 0,     # mosaic block size, 0..100
     "vignette": 0,
     "tilt": 0.0,       # straighten, degrees; + levels a horizon drooping right
@@ -152,6 +153,7 @@ _RANGES: dict[str, tuple[float, float]] = {
     "glow": (0, 100),
     "burn": (0, 100),
     "burn_color": (-100, 100),
+    "burn_shape": (0, 100),
     "pixelate": (0, 100),
     "vignette": (-100, 100),
     "tilt": (-45.0, 45.0),
@@ -464,7 +466,7 @@ LOCAL_STRUCT_KEYS: tuple[str, ...] = CURVE_KEYS + ("hsl", "points", "grading", "
 # Keys that describe *how* an effect looks rather than how much of it there is —
 # on their own they change nothing, so they do not make a mask "active".
 _MODIFIER_KEYS = frozenset({"motion_angle", "sharpen_radius", "sharpen_detail",
-                            "sharpen_masking", "burn_color"})
+                            "sharpen_masking", "burn_color", "burn_shape"})
 
 MASK_MAX = 16              # masks per photo
 STROKE_MAX = 400           # brush strokes per mask
@@ -1786,22 +1788,48 @@ _BURN_RAMP = np.array([[1.0, 0.10, 0.03],     # faint: the red layer alone
                       dtype=np.float32)
 
 
-_BURN_EDGE = 0.3            # how far in from a short edge a whole-photo leak reaches
+# A whole-photo leak's shape. These are a design judged by eye on real photos,
+# not a measurement: how far in it reaches, as a share of the long edge, how
+# often the far edge leaks too and how strongly, and the lobes along the edge.
+_BURN_REACH = (0.15, 0.40)
+_BURN_BOTH_SIDES = 0.35
+_BURN_FAR_SIDE = (0.25, 0.5)
+_BURN_LOBES = (1, 3)
+_BURN_LOBE_WIDTH = (0.12, 0.45)
 
 
-def _burn_edges(shape: tuple[int, int], roi: tuple[float, float, float, float]) -> np.ndarray:
-    """Where a leak on the whole photo comes in: the frame's two short edges,
-    the gaps between frames along the film, fading over `_BURN_EDGE` of the
-    long side. In frame coordinates, so a window is the same part of it."""
+def _burn_leak(shape: tuple[int, int], roi: tuple[float, float, float, float],
+               seed: int, variant: float) -> np.ndarray:
+    """Where a leak on the whole photo comes in. Light gets in through a gap
+    between frames, so from a short edge, and unevenly along it: in one to
+    three lobes, reaching further in where it is strong. Which edge, where the
+    lobes sit and how far they reach come from the photo's seed and `variant`
+    (Burn > shape), so each photo has its own leak and every render of it is
+    the same. In frame coordinates, so a window is the same part of it."""
     h, w = shape
-    if w / roi[2] >= h / roi[3]:      # landscape: the film ran across
-        x = roi[0] + (np.arange(w, dtype=np.float32) + 0.5) * (roi[2] / w)
-        d = np.minimum(x, 1.0 - x)[None, :]
-    else:
-        y = roi[1] + (np.arange(h, dtype=np.float32) + 0.5) * (roi[3] / h)
-        d = np.minimum(y, 1.0 - y)[:, None]
-    a = np.clip(1.0 - d / _BURN_EDGE, 0.0, 1.0) ** 2
-    return np.broadcast_to(a, shape).astype(np.float32)
+    rng = np.random.default_rng([seed, int(round(variant))])
+    x = (roi[0] + (np.arange(w, dtype=np.float32) + 0.5) * (roi[2] / w))[None, :]
+    y = (roi[1] + (np.arange(h, dtype=np.float32) + 0.5) * (roi[3] / h))[:, None]
+    # u runs along the film, across the frame's long side; s along a short edge.
+    u, s = (x, y) if w / roi[2] >= h / roi[3] else (y, x)
+    first = int(rng.integers(2))
+    sides = [(first, 1.0)]
+    if rng.random() < _BURN_BOTH_SIDES:
+        sides.append((1 - first, float(rng.uniform(*_BURN_FAR_SIDE))))
+    alpha = np.zeros(shape, np.float32)
+    for side, strength in sides:
+        d = u if side == 0 else 1.0 - u
+        profile = np.zeros_like(s)
+        # The first lobe is the leak itself, whole and on the frame; the others
+        # may be weaker or half off it.
+        for i in range(int(rng.integers(_BURN_LOBES[0], _BURN_LOBES[1] + 1))):
+            centre = rng.uniform(0.15, 0.85) if i == 0 else rng.uniform(-0.1, 1.1)
+            width = rng.uniform(*_BURN_LOBE_WIDTH)
+            height = 1.0 if i == 0 else rng.uniform(0.5, 1.0)
+            profile = np.maximum(profile, height * np.exp(-0.5 * ((s - centre) / width) ** 2))
+        reach = rng.uniform(*_BURN_REACH) * (0.45 + 0.55 * profile)
+        alpha = np.maximum(alpha, strength * profile * np.clip(1.0 - d / reach, 0.0, 1.0) ** 2)
+    return alpha.astype(np.float32)
 
 
 def _apply_burn(rgb: np.ndarray, alpha: np.ndarray, burn: float, color: float,
@@ -2905,8 +2933,8 @@ def render(rgb: np.ndarray, edit: dict[str, Any] | None,
         img = _grade(img, e, roi, seed, sel=rgb, hold=hold)
         if e["burn"]:
             frame_long = max(img.shape[1] / roi[2], img.shape[0] / roi[3])
-            img = _apply_burn(img, _burn_edges(img.shape[:2], roi), e["burn"],
-                              e["burn_color"], frame_long)
+            img = _apply_burn(img, _burn_leak(img.shape[:2], roi, seed, e["burn_shape"]),
+                              e["burn"], e["burn_color"], frame_long)
         img = np.clip(img, 0.0, 1.0)
         # Before the masks: what a mask does to a face is meant, and is left be.
         if not portrait_mod.skin_tone_is_neutral(e["portrait"]) and not _colour_is_neutral(e):
