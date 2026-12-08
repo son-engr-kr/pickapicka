@@ -733,11 +733,27 @@ noise actually lives, and negative texture can be brushed onto skin alone.
   printed on Endura Premier paper from that paper's datasheet: punchy with deep
   blacks, and a photo darker than mid grey gets darker still. Picking a stock
   sets the curve and colour sliders to zero, where they leave it as it is, and
-  from there they add to it; grain, halation and strength stay. The tables
-  are baked by `tools/film_stocks/bake.py`, which stops unless each stock
-  passes its ISO 5800 speed check, Kodak's grey-card aim, an ordered grey axis
-  and a table-against-model check; the source data and its MIT licence are in
-  `tools/film_stocks/NOTICE.md`. Reading behind it: Newson/Delon/Galerne (CGF 2017) on
+  from there they add to it; grain, halation and strength stay. On a stock
+  the film runs in the order it happens: halation is light inside the
+  emulsion, so it goes on before the negative; grain goes into each dye
+  layer's density, as strong as that layer's granularity at that density;
+  then the scan or the print shows it through its own curve. So a scan's
+  grain carries on into the highlights and a print's fades toward paper white
+  and black, the blue record (yellow dye) is the coarsest, and the stocks
+  differ: Vivid 100 about half as grainy as Natural 400, Natural 800 about
+  half as much again. Granularity against density is published only for
+  Kodak's VISION3 motion picture stocks, so each stock borrows the nearest
+  one's curves (a stand-in, and named as one), and the stocks are scaled by
+  the Print Grain Index on their sheets through an assumed law; how grainy
+  overall stays the slider. Grain only adds fluctuation about the curves,
+  which are averages, so raising it never tints the photo. Tone tilts a
+  stock's own grain towards the shadows or the highlights, and colour says
+  how much of each layer's grain is its own (how the layers' grain correlates
+  in a scan is not published; all their own looks like a digital sensor's
+  colour noise). The tables are baked by `tools/film_stocks/bake.py`, which
+  stops unless each stock passes its ISO 5800 speed check, Kodak's grey-card
+  aim, an ordered grey axis and a check of the tables against the model; the
+  source data and its MIT licence are in `tools/film_stocks/NOTICE.md`. Reading behind it: Newson/Delon/Galerne (CGF 2017) on
   resolution-independent grain, Norkin/Birkbeck (DCC 2018) and AV1 §7.18.3 on
   autoregressive grain synthesis.
 
@@ -816,7 +832,8 @@ licence and whether it is here.
   **Update** moves it across, converting exposure so mid grey stays put.
   Process 3 changed only the film: the grain in three sizes, with colour, tone
   and Protect skin, and a halation driven by red light and added in linear
-  light, with colour, threshold, a ring and a stronger top end. An edit at process 2 with film keeps the old film and shows the
+  light, with colour, threshold, a ring and a stronger top end; the datasheet
+  stocks come with it, their grain in the negative. An edit at process 2 with film keeps the old film and shows the
   badge; one without film looks the same at either, so it shows none, and film
   put on it starts at process 3. New edits, Auto and a reset are made at the
   current process.

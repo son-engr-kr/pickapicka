@@ -5066,11 +5066,11 @@ const FILM_FIELDS = [
   { k: "halation_radius", label: "· radius",   min: 0,    max: 100, hint: "Relative to the frame, so the preview is the export." },
   { k: "halation_color",  label: "· colour",   min: 0,    max: 100, pv: 3, hint: "From deep red at 0, through the usual orange at 50, to yellow at 100." },
   { k: "halation_threshold", label: "· threshold", min: 0, max: 100, pv: 3, hint: "How bright a light has to be before it bleeds. Lower lets more of the frame glow, towards a haze over everything bright." },
-  { k: "grain",           label: "Grain",      min: 0,    max: 100, hint: "Crystal density. Strongest in the mid-tones, as on real film." },
+  { k: "grain",           label: "Grain",      min: 0,    max: 100, hint: "How grainy. On a datasheet stock the grain is in each layer of the negative, and the scan or the print shows it through its own curve." },
   { k: "grain_size",      label: "· size",     min: 0,    max: 100, hint: "Crystal size, fixed against the frame — it will not turn to sand in a thumbnail." },
   { k: "grain_rough",     label: "· structure", min: 0,   max: 100, hint: "How much the grain clumps. At zero it is closer to sensor noise." },
-  { k: "grain_tone",      label: "· tone",     min: -100, max: 100, pv: 3, hint: "Where the grain is strongest: \u2212 in the shadows, + in the highlights. Faces and skies sit bright, so \u2212 keeps them cleaner." },
-  { k: "grain_color",     label: "· colour",   min: 0,    max: 100, pv: 3, hint: "Each dye layer's own grain. At zero the grain is grey." },
+  { k: "grain_tone",      label: "· tone",     min: -100, max: 100, pv: 3, hint: "Where the grain is strongest: \u2212 in the shadows, + in the highlights. Faces and skies sit bright, so \u2212 keeps them cleaner. On a datasheet stock it tilts the stock's own grain." },
+  { k: "grain_color",     label: "· colour",   min: 0,    max: 100, pv: 3, hint: "How much of each dye layer's grain is its own. At zero the grain is grey; all its own looks like colour noise." },
   { k: "grain_skin",      label: "Protect skin", min: 0,  max: 100, pv: 3, hint: "Less grain on faces and necks, found by the face model. At 100 skin keeps none." },
 ];
 

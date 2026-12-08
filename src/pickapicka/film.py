@@ -675,20 +675,30 @@ def apply_film(img: np.ndarray, film: dict[str, Any] | None,
     frame_w, frame_h = w / max(roi[2], _EPS), h / max(roi[3], _EPS)
     frame_long = max(frame_w, frame_h)
 
-    if f["emulsion"]:
-        out = _apply_emulsion(img, f["emulsion"])
+    if f["emulsion"] and pv >= 3:
+        # A stock in process 3 runs as the film does: halation is light inside
+        # the emulsion, so it goes on before the negative; the grain is in each
+        # layer's density; then the scan or the print.
+        lit = _apply_halation(img, f, frame_long, pv)
+        out = _apply_emulsion(lit, f["emulsion"])
+        out = _apply_density_grain(out, lit, f, roi, frame_w, frame_h, seed, hold)
         # The curve and colour sliders go on top of a stock, from zero: at zero
         # Curve, Crosstalk and Warmth the stage is the identity (crossover only
         # tilts the crosstalk), so the stock alone skips it.
         if f["contrast"] or f["crosstalk"] or f["warmth"]:
             out = _apply_tone(out, f)
     else:
-        out = _apply_tone(img, f)
-    out = _apply_halation(out, f, frame_long, pv)
-    if pv >= 3:
-        out = _apply_grain_v2(out, f, roi, frame_w, frame_h, seed, hold)
-    else:
-        out = _apply_grain(out, f, roi, frame_w, frame_h, seed)
+        if f["emulsion"]:
+            out = _apply_emulsion(img, f["emulsion"])
+            if f["contrast"] or f["crosstalk"] or f["warmth"]:
+                out = _apply_tone(out, f)
+        else:
+            out = _apply_tone(img, f)
+        out = _apply_halation(out, f, frame_long, pv)
+        if pv >= 3:
+            out = _apply_grain_v2(out, f, roi, frame_w, frame_h, seed, hold)
+        else:
+            out = _apply_grain(out, f, roi, frame_w, frame_h, seed)
     out = np.clip(out, 0.0, 1.0)
 
     s = f["strength"] / 100.0
@@ -757,10 +767,21 @@ STOCKS: dict[str, dict[str, Any]] = {
 # Kodak colour negatives computed from their published curves by
 # tools/film_stocks/bake.py, each seen two ways: scanned (`<id>`, a neutral
 # inversion, soft) and printed on Endura Premier paper (`<id>-print`, punchy).
-# They ship as 33^3 tables over encoded sRGB and keep mid grey where it was.
+# Each is two 33^3 tables, so the grain can go where film has it, in the
+# negative: `stocks/negative/<id>.json` exposes encoded sRGB to the three layer
+# densities (scaled into [0, 1]) and holds each layer's grain against its
+# density; `stocks/<id>.json` develops those densities to encoded sRGB, as a
+# scan or a print. Together they keep mid grey where it was.
 # The data's source and licence: tools/film_stocks/NOTICE.md.
 
 _EMULSION_DIR = Path(__file__).resolve().parent / "stocks"
+_NEGATIVE_DIR = _EMULSION_DIR / "negative"
+
+
+def _table_params(blob: str, size: int, name: str) -> dict[str, Any]:
+    lut_mod.unpack_table(blob, size ** 3)      # checks the count
+    return {"enabled": True, "name": name, "amount": 100, "dim": 3, "size": size,
+            "domain_min": [0.0, 0.0, 0.0], "domain_max": [1.0, 1.0, 1.0], "table": blob}
 
 
 @lru_cache(maxsize=1)
@@ -772,22 +793,133 @@ def emulsions() -> dict[str, dict[str, Any]]:
         e = json.loads(path.read_text())
         assert e["id"] == path.stem, f"{path.name} holds {e['id']!r}"
         # base64 of size^3 entries of three uint16s
-        assert len(e["table"]) == 4 * -(-(e["size"] ** 3 * 6) // 3), f"{path.name}: wrong table length"
+        assert len(e["develop"]) == 4 * -(-(e["size"] ** 3 * 6) // 3), f"{path.name}: wrong table length"
+        assert (_NEGATIVE_DIR / f"{e['negative']}.json").is_file(), \
+            f"{path.name}: no negative {e['negative']!r}"
         found[e["id"]] = e
     assert found, f"no film emulsions in {_EMULSION_DIR}"
     return dict(sorted(found.items(), key=lambda kv: kv[1]["order"]))
 
 
 @lru_cache(maxsize=None)
+def _negative(stock_id: str) -> dict[str, Any]:
+    """A stock's negative: the exposure table, and each layer's grain as
+    sigma_D against the table's own [0, 1] scale, at evenly spaced densities."""
+    n = json.loads((_NEGATIVE_DIR / f"{stock_id}.json").read_text())
+    assert n["id"] == stock_id, f"negative/{stock_id}.json holds {n['id']!r}"
+    span = np.array([hi - lo for lo, hi in n["range"]], np.float32)
+    assert span.shape == (3,) and (span > 0).all()
+    grain = np.asarray(n["grain"], np.float32)
+    assert grain.ndim == 2 and grain.shape[0] == 3 and grain.shape[1] >= 2 and (grain > 0).all()
+    return {"expose": _table_params(n["expose"], n["size"], stock_id),
+            "grain": grain / span[:, None], "source": n["grain_source"]}
+
+
+@lru_cache(maxsize=None)
+def _develop_lut(emulsion: str) -> dict[str, Any]:
+    e = emulsions()[emulsion]
+    return _table_params(e["develop"], e["size"], e["name"])
+
+
+def compose_tables(expose: dict[str, Any], develop: dict[str, Any]) -> str:
+    """One table that exposes and develops, sampled at the exposure table's
+    nodes; the bake checks it against the model as it checks the pair."""
+    n = expose["size"]
+    assert develop["size"] == n
+    nodes = lut_mod.identity_table(3, n).reshape(n * n, n, 3)    # remap wants under 32767 a side
+    out = lut_mod.apply_lut(lut_mod.apply_lut(nodes, expose), develop)
+    return lut_mod.pack_table(out.reshape(-1, 3))
+
+
+@lru_cache(maxsize=None)
 def _emulsion_lut(emulsion: str) -> dict[str, Any]:
     e = emulsions()[emulsion]
-    lut_mod.unpack_table(e["table"], e["size"] ** 3)      # checks the count
-    return {"enabled": True, "name": e["name"], "amount": 100, "dim": 3, "size": e["size"],
-            "domain_min": [0.0, 0.0, 0.0], "domain_max": [1.0, 1.0, 1.0], "table": e["table"]}
+    neg = _negative(e["negative"])
+    return _table_params(compose_tables(neg["expose"], _develop_lut(emulsion)), e["size"], e["name"])
 
 
 def _apply_emulsion(img: np.ndarray, emulsion: str) -> np.ndarray:
+    """The stock without grain, in one table."""
     return lut_mod.apply_lut(img.astype(np.float32, copy=False), _emulsion_lut(emulsion))
+
+
+def _layer_grain(dens: np.ndarray, neg: dict[str, Any]) -> np.ndarray:
+    """Each layer's grain at its density, in the table's density scale:
+    linear between the samples, held at the ends (a remap, four times quicker
+    than gathering)."""
+    g = neg["grain"]
+    out = np.empty_like(dens)
+    rows = np.zeros(dens.shape[:2], np.float32)
+    for k in range(3):
+        cols = np.ascontiguousarray(dens[..., k]) * np.float32(g.shape[1] - 1)
+        out[..., k] = cv2.remap(g[k][None, :], cols, rows, cv2.INTER_LINEAR,
+                                borderMode=cv2.BORDER_REPLICATE)
+    return out
+
+
+# The stand-in granularity is relative (the reference stock's green is one at
+# net density 1.0), and how grainy is a slider: no sheet gives a still stock's
+# absolute rms granularity. The level is set so grain 100 on the reference
+# stock, scanned, gives mid grey the luma grain the slider route gives it at
+# its peak (`_G_SIGMA`), with the layers independent, as they are on film.
+_G_REFERENCE = "natural-400"
+
+
+@lru_cache(maxsize=1)
+def _density_grain_level() -> float:
+    neg = _negative(emulsions()[_G_REFERENCE]["negative"])
+    dev = _develop_lut(_G_REFERENCE)
+    grey = np.full((1, 1, 3), 0.461, np.float32)          # linear 0.18
+    u = lut_mod.apply_lut(grey, neg["expose"])[0, 0]
+    step = np.float32(0.02)
+    luma = np.asarray(_LUMA_ROW, np.float32)[0]
+    pts = np.stack([u + step * e for e in np.eye(3, dtype=np.float32)]
+                   + [u - step * e for e in np.eye(3, dtype=np.float32)])[None]
+    v = lut_mod.apply_lut(pts.astype(np.float32), dev)[0] @ luma
+    slope = (v[:3] - v[3:]) / (2 * step)                  # luma per unit of each layer
+    sig = _layer_grain(u[None, None], neg)[0, 0]
+    per_unit = float(np.sqrt(np.sum((slope * sig) ** 2)))
+    assert per_unit > 0
+    return _G_SIGMA / per_unit
+
+
+def _tone_tilt(lum: np.ndarray, tone: float) -> np.ndarray:
+    """A look on top of a stock's own grain: `tone` leans it towards the shadows
+    (-) or the highlights (+), up to four times at the ends, one at mid grey."""
+    if tone == 0:
+        return np.ones(lum.shape, np.float32)
+    return np.power(np.float32(4.0), (tone / 100.0) * (2.0 * lum - 1.0)).astype(np.float32)
+
+
+def _apply_density_grain(out: np.ndarray, lit: np.ndarray, f: dict[str, Any],
+                         roi: tuple[float, float, float, float], frame_w: float,
+                         frame_h: float, seed: int, hold: np.ndarray | None) -> np.ndarray:
+    """Grain in the negative: each layer's density moved by its own field, as
+    strong as that layer's granularity at its density. The scan or the print
+    then shows it through its own slope, so grain falls toward paper white in
+    a print and keeps on into the highlights of a scan, as each does.
+
+    `out` is the stock without grain, of `lit`. The published curves are
+    large-area averages, so grain only adds fluctuation about them: the odd
+    part of the development's response, (F(d + g) - F(d - g)) / 2, which keeps
+    every cross-channel term and averages to exactly nothing. Added whole, a
+    curve's bend would turn the grain into a cast as its slider rose (eleven
+    levels of blue in a print at 100)."""
+    amount = f["grain"] / 100.0
+    if amount <= 0:
+        return out
+    neg = _negative(emulsions()[f["emulsion"]]["negative"])
+    dev = _develop_lut(f["emulsion"])
+    dens = lut_mod.apply_lut(lit, neg["expose"])
+    field = _grain_field(f, dens.shape[:2], roi, frame_w, frame_h, seed, pv=3)
+    weight = _tone_tilt(cv2.transform(lit, _LUMA_ROW), f["grain_tone"])
+    if hold is not None and f["grain_skin"] > 0:
+        assert hold.shape == dens.shape[:2], "the skin map is not this array's"
+        weight = weight * (1.0 - (f["grain_skin"] / 100.0) * hold)
+    level = np.float32(amount * _density_grain_level())
+    step = field * _layer_grain(dens, neg) * (weight * level)[..., None]
+    up, down = lut_mod.apply_lut(dens + step, dev), lut_mod.apply_lut(dens - step, dev)
+    return out + np.float32(0.5) * (up - down)
 
 
 def stock(name: str) -> dict[str, Any] | None:

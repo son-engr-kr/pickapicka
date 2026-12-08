@@ -103,3 +103,58 @@ def test_an_edit_without_a_stock_is_untouched_and_an_unknown_one_refused() -> No
                                 "halation": 0, "grain": 0})
     with pytest.raises(AssertionError):
         film.normalize({"enabled": True, "emulsion": "no-such-film"})
+
+
+def _grain_diff(emulsion: str, level: float, seed: int = 11, **kw) -> np.ndarray:
+    """What grain adds to a flat grey, (n, 3) encoded, as a 1:1 view of a
+    large frame sees it."""
+    flat = np.full((256, 256, 3), level, np.float32)
+    roi = (0.5, 0.5, 256 / 6000, 256 / 4000)
+    f = _film(emulsion, **{"grain": 60, "grain_tone": 0, **kw})
+    out = film.apply_film(flat, f, roi, seed=seed, pv=editing.PROCESS_VERSION)
+    clean = film.apply_film(flat, {**f, "grain": 0}, roi, seed=seed, pv=editing.PROCESS_VERSION)
+    return (out - clean).reshape(-1, 3)
+
+
+def _grain_at(emulsion: str, level: float, **kw) -> np.ndarray:
+    """Per-channel grain, x255."""
+    return _grain_diff(emulsion, level, **kw).std(axis=0) * 255
+
+
+def test_a_stock_grains_its_negative_by_layer_and_by_stock() -> None:
+    # The blue record is the coarsest, as on every VISION3 sheet.
+    r, g, b = _grain_at("natural-400", 0.46, grain_color=100)
+    assert b > 1.8 * g and 0.6 * g < r < 1.2 * g, (r, g, b)
+    # Finer stocks grain less: Print Grain Index 38 (Vivid 100) against 70 (Natural 800).
+    assert _grain_at("vivid-100", 0.46)[1] < 0.6 * _grain_at("natural-800", 0.46)[1]
+
+
+def test_scan_and_print_show_the_grain_through_their_own_slope() -> None:
+    scan = [_grain_at("natural-400", v)[1] for v in (0.03, 0.46, 0.88)]
+    prnt = [_grain_at("natural-400-print", v)[1] for v in (0.03, 0.46, 0.97)]
+    assert scan[0] > 0.5, "a scan keeps some grain in the blacks"
+    assert scan[2] > scan[1], "a scan's grain keeps on into the highlights"
+    assert prnt[1] > 3 * prnt[2] and prnt[1] > 10 * prnt[0], \
+        f"a print's grain fades towards paper white and black: {prnt}"
+
+
+def test_each_stock_says_where_its_grain_comes_from() -> None:
+    for i, e in film.emulsions().items():
+        assert "as a stand-in" in e["source"] and "Print Grain Index" in e["source"], i
+
+
+@pytest.mark.parametrize("emulsion", ["natural-400", "natural-800-print"])
+def test_a_stocks_grain_adds_no_cast(emulsion: str) -> None:
+    # Added whole, the curve's bend made strong grain a cast (a third of its
+    # own spread in a print's blue at 100). What it adds now leans only as its
+    # own pattern does, whatever the strength (the display's clip at black
+    # and white is left out: it is not the grain's).
+    flat = np.full((256, 256, 3), 0.3, np.float32)
+    roi = (0.5, 0.5, 256 / 6000, 256 / 4000)
+    clean = film._apply_emulsion(flat, emulsion)
+    lean = []
+    for g in (25, 90):
+        f = _film(emulsion, grain=g, grain_tone=0)
+        d = film._apply_density_grain(clean, flat, f, roi, 6000, 4000, 11, None) - clean
+        lean.append(d.reshape(-1, 3).mean(axis=0) / d.reshape(-1, 3).std(axis=0))
+    assert np.abs(lean[0] - lean[1]).max() < 0.005, lean

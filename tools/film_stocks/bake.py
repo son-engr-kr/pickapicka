@@ -4,8 +4,14 @@
 
 Each stock is a Kodak colour negative, computed from the manufacturers'
 published curves (tables in ./data, copied by extract.py from
-spectral_film_lut; see NOTICE.md), seen two ways and written to
-src/pickapicka/stocks/<id>.json as 33^3 tables over encoded sRGB:
+spectral_film_lut; see NOTICE.md), seen two ways. Each stock is written as
+two 33^3 tables, so the app can grain the negative itself between them:
+
+- src/pickapicka/stocks/negative/<id>.json, the exposure: encoded sRGB in,
+  the negative's three layer densities out (scaled into the develop table's
+  range), with each layer's grain against its density;
+- src/pickapicka/stocks/<id>.json and <id>-print.json, the development:
+  those densities in, encoded sRGB out, as one of
 
 - `<id>`, scanned: the negative inverted by each layer's own mid-scale
   gamma, with black at the film base. Lab scanners are proprietary, so this
@@ -15,8 +21,15 @@ src/pickapicka/stocks/<id>.json as 33^3 tables over encoded sRGB:
   A print's system contrast is about 1.7, so it is punchy, and a photo darker
   than mid grey gets darker still.
 
-The app applies the table in the film chain's tone stage; grain and halation
-stay spatial.
+The app runs halation on the light before the negative, then exposes, adds
+grain to each layer's density, and develops.
+
+Grain (no Kodak still-film sheet gives granularity against density): each
+layer's rms granularity against net density is the curve of the VISION3
+motion picture stock nearest the stock's speed, a labelled stand-in, and the
+stocks are scaled against each other by their Print Grain Index through an
+assumed 80 log10 law (see VISION3 and PGI_8X below). How strong grain is
+overall stays a slider in the app.
 
 The pipeline, stage by stage, with where each number comes from:
 
@@ -61,7 +74,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
-from pickapicka import editing, lut  # noqa: E402
+from pickapicka import editing, film, lut  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 DATA = HERE / "data"
@@ -82,6 +95,44 @@ STOCKS = {
 }
 PAPER = "kodak_endura_premier"
 PAPER_SOURCE = "Kodak Professional Endura Premier paper (E-4070)"
+
+# Grain. No Kodak still-film sheet gives granularity against density, so each
+# stock borrows the per-layer curve of the VISION3 motion picture stock nearest
+# its speed (in log speed; Ektar 100 sits between 50D and 200T and takes 50D,
+# the finer, as it has the finest Print Grain Index of the five): a stand-in,
+# not the stock's own data. sigma_D x 1000 at a 48 um aperture against net
+# density above D-min, read from the sheets' vector charts (about 5 %
+# accurate), at fog, the toe peak, mid-scale (log E 3.0) and log E 5.0. Points
+# between are interpolated; the shallow second rise some records show near
+# log E 3.5 is left out.
+VISION3 = {
+    "50D": ("Kodak VISION3 50D (H-1-5203t)", (
+        ((0.0, 2.0), (0.16, 6.3), (1.04, 4.6), (1.81, 2.5)),       # red
+        ((0.0, 1.9), (0.13, 6.8), (1.14, 4.7), (2.00, 3.1)),       # green
+        ((0.0, 3.5), (0.12, 12.0), (1.16, 8.8), (1.96, 4.7)))),    # blue
+    "200T": ("Kodak VISION3 200T (H-1-5213t)", (
+        ((0.0, 3.0), (0.11, 9.1), (0.92, 5.3), (1.84, 4.5)),
+        ((0.0, 3.2), (0.12, 9.7), (1.02, 6.5), (2.04, 4.7)),
+        ((0.0, 11.0), (0.18, 23.0), (1.04, 16.0), (2.04, 12.0)))),
+    "500T": ("Kodak VISION3 500T (H-1-5219t)", (
+        ((0.0, 5.6), (0.17, 10.7), (0.98, 6.5), (1.77, 5.8)),
+        ((0.0, 7.5), (0.21, 14.0), (1.13, 7.7), (2.10, 5.8)),
+        ((0.0, 27.0), (0.24, 31.0), (1.13, 20.0), (2.06, 10.5)))),
+}
+GRAIN_STANDIN = {"natural-160": "200T", "natural-400": "500T", "natural-800": "500T",
+                 "everyday-200": "200T", "vivid-100": "50D"}
+# How grainy each stock is against Portra 400: the Print Grain Index its sheet
+# gives at 8.8X from 35 mm (8x10 in), through 10^(dPGI / 80), the 80 log10
+# grain ruler Kodak's patent US 5,629,769 reports. Kodak says PGI cannot be
+# compared with rms granularity and publishes no conversion, so this is an
+# assumption, used only for the stocks' grain relative to each other.
+PGI_8X = {"natural-160": 50, "natural-400": 59, "natural-800": 70, "everyday-200": 64,
+          "vivid-100": 38}
+PGI_REF = PGI_8X["natural-400"]
+GRAIN_SAMPLES = 65
+# How far the develop table reaches past the densities the negative itself
+# makes, for grain to move into rather than clip at.
+DENSITY_MARGIN = 0.15
 
 
 # ----- data ----------------------------------------------------------------
@@ -164,6 +215,7 @@ class Print:
             "a flat paper base needs the three curves to start together"
         self.white = self._xyz(np.zeros((1, 3)))[0]
         self.log_t = self._solve_timing()
+        self.d_grey = self.negative(np.full((1, 3), G0))[1][0]
 
     # stages 2-4
     def negative(self, lin: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -233,25 +285,30 @@ class Print:
             "no printer timing prints the grey card back to itself"
         return log_t
 
-    def render(self, lin: np.ndarray) -> np.ndarray:
-        _, d = self.negative(lin)
+    def print_from(self, d: np.ndarray) -> np.ndarray:
+        """Negative densities to linear sRGB, printed."""
         return self._from_negative(d, self.log_t)
 
-    def scan(self, lin: np.ndarray) -> np.ndarray:
-        """The negative inverted: each layer's density back to light by its
-        gamma at Log H Ref (the slope over half a stop either side), grey to
-        G0, and the film base to black, as an inversion sets it."""
-        _, d = self.negative(lin)
-        _, d_grey = self.negative(np.full((1, 3), G0))
+    def scan_from(self, d: np.ndarray) -> np.ndarray:
+        """Negative densities to linear sRGB, inverted: each layer's density
+        back to light by its gamma at Log H Ref (the slope over half a stop
+        either side), grey to G0, and the film base to black, as an inversion
+        sets it."""
         out = np.empty_like(d)
         for k, (x, y) in enumerate(self.neg):
             half = 0.15
             gamma = (np.interp(self.log_h_ref + half, x, y)
                      - np.interp(self.log_h_ref - half, x, y)) / (2 * half)
             assert gamma > 0.3, f"layer {k}: no straight line at Log H Ref (gamma {gamma:.2f})"
-            base = 10.0 ** ((y.min() - d_grey[0, k]) / gamma)
-            out[:, k] = G0 * (10.0 ** ((d[:, k] - d_grey[0, k]) / gamma) - base) / (1.0 - base)
+            base = 10.0 ** ((y.min() - self.d_grey[k]) / gamma)
+            out[:, k] = G0 * (10.0 ** ((d[:, k] - self.d_grey[k]) / gamma) - base) / (1.0 - base)
         return out
+
+    def render(self, lin: np.ndarray) -> np.ndarray:
+        return self.print_from(self.negative(lin)[1])
+
+    def scan(self, lin: np.ndarray) -> np.ndarray:
+        return self.scan_from(self.negative(lin)[1])
 
 
 # ----- checks --------------------------------------------------------------
@@ -317,13 +374,20 @@ def check_neutral_axis(render) -> str:
     return f"greys max C*ab {chroma.max():.2f} at {g[np.argmax(chroma)]:.2f}"
 
 
-def check_bake(render, table: np.ndarray) -> str:
-    """The table as the app applies it against the model itself."""
+def _apply(table: np.ndarray, x: np.ndarray) -> np.ndarray:
+    params = lut._params("check", 100, 3, SIZE, [0.0] * 3, [1.0] * 3, table)
+    return lut.apply_lut(x.astype(np.float32).reshape(1, -1, 3), params).reshape(-1, 3)
+
+
+def check_bake(render, *tables: np.ndarray) -> str:
+    """The tables as the app applies them, one after the other, against the
+    model itself."""
     rng = np.random.default_rng(5)
     enc = np.concatenate([rng.random((10000, 3)), np.repeat(np.linspace(0, 1, 256)[:, None], 3, axis=1)])
     direct = _encode(render(_decode(enc)))
-    params = lut._params("check", 100, 3, SIZE, [0.0] * 3, [1.0] * 3, table)
-    applied = lut.apply_lut(enc.astype(np.float32).reshape(1, -1, 3), params).reshape(-1, 3)
+    applied = enc
+    for table in tables:
+        applied = _apply(table, applied)
     de = colour.delta_E(_lab(direct), _lab(applied.astype(np.float64)), method="CIE 2000")
     assert de.mean() < 0.5 and np.percentile(de, 99) < 1.5, \
         f"the table misses the model: mean dE00 {de.mean():.2f}, p99 {np.percentile(de, 99):.2f}"
@@ -332,43 +396,87 @@ def check_bake(render, table: np.ndarray) -> str:
 
 # ----- main ----------------------------------------------------------------
 
-def _table(stock_id: str, render) -> tuple[np.ndarray, list[str]]:
+def _expose(pr: Print) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The exposure table, encoded sRGB to the layer densities scaled into
+    [lo, hi]: from DENSITY_MARGIN under each layer's D-min to as far over the
+    densest the negative makes."""
     nodes = lut.identity_table(3, SIZE).astype(np.float64)
-    out = _encode(render(_decode(nodes)))
+    d = pr.negative(_decode(nodes))[1]
+    lo = np.array([y.min() for _, y in pr.neg]) - DENSITY_MARGIN
+    hi = d.max(axis=0) + DENSITY_MARGIN
+    table = (d - lo) / (hi - lo)
+    assert table.min() > 0.0 and table.max() < 1.0
+    return table.astype(np.float32), lo, hi
+
+
+def _develop(develop, lo: np.ndarray, hi: np.ndarray) -> np.ndarray:
+    nodes = lut.identity_table(3, SIZE).astype(np.float64)
+    out = _encode(develop(lo + nodes * (hi - lo)))
     assert np.isfinite(out).all() and out.min() >= 0 and out.max() <= 1
-    table = out.astype(np.float32)
-    return table, [check_neutral_axis(render), check_bake(render, table)]
+    return out.astype(np.float32)
 
 
-def bake(stock_id: str, place: int) -> list[dict]:
+def _grain(stock_id: str, pr: Print, lo: np.ndarray, hi: np.ndarray) -> tuple[list, str]:
+    """Each layer's grain at GRAIN_SAMPLES densities evenly over [lo, hi]: its
+    stand-in's sigma_D against net density, relative to the stand-in's green
+    at net 1.0 (the density rms granularity is quoted at), times the stock's
+    PGI scale against Portra 400."""
+    sheet, rows = VISION3[GRAIN_STANDIN[stock_id]]
+    gx, gy = zip(*rows[1])
+    scale = 10.0 ** ((PGI_8X[stock_id] - PGI_REF) / 80.0) / np.interp(1.0, gx, gy)
+    u = np.linspace(0.0, 1.0, GRAIN_SAMPLES)
+    out = []
+    for k in range(3):
+        x, y = zip(*rows[k])
+        net = lo[k] + u * (hi[k] - lo[k]) - pr.neg[k][1].min()
+        # np.interp holds the ends: fog's grain under D-min, log E 5.0's past it.
+        out.append([round(float(v), 4) for v in np.interp(net, x, y) * scale])
+    return out, (f"Grain: the per-layer curve of {sheet} as a stand-in, scaled by the "
+                 f"Print Grain Index ({PGI_8X[stock_id]} at 8.8X).")
+
+
+def bake(stock_id: str, place: int) -> tuple[dict, list[dict]]:
     _, label, source, _, _ = STOCKS[stock_id]
     common = [check_speed(stock_id)]
     pr = Print(stock_id)
     common.append(check_grey_card(stock_id, pr))
     print(f"{stock_id}: " + "; ".join(common))
+    expose, lo, hi = _expose(pr)
+    grain, grain_source = _grain(stock_id, pr, lo, hi)
+    negative = {"id": stock_id, "size": SIZE, "expose": lut.pack_table(expose),
+                "range": [[round(float(a), 5), round(float(b), 5)] for a, b in zip(lo, hi)],
+                "grain": grain, "grain_source": grain_source}
     out = []
-    for n, (suffix, render, name, how) in enumerate((
-            ("", pr.scan, label, "inverted as a scan"),
-            ("-print", pr.render, f"{label} print", f"printed on {PAPER_SOURCE}"))):
-        table, report = _table(stock_id, render)
+    for n, (suffix, render, develop, name, how) in enumerate((
+            ("", pr.scan, pr.scan_from, label, "inverted as a scan"),
+            ("-print", pr.render, pr.print_from, f"{label} print", f"printed on {PAPER_SOURCE}"))):
+        table = _develop(develop, lo, hi)
+        # The app renders a stock without grain from the two composed into one.
+        params = [lut._params("check", 100, 3, SIZE, [0.0] * 3, [1.0] * 3, x) for x in (expose, table)]
+        one = lut.unpack_table(film.compose_tables(*params), SIZE ** 3)
+        report = [check_neutral_axis(render), check_bake(render, expose, table),
+                  "composed " + check_bake(render, one)]
         print(f"  {stock_id + suffix}: " + "; ".join(report))
         out.append({
             "id": stock_id + suffix,
             "name": name,
             "order": 2 * place + n,         # the app lists them as STOCKS does
-            "source": f"From the published curves of {source}, {how}.",
+            "source": f"From the published curves of {source}, {how}. {grain_source}",
             "size": SIZE,
-            "table": lut.pack_table(table),
+            "negative": stock_id,
+            "develop": lut.pack_table(table),
         })
-    return out
+    return negative, out
 
 
 def main() -> None:
-    OUT.mkdir(exist_ok=True)
-    for old in OUT.glob("*.json"):
+    (OUT / "negative").mkdir(parents=True, exist_ok=True)
+    for old in [*OUT.glob("*.json"), *(OUT / "negative").glob("*.json")]:
         old.unlink()
     for place, stock_id in enumerate(STOCKS):
-        for entry in bake(stock_id, place):
+        negative, entries = bake(stock_id, place)
+        (OUT / "negative" / f"{stock_id}.json").write_text(json.dumps(negative) + "\n")
+        for entry in entries:
             (OUT / f"{entry['id']}.json").write_text(json.dumps(entry) + "\n")
 
 

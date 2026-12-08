@@ -12,6 +12,16 @@ Ektar 100 and Kodak Professional Endura Premier paper, digitized from the
 manufacturers' datasheets, and the Status A and Status M spectral products of
 ANSI/ISO 5-3. The grain tables were not copied.
 
+The grain curves are not from spectral_film_lut. `bake.py` holds them: rms
+granularity against density for each record of Kodak VISION3 50D
+(H-1-5203t), 200T (H-1-5213t) and 500T (H-1-5219t), read from those sheets'
+charts (about 5 % accurate). They stand in for the still stocks, whose sheets
+give no granularity, each stock taking the VISION3 nearest its speed. The
+stocks are scaled against each other by the Print Grain Index on their own
+sheets (8x10 in from 35 mm) through an 80 log10 law, the grain ruler Kodak's
+patent US 5,629,769 reports; Kodak does not say PGI follows it, so that step
+is an assumption.
+
 Checked against the datasheets (research brief, 2026-12-07): the Portra 400
 (E-4050) and Gold 200 (E-7022) curves within 0.005 density, their sensitivity
 peaks within about 2 nm, and Endura Premier (E-4070). The other three stocks
