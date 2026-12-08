@@ -21,7 +21,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from pickapicka import editing, film
+from pickapicka import editing, film, srgb
 
 
 # ----- schema -------------------------------------------------------------
@@ -554,7 +554,8 @@ def test_process_3_halation_colour_threshold_and_strength() -> None:
     def bleed(**kw) -> np.ndarray:
         out = film._apply_halation(img.copy(), {**base, **kw}, _LONG, PV3)
         return out[70:90].mean(axis=(0, 1))                   # beside the line
-    red, yellow = bleed(halation=80, halation_color=0), bleed(halation=80, halation_color=100)
+    # The bleed is light added in linear light, so its colour is read there.
+    red, yellow = (srgb.to_linear(bleed(halation=80, halation_color=c)) for c in (0, 100))
     assert red[1] / red[0] < 0.2 < yellow[1] / yellow[0], (red, yellow)
     def red(pv: int, rows: slice) -> float:
         out = film._apply_halation(img.copy(), {**base, "halation": 100}, _LONG, pv) - img
@@ -566,12 +567,30 @@ def test_process_3_halation_colour_threshold_and_strength() -> None:
     assert low.mean() > bleed(halation=60, halation_threshold=70).mean()
     full = film._apply_halation(img.copy(), {**base, "halation": 100}, _LONG, PV3)
     assert float(full.max()) < 1.0, "the bleed must not clip to white"
-    # 50 and 70 are the old colour and knee, and the first half of the slider
-    # the old gain: the same light, only moved from the haze into the ring.
     same = {**base, "halation": 40, "halation_color": 50, "halation_threshold": 70}
     dark = np.zeros((200, 200, 3), np.float32)
     dark[98:102, 98:102] = 1.0                                # a lamp
     old3, new3 = (film._apply_halation(dark.copy(), same, _LONG, pv) - dark for pv in (2, PV3))
-    # Within 6%: the ring lays more of the light back on the lamp, already white.
-    assert float(new3.sum()) == pytest.approx(float(old3.sum()), rel=0.06)
     assert float(new3[100, 104, 0]) > 2 * float(old3[100, 104, 0]), "no ring beside the lamp"
+    # Light adds in linear light: the haze a lamp throws on a night background
+    # is plain to see, where added to the encoded value it was a few levels.
+    assert float(new3[100, 120, 0]) > 3 * float(old3[100, 120, 0]), "the haze is lost on black"
+
+
+def test_process_3_halation_comes_from_red_light() -> None:
+    """What reaches the film base is mostly red: the yellow filter stops blue
+    and the green layer takes most of the green. A red tail light bleeds; a
+    blue sign does not; process 2, reading luma, let neither bleed."""
+    _LONG = 2000.0
+    base = {**film.DEFAULT_FILM, "enabled": True, "grain": 0, "halation": 66,
+            "halation_radius": 40}
+
+    def haze(light: tuple[float, float, float], pv: int) -> float:
+        img = np.zeros((200, 200, 3), np.float32)
+        img[96:104, 96:104] = light
+        out = film._apply_halation(img.copy(), base, _LONG, pv)
+        return float((out - img)[100, 115:125].mean())
+    red, blue = (1.0, 0.12, 0.08), (0.08, 0.3, 1.0)
+    assert haze(red, PV3) > 0.05, "a red light has no bleed"
+    assert haze(blue, PV3) < 1e-3, "a blue light bled"
+    assert haze(red, 2) < 1e-3, "process 2 changed"

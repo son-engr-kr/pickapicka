@@ -705,8 +705,10 @@ noise actually lives, and negative texture can be brushed onto skin alone.
   toe and shoulder; a **dye-density crosstalk matrix** in density space, which is
   what produces the shadow/highlight colour crossover a per-channel curve cannot;
   **halation**, light scattering off the film base and re-exposing from behind,
-  weighted red-first because that layer sits deepest, so a bright edge bleeds
-  warm, as a tight ring round a light and a wider haze; its **colour** runs from
+  read from the red channel because red is what gets through to the base, and
+  weighted red-first because that layer sits deepest: a bright edge bleeds warm
+  and a red tail light most of all, as a tight ring round a light and a wider
+  haze, added in linear light so it shows on a night background; its **colour** runs from
   deep red to yellow and its **threshold** says how bright a light has to be to
   bleed, down to a haze over everything bright; and **grain** fixed against the
   frame, correlated rather than per-pixel, the same size whether it is rendered
@@ -806,8 +808,8 @@ licence and whether it is here.
   process 1 and renders exactly as it did; the header says **Old process** and
   **Update** moves it across, converting exposure so mid grey stays put.
   Process 3 changed only the film: the grain in three sizes, with colour, tone
-  and Protect skin, and a halation with colour, threshold, a ring and a stronger
-  top end. An edit at process 2 with film keeps the old film and shows the
+  and Protect skin, and a halation driven by red light and added in linear
+  light, with colour, threshold, a ring and a stronger top end. An edit at process 2 with film keeps the old film and shows the
   badge; one without film looks the same at either, so it shows none, and film
   put on it starts at process 3. New edits, Auto and a reset are made at the
   current process.

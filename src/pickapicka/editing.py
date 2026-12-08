@@ -52,6 +52,7 @@ from . import segment as segment_mod
 from . import sharpening as sharpening_mod
 from . import skintone as skintone_mod
 from . import sliders as sliders_mod
+from . import srgb as srgb_mod
 from . import transform as transform_mod
 from . import watermark as watermark_mod
 
@@ -187,16 +188,8 @@ def process_version(e: dict[str, Any]) -> int:
 
 
 # sRGB's transfer function (IEC 61966-2-1), for the stages that work on light.
-def _srgb_to_linear(v: np.ndarray) -> np.ndarray:
-    v = np.asarray(v, dtype=np.float32)
-    return np.where(v <= 0.04045, v / 12.92,
-                    ((np.maximum(v, 0.0) + 0.055) / 1.055) ** 2.4).astype(np.float32)
-
-
-def _linear_to_srgb(v: np.ndarray) -> np.ndarray:
-    v = np.asarray(v, dtype=np.float32)
-    return np.where(v <= 0.0031308, v * 12.92,
-                    1.055 * np.maximum(v, 0.0) ** (1.0 / 2.4) - 0.055).astype(np.float32)
+_srgb_to_linear = srgb_mod.to_linear
+_linear_to_srgb = srgb_mod.from_linear
 
 _EPS = 1e-4
 _LUT_N = 1024  # tone-LUT sample count

@@ -12,8 +12,9 @@ separately recognisable, so this builds them in the order the physics happens:
                  is what produces the shadow/highlight colour crossover film is
                  recognised by, and it is the part a per-channel curve cannot do.
   2. `halation`  light that reaches the film base scatters and re-exposes the
-                 emulsion from behind. The red-sensitive layer sits deepest, so
-                 the bleed is strongest in red: warm glow around a bright edge.
+                 emulsion from behind. That light is mostly red, and the
+                 red-sensitive layer sits deepest, so the bleed is red: a warm
+                 glow around a bright edge, strongest around a red light.
   3. `grain`     silver halide crystals are discrete and randomly placed. Not
                  additive gaussian noise: the variance depends on local density,
                  the structure is spatially correlated, and the grain must not
@@ -44,6 +45,7 @@ from typing import Any
 import cv2
 import numpy as np
 from . import lut as lut_mod
+from . import srgb as srgb_mod
 from .sliders import tenth
 
 # A stock is nothing but a named set of these numbers.
@@ -311,7 +313,12 @@ def _apply_halation(img: np.ndarray, f: dict[str, Any],
         return img
     # Radius against the frame, so the preview is the export.
     radius = max(1.0, (f["halation_radius"] / 100.0) * 0.035 * frame_long)
-    lum = cv2.transform(img, _LUMA_ROW)
+    # What reaches the base is the light the layers above let through: the
+    # yellow filter stops the blue and the green layer takes most of the green,
+    # so it is mostly red. Process 3 reads the source from the red channel,
+    # which is why a red tail light bleeds and a blue sign does not; before it
+    # read luma, and a saturated red light (luma near 0.4) never bled at all.
+    lum = img[..., 0] if pv >= 3 else cv2.transform(img, _LUMA_ROW)
     # A soft knee, but a high one by default. Scatter comes off specular
     # highlights and bright edges, not off every light area: a knee at 0.55
     # catches a whole sky and washes it to paper white, which is the difference
@@ -334,7 +341,10 @@ def _apply_halation(img: np.ndarray, f: dict[str, Any],
     # The gain now goes past 1, where a plain screen would overshoot white. Light
     # added to light saturates instead: 1 - (1 - x) e^-g is the screen for small
     # g and never reaches white, so the red of the bleed survives its core.
-    return 1.0 - (1.0 - img) * np.exp(-glow)
+    # Added in linear light, as light adds: a glow of 1% of a lamp more than
+    # doubles a night background, where added to the encoded value it was lost.
+    lin = srgb_mod.to_linear(img)
+    return srgb_mod.from_linear(1.0 - (1.0 - lin) * np.exp(-glow))
 
 
 # ----- 3. grain ------------------------------------------------------------
