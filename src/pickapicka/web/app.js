@@ -106,8 +106,23 @@ const EDIT_SCHEMA = {
       hint: "A light leak, as on film that saw light. Paint it with a brush layer: red where it is faint, orange, then yellow white where it is strongest, with a haze past the stroke. On the whole photo it comes in from the two short edges, as film leaks between frames." },
     { k: "burn_color",   label: "\u00b7 colour", min: -100, max: 100, step: 1, fmt: 0,
       hint: "\u2212 keeps the leak red even at its core, + turns it yellow sooner." },
-    { k: "burn_shape",   label: "\u00b7 shape", min: 0,    max: 100, step: 1, fmt: 0, photoOnly: true,
-      hint: "Which leak, on the whole photo: every value is a different one, and every photo has its own. On a layer the brush says where." },
+    // The whole photo's leak, drawn by these; on a layer the brush says where.
+    { k: "burn_x",       label: "\u00b7 across", min: 0,  max: 100, step: 1, fmt: 0, photoOnly: true,
+      hint: "Where the leak is, left to right. At 0 or 100 its centre is past the edge, so it comes in from there." },
+    { k: "burn_y",       label: "\u00b7 down",   min: 0,  max: 100, step: 1, fmt: 0, photoOnly: true,
+      hint: "Where the leak is, top to bottom. At 0 or 100 its centre is past the edge, so it comes in from there." },
+    { k: "burn_size",    label: "\u00b7 size",   min: 0,  max: 100, step: 1, fmt: 0, photoOnly: true,
+      hint: "How wide the leak is." },
+    { k: "burn_length",  label: "\u00b7 length", min: 0,  max: 100, step: 1, fmt: 0, photoOnly: true,
+      hint: "0 a round island, 100 a streak across the whole frame." },
+    { k: "burn_angle",   label: "\u00b7 angle",  min: -90, max: 90, step: 1, fmt: 0, photoOnly: true,
+      hint: "Which way a long leak runs: 0 top to bottom, \u00b190 side to side." },
+    { k: "burn_soft",    label: "\u00b7 softness", min: 0, max: 100, step: 1, fmt: 0, photoOnly: true,
+      hint: "A crisp edge at 0, a wide glow at 100." },
+    { k: "burn_ragged",  label: "\u00b7 ragged", min: 0,  max: 100, step: 1, fmt: 0, photoOnly: true,
+      hint: "A smooth outline at 0, torn and patchy at 100." },
+    { k: "burn_shape",   label: "\u00b7 variation", min: 0, max: 100, step: 1, fmt: 0, photoOnly: true,
+      hint: "Which tears a ragged leak has: every value is a different one, and every photo has its own." },
     { k: "pixelate",     label: "Mosaic",    min: 0,    max: 100, step: 1, fmt: 0,
       hint: "Censor blocks. Mask it over a number plate or a face." },
   ]},
@@ -167,7 +182,8 @@ const EDIT_NEUTRAL = (() => {
   // Not every slider is neutral at zero: sharpen_radius sits in the middle,
   // mirroring editing.DEFAULT_EDIT. Anything else here would make a freshly
   // opened photo look dirty.
-  const NEUTRAL_OVERRIDES = { sharpen_radius: 50, sharpen_detail: 25 };
+  const NEUTRAL_OVERRIDES = { sharpen_radius: 50, sharpen_detail: 25, burn_x: 85, burn_y: 50,
+    burn_size: 40, burn_length: 70, burn_soft: 50, burn_ragged: 40 };
   for (const f of EDIT_FIELDS) e[f.k] = NEUTRAL_OVERRIDES[f.k] ?? 0;
   return e;
 })();
@@ -3657,14 +3673,39 @@ function renderEditControls() {
     const body = $(`#edit-modal .edit-group-body[data-group="${g}"]`);
     if (!body) continue;
     body.innerHTML = def.fields.map((f) =>
-      `<label class="look-row" data-field="${f.k}"` +
+      `<label class="look-row${f.photoOnly ? " leak-row" : ""}" data-field="${f.k}"` +
       `${f.hint ? ` title="${escapeHtml(f.hint)}"` : ""}>` +
       `<span class="look-name">${f.label}</span>` +
       `<input type="range" data-edit="${f.k}" ${sliderAttrs(f)} />` +
       `<span class="look-val" data-val="${f.k}"></span></label>`
     ).join("");
   }
+  // Under the leak's sliders, a leak picked for you: it fills them, so it can
+  // be tuned from there. A layer has none, as it has none of the sliders.
+  const last = $('#edit-modal .look-row[data-field="burn_shape"]');
+  if (last) {
+    last.insertAdjacentHTML("afterend",
+      `<div class="look-row leak-row leak-shuffle" data-field="burn_shape">` +
+      `<button type="button" id="burn-shuffle" title="A leak at random, more often near the bright parts of the photo">Shuffle leak</button></div>`);
+    $("#burn-shuffle").addEventListener("click", shuffleLeak);
+  }
   editSession.built = true;
+}
+
+async function shuffleLeak() {
+  if (!editSession.relPath) return;
+  const res = await fetch("/api/edit/burn-shuffle", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ rel_path: editSession.relPath }),
+  });
+  if (!res.ok) { $("#edit-status").textContent = "shuffle failed"; return; }
+  const { leak } = await res.json();
+  Object.assign(editSession.edit, leak);
+  if (!(editSession.edit.burn > 0)) editSession.edit.burn = 60;
+  syncEditSliders();
+  setEditDirty();
+  fetchEditPreview(true);
 }
 
 // The slider panel drives either the global edit or the selected mask's own
@@ -3690,6 +3731,7 @@ function bindEditControls() {
     target[k] = parseFloat(sl.value);
     const f = fieldByKey(k);
     $(`#edit-modal .look-val[data-val="${k}"]`).textContent = fmtSlider(sl, target[k], f.fmt);
+    if (k === "burn") syncEditValues();      // the leak's sliders come and go with it
     if (editSession.activeMask >= 0) renderMaskList();
     if (LEVELS_KEYS.includes(k)) drawCurve();   // the levels are on the curve too
     setEditDirty();
@@ -4052,6 +4094,9 @@ function bindTypedValues() {
 function syncEditValues() {
   paintSliders();
   const target = adjTarget();
+  // The leak's own sliders show once there is a leak on the whole photo.
+  const leakOff = !!editingLayer() || !(editSession.edit && editSession.edit.burn > 0);
+  $$("#edit-modal .look-row.leak-row").forEach((r) => r.classList.toggle("leak-off", leakOff));
   $$("#edit-modal .look-val[data-val]").forEach((el) => {
     const f = fieldByKey(el.dataset.val);
     const sl = $(`#edit-modal input[data-edit="${el.dataset.val}"]`);

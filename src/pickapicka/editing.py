@@ -92,7 +92,9 @@ DEFAULT_EDIT: dict[str, Any] = {
     "glow": 0,         # highlight bloom, 0..100
     "burn": 0,         # a light leak where the layer is, 0..100; see _apply_burn
     "burn_color": 0,   # its colour: -100 stays red, +100 runs to yellow
-    "burn_shape": 0,   # which leak a whole-photo burn is, 0..100; see _burn_leak
+    # The whole photo's leak, drawn by these (see _burn_leak); a layer has none.
+    "burn_x": 85, "burn_y": 50, "burn_size": 40, "burn_length": 70,
+    "burn_angle": 0, "burn_soft": 50, "burn_ragged": 40, "burn_shape": 0,
     "pixelate": 0,     # mosaic block size, 0..100
     "vignette": 0,
     "tilt": 0.0,       # straighten, degrees; + levels a horizon drooping right
@@ -153,6 +155,8 @@ _RANGES: dict[str, tuple[float, float]] = {
     "glow": (0, 100),
     "burn": (0, 100),
     "burn_color": (-100, 100),
+    "burn_x": (0, 100), "burn_y": (0, 100), "burn_size": (0, 100), "burn_length": (0, 100),
+    "burn_angle": (-90, 90), "burn_soft": (0, 100), "burn_ragged": (0, 100),
     "burn_shape": (0, 100),
     "pixelate": (0, 100),
     "vignette": (-100, 100),
@@ -466,7 +470,9 @@ LOCAL_STRUCT_KEYS: tuple[str, ...] = CURVE_KEYS + ("hsl", "points", "grading", "
 # Keys that describe *how* an effect looks rather than how much of it there is —
 # on their own they change nothing, so they do not make a mask "active".
 _MODIFIER_KEYS = frozenset({"motion_angle", "sharpen_radius", "sharpen_detail",
-                            "sharpen_masking", "burn_color", "burn_shape"})
+                            "sharpen_masking", "burn_color", "burn_x", "burn_y",
+                            "burn_size", "burn_length", "burn_angle", "burn_soft",
+                            "burn_ragged", "burn_shape"})
 
 MASK_MAX = 16              # masks per photo
 STROKE_MAX = 400           # brush strokes per mask
@@ -1788,29 +1794,102 @@ _BURN_RAMP = np.array([[1.0, 0.10, 0.03],     # faint: the red layer alone
                       dtype=np.float32)
 
 
-# A whole-photo leak's shape. These are a design judged by eye on real photos,
-# not a measurement: how far an edge leak reaches in, as a share of the long
-# edge, how often the far edge leaks too and how strongly, the lobes along an
-# edge, a band's width, and how much a bright part of the photo draws the leak.
-_BURN_REACH = (0.15, 0.40)
-_BURN_BOTH_SIDES = 0.35
-_BURN_FAR_SIDE = (0.25, 0.5)
-_BURN_LOBES = (1, 3)
-_BURN_LOBE_WIDTH = (0.12, 0.45)
-_BURN_BAND_WIDTH = (0.03, 0.12)
-_BURN_BAND_TILT = 0.08
-_BURN_KINDS = (0.4, 0.8)        # below the first an edge leak, then a band, then both
-_BURN_DRAW = 4.0                # the brightest place this many times as likely as a dark one
-_BURN_GRID = 48                 # the brightness map's long side, in cells
+# A whole-photo leak is a shape the sliders draw: an ellipse, round at no
+# length and a streak past the frame at full length, turned by the angle, with
+# an edge the ragged slider tears and a falloff the softness slider widens.
+# The ranges are a design judged by eye on real photos, not a measurement.
+_LEAK_SIZE = (0.03, 0.40)     # half-width, as a share of the long edge, size 0..100
+_LEAK_LENGTH = 1.6            # half-length added at full length, same units
+_LEAK_OUTSIDE = 0.6           # at 0 or 100 the centre is past the edge by this share of the leak
+_LEAK_POWER = (0.35, 1.6)     # the falloff's exponent, crisp to soft
+_LEAK_HAZE = (0.5, 2.5)       # the haze's width against a layer's, crisp to soft
+_LEAK_TEAR = 0.6              # how far a fully ragged edge moves the outline
+_LEAK_WAVES = 6               # sinusoids in the ragged edge's noise
+_BURN_DRAW = 4.0              # Shuffle: a bright place this many times as likely as a dark one
+_BURN_GRID = 48               # the brightness map's long side, in cells
 
 
 def reads_src(edit: dict[str, Any] | None) -> bool:
     """Whether a render of `edit` needs the whole ungraded frame (`src`): a
-    layer selecting by tone, or a Burn on the whole photo, which is placed
-    from where the photo is bright."""
-    e = normalize(edit)
-    return bool(e["burn"]) or any(mask_reads_ranges(m) for m in e["masks"]
-                                  if mask_is_active(m))
+    layer selecting by tone."""
+    return any(mask_reads_ranges(m) for m in normalize(edit)["masks"] if mask_is_active(m))
+
+
+def _lerp(r: tuple[float, float], t: float) -> float:
+    return r[0] + (r[1] - r[0]) * t
+
+
+def _leak_haze(e: dict[str, Any]) -> float:
+    return _lerp(_LEAK_HAZE, e["burn_soft"] / 100.0)
+
+
+def _leak_noise(rng: np.random.Generator, p: np.ndarray, q: np.ndarray) -> np.ndarray:
+    """Smooth noise in -1..1 over the leak's own coordinates (`p` along it,
+    `q` across, each 1 at its edge), so the tears scale with the leak. A sum
+    of sinusoids, evaluated per pixel, so any window is exactly its part."""
+    total = np.zeros(np.broadcast_shapes(p.shape, q.shape), np.float32)
+    weight = 0.0
+    for _ in range(_LEAK_WAVES):
+        f = rng.uniform(0.6, 2.6)
+        a = rng.uniform(0.0, 2.0 * np.pi)
+        total += (1.0 / f) * np.sin(2.0 * np.pi * f * (np.cos(a) * p + np.sin(a) * q)
+                                    + rng.uniform(0.0, 2.0 * np.pi))
+        weight += 1.0 / f
+    return total / weight
+
+
+def _leak_axes(e: dict[str, Any]) -> tuple[float, float, float]:
+    """The leak's half-width and half-length, as shares of the long edge, and
+    its angle in radians from running top to bottom."""
+    half_w = _lerp(_LEAK_SIZE, e["burn_size"] / 100.0)
+    return half_w, half_w + _LEAK_LENGTH * (e["burn_length"] / 100.0) ** 1.5, \
+        float(np.radians(e["burn_angle"]))
+
+
+def _leak_reach(half_w: float, half_l: float, th: float, axis: int) -> float:
+    """How far the turned leak reaches from its centre across (axis 0) or down
+    (axis 1)."""
+    s, c = (np.sin(th), np.cos(th)) if axis == 0 else (np.cos(th), np.sin(th))
+    return float(np.hypot(half_l * s, half_w * c))
+
+
+def _leak_centre(t: float, side: float, reach: float) -> float:
+    """A position slider, 0..1, to a centre along a side `side` long: from
+    past one edge to past the other, by `_LEAK_OUTSIDE` of the leak's reach,
+    so at either end part of it always comes in from there."""
+    return -_LEAK_OUTSIDE * reach + (side + 2.0 * _LEAK_OUTSIDE * reach) * t
+
+
+def _burn_leak(shape: tuple[int, int], roi: tuple[float, float, float, float],
+               seed: int, e: dict[str, Any]) -> np.ndarray:
+    """Where a leak on the whole photo comes in, 0..1, drawn by the leak
+    sliders: centre (`burn_x`, `burn_y`, past the edges at either end so it can
+    come in from one), `burn_size`, `burn_length` from a round island to a
+    streak across the frame, `burn_angle` (0 runs top to bottom), `burn_soft`
+    and `burn_ragged`. Which tears a ragged edge has comes from the photo's
+    seed and `burn_shape`. In frame coordinates, measured in the long side so
+    a round leak is round, and a window is the same part of it."""
+    h, w = shape
+    fw, fh = w / roi[2], h / roi[3]
+    long_side = max(fw, fh)
+    xs = (roi[0] + (np.arange(w, dtype=np.float32) + 0.5) * (roi[2] / w)) * (fw / long_side)
+    ys = (roi[1] + (np.arange(h, dtype=np.float32) + 0.5) * (roi[3] / h)) * (fh / long_side)
+    half_w, half_l, th = _leak_axes(e)
+    cx = _leak_centre(e["burn_x"] / 100.0, fw / long_side, _leak_reach(half_w, half_l, th, 0))
+    cy = _leak_centre(e["burn_y"] / 100.0, fh / long_side, _leak_reach(half_w, half_l, th, 1))
+    dx, dy = xs[None, :] - cx, ys[:, None] - cy
+    p = (dx * np.sin(th) + dy * np.cos(th)) / half_l
+    q = (dx * np.cos(th) - dy * np.sin(th)) / half_w
+    r = np.sqrt(p * p + q * q)
+    rag = e["burn_ragged"] / 100.0
+    rng = np.random.default_rng([seed, int(round(e["burn_shape"]))])
+    edge_noise = _leak_noise(rng, p, q)
+    glow_noise = _leak_noise(rng, 0.5 * p, 0.5 * q)
+    r = r * (1.0 + _LEAK_TEAR * rag * edge_noise)
+    alpha = np.clip(1.0 - r, 0.0, 1.0) ** _lerp(_LEAK_POWER, e["burn_soft"] / 100.0)
+    # Light comes through a torn gap unevenly, so a ragged leak is patchy too.
+    alpha = alpha * (1.0 - 0.5 * rag * (0.5 + 0.5 * glow_noise))
+    return alpha.astype(np.float32)
 
 
 def _burn_brightness(src: np.ndarray) -> np.ndarray:
@@ -1826,87 +1905,56 @@ def _burn_brightness(src: np.ndarray) -> np.ndarray:
                       interpolation=cv2.INTER_AREA)
 
 
-def _burn_pick(rng: np.random.Generator, weight: np.ndarray, lo: float, hi: float) -> float:
-    """A place in [lo, hi] along a profile, drawn more often where `weight`
-    (sampled evenly over 0..1) is high: a bright place `_BURN_DRAW` times as
-    often as a dark one."""
-    n = len(weight)
-    pos = (np.arange(n) + 0.5) / n
-    keep = (pos >= lo) & (pos <= hi)
-    wgt = weight[keep]
-    p = 1.0 + (_BURN_DRAW - 1.0) * (wgt / wgt.max() if wgt.max() > 0 else wgt)
-    cdf = np.cumsum(p) / p.sum()
-    i = min(int(np.searchsorted(cdf, rng.random())), len(cdf) - 1)
-    return float(pos[keep][i] + (rng.random() - 0.5) / n)
-
-
-def _burn_leak(shape: tuple[int, int], roi: tuple[float, float, float, float],
-               seed: int, variant: float, bright: np.ndarray) -> np.ndarray:
-    """Where a leak on the whole photo comes in. Light gets in through the gap
-    between frames, so it either comes in from a short edge, unevenly along it
-    in one to three lobes, or crosses the frame as a band parallel to the short
-    edges, or both. Which, and where, come from the photo's seed and `variant`
-    (Burn > shape), drawn towards where `bright` (`_burn_brightness` of the
-    whole ungraded frame) says the photo is bright, where a leak looks like part
-    of the light. Every render of a photo places the same leak. In frame
-    coordinates, so a window is the same part of it."""
-    h, w = shape
-    rng = np.random.default_rng([seed, int(round(variant))])
-    x = (roi[0] + (np.arange(w, dtype=np.float32) + 0.5) * (roi[2] / w))[None, :]
-    y = (roi[1] + (np.arange(h, dtype=np.float32) + 0.5) * (roi[3] / h))[:, None]
-    # u runs along the film, across the frame's long side; s along a short edge.
-    # The brightness map turned the same way: rows along s, columns along u.
-    landscape = w / roi[2] >= h / roi[3]
-    u, s = (x, y) if landscape else (y, x)
-    b = bright if landscape else bright.T
-
-    def lobes(centre: float, base: float) -> np.ndarray:
-        # The first lobe is the leak itself, whole and on the frame; the
-        # others may be weaker or half off it.
-        prof = np.zeros_like(s)
-        for i in range(int(rng.integers(_BURN_LOBES[0], _BURN_LOBES[1] + 1))):
-            c = centre if i == 0 else rng.uniform(-0.1, 1.1)
-            height = 1.0 if i == 0 else rng.uniform(0.5, 1.0)
-            prof = np.maximum(prof, height * np.exp(
-                -0.5 * ((s - c) / rng.uniform(*_BURN_LOBE_WIDTH)) ** 2))
-        return base + (1.0 - base) * prof
-
-    alpha = np.zeros(shape, np.float32)
+def suggest_leak(src: np.ndarray, rng: np.random.Generator) -> dict[str, float]:
+    """Burn > Shuffle: a leak's sliders, at random but drawn towards where the
+    ungraded photo `src` is bright, where a leak reads as part of the light.
+    One of three kinds: an island, a streak across the frame, or light in from
+    an edge. The client sets them on the sliders, so every render after is the
+    sliders' and the leak can be tuned from there."""
+    bright = _burn_brightness(src)
+    gh, gw = bright.shape
+    wgt = 1.0 + (_BURN_DRAW - 1.0) * (bright / bright.max() if bright.max() > 0 else bright)
+    cell = int(rng.choice(gh * gw, p=(wgt / wgt.sum()).ravel()))
+    x, y = (cell % gw + rng.random()) / gw, (cell // gw + rng.random()) / gh
+    landscape = src.shape[1] >= src.shape[0]
+    across = 0.0 if landscape else 90.0     # parallel to the short edges, as a frame gap
     kind = rng.random()
-    if kind < _BURN_KINDS[0] or kind >= _BURN_KINDS[1]:
-        n = b.shape[1]
-        near = (b[:, : max(1, n // 4)].mean(), b[:, -max(1, n // 4):].mean())
-        first = 0 if rng.random() * (2.0 + sum(near)) < 1.0 + near[0] else 1
-        sides = [(first, 1.0)]
-        if rng.random() < _BURN_BOTH_SIDES:
-            sides.append((1 - first, float(rng.uniform(*_BURN_FAR_SIDE))))
-        for side, strength in sides:
-            d = u if side == 0 else 1.0 - u
-            strip = b[:, : max(1, n // 4)] if side == 0 else b[:, -max(1, n // 4):]
-            profile = lobes(_burn_pick(rng, strip.mean(axis=1), 0.15, 0.85), 0.0)
-            reach = rng.uniform(*_BURN_REACH) * (0.45 + 0.55 * profile)
-            alpha = np.maximum(alpha, strength * profile
-                               * np.clip(1.0 - d / reach, 0.0, 1.0) ** 2)
-    if kind >= _BURN_KINDS[0]:
-        u0 = _burn_pick(rng, b.mean(axis=0), 0.08, 0.92)
-        col = b[:, min(b.shape[1] - 1, int(u0 * b.shape[1]))]
-        profile = lobes(_burn_pick(rng, col, 0.1, 0.9), 0.35)
-        centre = u0 + rng.uniform(-_BURN_BAND_TILT, _BURN_BAND_TILT) * (s - 0.5)
-        width = rng.uniform(*_BURN_BAND_WIDTH)
-        alpha = np.maximum(alpha, profile
-                           * np.clip(1.0 - np.abs(u - centre) / width, 0.0, 1.0) ** 1.5)
-    return alpha.astype(np.float32)
+    if kind < 0.35:      # an island
+        size, length, angle = rng.uniform(15, 45), rng.uniform(0, 25), rng.uniform(-90, 90)
+    elif kind < 0.7:     # a streak across the frame
+        size, length = rng.uniform(8, 35), rng.uniform(70, 100)
+        angle = across + rng.uniform(-20, 20)
+    else:                # in from a short edge, nearest the bright place
+        size, length = rng.uniform(30, 60), rng.uniform(20, 60)
+        angle = across + rng.uniform(-10, 10)
+        if landscape:
+            x = 0.0 if x < 0.5 else 1.0
+        else:
+            y = 0.0 if y < 0.5 else 1.0
+    angle = (angle + 90.0) % 180.0 - 90.0
+    leak = {"burn_size": round(size), "burn_length": round(length), "burn_angle": round(angle),
+            "burn_soft": round(rng.uniform(25, 80)), "burn_ragged": round(rng.uniform(15, 80)),
+            "burn_shape": int(rng.integers(0, 101))}
+    # The sliders that put its centre on that place, through _leak_centre.
+    half_w, half_l, th = _leak_axes(leak)
+    long_side = max(src.shape[:2])
+    for key, t, side, axis in (("burn_x", x, src.shape[1] / long_side, 0),
+                               ("burn_y", y, src.shape[0] / long_side, 1)):
+        reach = _leak_reach(half_w, half_l, th, axis)
+        leak[key] = round(float(np.clip((t * side + _LEAK_OUTSIDE * reach)
+                                        / (side + 2.0 * _LEAK_OUTSIDE * reach), 0.0, 1.0)) * 100)
+    return leak
 
 
 def _apply_burn(rgb: np.ndarray, alpha: np.ndarray, burn: float, color: float,
-                frame_long: float) -> np.ndarray:
+                frame_long: float, haze: float = 1.0) -> np.ndarray:
     """Add the leak's light over `rgb`. `alpha` is where it came in (this
     array's shape, 0..1). Light added to light saturates rather than clipping,
     1 - (1 - x) e^-g, so the core keeps its colour."""
     t = (alpha * (burn / 100.0)).astype(np.float32)
-    sigma = max(1.0, _BURN_HAZE_FRAC * frame_long)
-    haze = _at_reduced(t, sigma, lambda im, s: cv2.GaussianBlur(im, (0, 0), max(0.6, s)))
-    light = 0.7 * t + 0.9 * haze
+    sigma = max(1.0, _BURN_HAZE_FRAC * frame_long * haze)
+    spread = _at_reduced(t, sigma, lambda im, s: cv2.GaussianBlur(im, (0, 0), max(0.6, s)))
+    light = 0.7 * t + 0.9 * spread
     # How far along the ramp: the more light, the further from red; the colour
     # slider scales that, so -100 stays red even at the core.
     pos = np.clip(light * (2.0 * (1.0 + 0.8 * color / 100.0)), 0.0, 2.0)
@@ -2824,7 +2872,9 @@ def effect_padding(edit: dict[str, Any] | None, frame_long: float,
         if a.get("glow"):
             need = max(need, _GLOW_SIGMA_FRAC * frame_long * 3.0)
         if a.get("burn"):
-            need = max(need, _BURN_HAZE_FRAC * frame_long * 3.0)
+            # The whole photo's leak has its own haze; a layer's is plain.
+            haze = _leak_haze(a) if "burn_soft" in a else 1.0
+            need = max(need, _BURN_HAZE_FRAC * frame_long * 3.0 * haze)
         if a.get("clarity"):
             # _lowfreq blurs at sigma 8 on a 512-long working copy.
             need = max(need, 8.0 * 3.0 * frame_long / 512.0)
@@ -2999,11 +3049,8 @@ def render(rgb: np.ndarray, edit: dict[str, Any] | None,
         img = _grade(img, e, roi, seed, sel=rgb, hold=hold)
         if e["burn"]:
             frame_long = max(img.shape[1] / roi[2], img.shape[0] / roi[3])
-            assert src is not None, (
-                "a Burn on the whole photo is placed from the whole ungraded frame: "
-                "pass src= to render()")
-            leak = _burn_leak(img.shape[:2], roi, seed, e["burn_shape"], _burn_brightness(src))
-            img = _apply_burn(img, leak, e["burn"], e["burn_color"], frame_long)
+            img = _apply_burn(img, _burn_leak(img.shape[:2], roi, seed, e), e["burn"],
+                              e["burn_color"], frame_long, _leak_haze(e))
         img = np.clip(img, 0.0, 1.0)
         # Before the masks: what a mask does to a face is meant, and is left be.
         if not portrait_mod.skin_tone_is_neutral(e["portrait"]) and not _colour_is_neutral(e):

@@ -1066,8 +1066,7 @@ class AppContext:
 
     def range_src(self, rel_path: str,
                   edit: dict[str, Any] | None) -> np.ndarray | None:
-        """The whole ungraded frame, for any mask carrying a range refinement
-        and for a Burn on the whole photo, which is placed from it.
+        """The whole ungraded frame, for any mask carrying a range refinement.
 
         `editing.render` needs the SAME array for every render of a photo, or the
         selector's fixed grid would be derived from a different input for an
@@ -1075,8 +1074,8 @@ class AppContext:
         things. The cached preview decode is that array — deliberately not
         `decode_full`, which would be a different one.
 
-        None when nothing asks for it, so a photo without either never pays for
-        a decode it does not need.
+        None when no mask asks for it, so a photo without a range refinement
+        never pays for a decode it does not need.
         """
         return self.get_corrected_base(rel_path, edit) if editing.reads_src(edit) else None
 
@@ -4241,6 +4240,16 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
             raise HTTPException(status_code=404, detail="photo not found")
         base = ctx.get_decoded_base(payload.rel_path)
         return {"edit": editing.auto_tone(base)}
+
+    @app.post("/api/edit/burn-shuffle")
+    def burn_shuffle(payload: AutoTonePayload) -> dict[str, Any]:
+        """Burn > Shuffle: a light leak's sliders, at random, drawn towards the
+        bright parts of the photo. Returned, not saved: the client sets them."""
+        _require_loaded()
+        if ctx.photo_index.get(payload.rel_path) is None:
+            raise HTTPException(status_code=404, detail="photo not found")
+        return {"leak": editing.suggest_leak(ctx.get_decoded_base(payload.rel_path),
+                                             np.random.default_rng())}
 
     @app.post("/api/edit/slot")
     def save_edit_slot(payload: EditSlotPayload) -> dict[str, Any]:

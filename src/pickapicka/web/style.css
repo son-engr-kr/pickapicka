@@ -917,6 +917,9 @@ body.resizing-edit, body.resizing-edit * { cursor: col-resize !important; user-s
 .edit-controls .look-row { display: grid; grid-template-columns: 88px 1fr 46px;
   gap: 10px; align-items: center; }
 .edit-controls .look-row.hidden { display: none; }
+.edit-controls .look-row.leak-off { display: none; }
+.edit-controls .leak-shuffle { display: flex; justify-content: flex-end; }
+.edit-controls .leak-shuffle button { font-size: var(--fs-xs); padding: 3px 10px; }
 .edit-controls .look-row input[type=range] { width: 100%; accent-color: var(--accent); }
 
 /* ---------- Local adjustments (masks) ---------- */
