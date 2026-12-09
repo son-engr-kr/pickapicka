@@ -3597,6 +3597,9 @@ function openEditModal(absIdx) {
     return;
   }
   renderEditControls();
+  // A guide is a recipe for each photo in turn: moving to another photo starts
+  // the running one again from its first step, on the new photo's own layers.
+  const carriedGuide = guideState.guide ? guideState.guide.id : null;
   stopGuide();
   openGuidePanel(false);
   editSession.idx = absIdx;
@@ -3653,6 +3656,7 @@ function openEditModal(absIdx) {
   setEditDirty();
   $("#edit-modal").classList.remove("hidden");
   resizeOverlay();
+  if (carriedGuide) startGuide(carriedGuide);
   fetchEditPreview(true);
   fetchOriginalPreview();
   renderFilmstrip($("#edit-filmstrip"), absIdx, (i) => editGoTo(i));
@@ -14229,8 +14233,34 @@ function maskAction(group, label) {
   };
 }
 
+// A judgement step that acts on one automatic layer. Until that layer is the
+// selected one it points at the layer list and offers Do it, rather than at its
+// slider: a setup step skipped with Next would otherwise leave the slider on the
+// whole photo, or on the layer an earlier step made, and "cool the background"
+// would undo "warm the subject". The slider target is kept as `slider` so the
+// startup check can confirm it exists whichever branch is showing.
+function layerStep(group, label, field, step) {
+  return {
+    ...step,
+    layer: group,
+    slider: `[data-field="${field}"]`,
+    target: () => (isAutoMaskActive(group) ? `[data-field="${field}"]` : ["#mask-list", "#mask-new"]),
+    watchFields: [field],
+    action: {
+      note: `No ${label} layer is selected yet. Do it adds one, or selects the one there is.`,
+      doneNote: `${label} layer selected`,
+      done: () => isAutoMaskActive(group),
+      run: () => guideAddAutoMask(group),
+    },
+  };
+}
+
 function portraitRows(...keys) {
-  return () => keys.map((k) => $(`#portrait-${k}`)?.closest(".look-row")).filter(Boolean);
+  return () => keys.map((k) => {
+    const el = $(`#portrait-${k}`);
+    if (!el) throw new Error(`guide: no portrait control #portrait-${k}`);
+    return el.closest(".look-row");
+  });
 }
 
 const GUIDES = [
@@ -14243,14 +14273,10 @@ const GUIDES = [
         body: "Cooling the whole photo turns the background blue. Add an automatic <b>Skin</b> layer so your colour sliders act only on skin.",
         target: ["#mask-list", "#mask-new"],
         action: maskAction("skin", "Skin") },
-      { title: "Cool the skin",
-        body: "Lower <b>Temperature</b> on the Skin layer until the yellow cast leaves the cheeks. Stop before the skin turns grey or purple.",
-        layer: "skin",
-        target: '[data-field="temp"]' },
-      { title: "Balance with Tint",
-        body: "Cooling skin can reveal a green or magenta lean. Nudge <b>Tint</b> until the skin looks clean.",
-        layer: "skin",
-        target: '[data-field="tint"]' },
+      layerStep("skin", "Skin", "temp", { title: "Cool the skin",
+        body: "Lower <b>Temperature</b> on the Skin layer until the yellow cast leaves the cheeks. Stop before the skin turns grey or purple." }),
+      layerStep("skin", "Skin", "tint", { title: "Balance with Tint",
+        body: "Cooling skin can reveal a green or magenta lean. Nudge <b>Tint</b> until the skin looks clean." }),
       { title: "Compare with the original",
         body: "Hold <kbd>C</kbd> (or press and hold this button) to check against the original. If the skin looks ghostly, bring Temperature back up a little.",
         target: "#edit-compare" },
@@ -14301,18 +14327,14 @@ const GUIDES = [
         body: "Add an automatic <b>Subject</b> layer so you can warm the subject on its own.",
         target: ["#mask-list", "#mask-new"],
         action: maskAction("subject", "Subject") },
-      { title: "Warm the subject",
-        body: "Raise <b>Temperature</b> on the Subject layer until the subject feels warm and lit.",
-        layer: "subject",
-        target: '[data-field="temp"]' },
+      layerStep("subject", "Subject", "temp", { title: "Warm the subject",
+        body: "Raise <b>Temperature</b> on the Subject layer until the subject feels warm and lit." }),
       { title: "Mask the background",
         body: "Add a separate <b>Background</b> layer for everything behind the subject.",
         target: ["#mask-list", "#mask-new"],
         action: maskAction("background", "Background") },
-      { title: "Cool the surroundings",
-        body: "Lower <b>Temperature</b> on the Background layer so the cool surroundings set off the warm subject.",
-        layer: "background",
-        target: '[data-field="temp"]' },
+      layerStep("background", "Background", "temp", { title: "Cool the surroundings",
+        body: "Lower <b>Temperature</b> on the Background layer so the cool surroundings set off the warm subject." }),
       { title: "Dreamy haze",
         body: "Back on the whole photo, lower <b>Dehaze</b> below zero for a soft, dreamy atmosphere.",
         layer: "photo",
@@ -14606,7 +14628,10 @@ function guideStep(delta) {
 // Switch to the tab, open the accordion and pick the sub-view a step's control
 // lives in, the same way the user would reach it by hand.
 function revealGuideStep(step) {
-  if (step.layer === "photo" && editingLayer()) selectMask(-1);
+  // activeMask, not editingLayer: from the Retouch tab no layer is "being
+  // edited", but the one still selected becomes the sliders' target the moment
+  // the Adjust tab opens below, and Glow would land on the Face layer.
+  if (step.layer === "photo" && activeMask()) selectMask(-1);
   else if (step.layer && step.layer !== "photo" && step.layer !== "keep") {
     selectExistingAutoMask(step.layer);
   }
@@ -14794,7 +14819,8 @@ function guideMarkBlemishes() {
 
 async function runGuideAction() {
   if (!guideState.guide || guideState.busy) return;
-  const step = guideState.steps[guideState.i];
+  const i = guideState.i;
+  const step = guideState.steps[i];
   assertGuideAction(step);
   if (editHistory.timer) settleEditHistory();
   guideState.busy = true;
@@ -14802,14 +14828,40 @@ async function runGuideAction() {
   await step.action.run();
   if (editHistory.timer) settleEditHistory();
   guideState.busy = false;
-  if (guideState.guide) syncGuideStep();
+  if (!guideState.guide) return;
+  // The step's values are now the new layer's, not whatever was selected
+  // before: measure "changed" from here, or a fresh layer's 0 against an
+  // earlier layer's +30 would tick the step before the user moved anything.
+  if (guideState.steps[i] === step) guideState.initialSig[i] = guideStepSignature(step);
+  syncGuideStep();
 }
 
 function assertGuideAction(step) {
   if (!step || !step.action) throw new Error("guide step has no setup action");
 }
 
+// Every control a guide names must exist. A renamed id would otherwise make its
+// step drop out of the guide unnoticed (startGuide skips steps with no control,
+// which is meant for state, not for typos). Function targets are checked in the
+// branch the empty editor shows, plus a layer step's slider.
+function assertGuideTargets() {
+  const check = (spec, where) => {
+    if (!spec) return;
+    if (typeof spec === "function") { check(spec(), where); return; }
+    if (Array.isArray(spec)) { spec.forEach((s) => check(s, where)); return; }
+    if (spec instanceof Element) return;
+    if (!$(spec)) throw new Error(`guide ${where}: nothing matches ${spec}`);
+  };
+  for (const g of GUIDES) {
+    g.steps.forEach((st, k) => {
+      check(st.target, `${g.id} step ${k + 1}`);
+      check(st.slider, `${g.id} step ${k + 1}`);
+    });
+  }
+}
+
 function bindGuides() {
+  assertGuideTargets();
   $("#guide-open").addEventListener("click", () => openGuidePanel(!guidePanelOpen()));
   document.addEventListener("pointerdown", (e) => {
     if (guidePanelOpen() && !e.target.closest("#guide-panel, #guide-open")) openGuidePanel(false);

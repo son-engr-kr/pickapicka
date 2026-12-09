@@ -1034,6 +1034,13 @@ dimming the photo.
   yourself and judge this frame by eye. Setup steps that create and select a
   layer (such as an automatic Skin, Subject or Background mask) offer a **Do
   it** button so the sliders that follow act on that layer.
+- **A step on a layer waits for that layer.** "Cool the skin" points at the
+  layer list, with Do it, until the Skin layer is the one selected, and only
+  then at Temperature. Skipping a setup step with Next can therefore never send
+  the slider to the whole photo, or to the layer an earlier step made.
+- **It follows you to the next photo.** Moving to another photo with a guide
+  open starts that guide again from its first step, on the new photo's own
+  layers, so one recipe can be walked through a whole set.
 - **Nothing is locked.** **Next** and **Back** work at any time, a step marks
   itself checked once you change its control, the editor's shortcuts (`C` to
   compare with the original, `F` to zoom, undo and redo) keep working, and
