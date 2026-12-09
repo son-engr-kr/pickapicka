@@ -893,10 +893,12 @@ body.resizing-edit, body.resizing-edit * { cursor: col-resize !important; user-s
   .edit-preview { flex: 1 1 100%; }
   .edit-canvas-wrap { flex: 0 0 auto; height: 55vh; }
   .edit-splitter { display: none; }
+  .guide-rail { flex: 1 1 100%; margin: 0 0 var(--s2); }
+  #guide-card { position: static; }
   .edit-side { flex: 1 1 100%; }
   .edit-controls { overflow-y: visible; }
 }
-.edit-actionbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
+.edit-actionbar { position: relative; display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
   flex: none; margin-bottom: var(--s2); }
 .edit-actionbar select { background: var(--bg-3); color: var(--fg);
   border: 1px solid var(--border); border-radius: 4px; padding: 4px 6px;
@@ -2051,6 +2053,69 @@ input[type="range"] { accent-color: var(--accent); }
 .tour-btn { width: 26px; height: 26px; padding: 0; border-radius: 999px; font-weight: 700; }
 #tour-editor-btn { margin-left: auto; }
 #tour-editor-btn + #edit-modal-close { margin-left: 0; }
+
+/* =====================================================================
+   Step-by-step editing guides
+   Non-modal: the highlight ring lets clicks and drags straight through to the
+   slider underneath, and the step card sits in its own rail beside the side
+   panel so the photo is resized to what remains rather than covered.
+   ===================================================================== */
+
+#guide-open.active { background: var(--raised); border-color: var(--accent); }
+#guide-open.running { border-color: var(--accent); }
+.guide-panel { position: absolute; z-index: 32; left: 0; right: 0; top: calc(100% + 4px);
+  max-height: min(70vh, 520px); overflow-y: auto; display: flex; flex-direction: column;
+  gap: var(--s2); padding: var(--s2); background: var(--panel); border: 1px solid var(--line-strong);
+  border-radius: var(--r2); box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5); }
+.guide-panel.hidden { display: none; }
+.guide-list { display: flex; flex-direction: column; gap: var(--s1); }
+.guide-item { display: flex; align-items: center; gap: var(--s2); padding: 7px 8px;
+  border-radius: var(--r1); border: 1px solid var(--line); background: var(--sunken); }
+.guide-item.active { border-color: var(--accent); background: var(--accent-quiet); }
+.guide-item-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.guide-item-name { font-size: var(--fs-sm); font-weight: 600; color: var(--ink); }
+.guide-item-desc { font-size: var(--fs-xs); color: var(--ink-dim); line-height: 1.4; }
+
+.guide-rail { flex: 0 0 264px; min-width: 0; min-height: 0; align-self: stretch;
+  position: relative; margin-right: var(--s3); }
+.guide-rail.hidden { display: none; }
+#guide-card { position: absolute; left: 0; right: 0; top: 0; max-height: 100%;
+  overflow-y: auto; background: var(--panel); border: 1px solid var(--line-strong);
+  border-radius: var(--r3); padding: var(--s3) var(--s4);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
+  transition: top 180ms ease; }
+.guide-progress { display: flex; align-items: baseline; justify-content: space-between;
+  gap: var(--s2); margin-bottom: 6px; font-size: var(--fs-xs); color: var(--ink-faint);
+  font-variant-numeric: tabular-nums; }
+.guide-track { font-weight: 600; color: var(--accent); overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; }
+.guide-dots { margin-bottom: var(--s2); }
+.guide-dots span.done { background: var(--pick); }
+.guide-title-row { display: flex; align-items: center; gap: var(--s2); margin-bottom: 6px; }
+#guide-title { flex: 1; margin: 0; font-size: var(--fs-lg); line-height: 1.3; }
+.guide-check { flex: none; width: 20px; height: 20px; border-radius: 999px;
+  align-items: center; justify-content: center;
+  background: rgba(70, 167, 88, 0.2); color: var(--pick); }
+#guide-check.hidden { display: none; }
+#guide-body { font-size: var(--fs-md); line-height: 1.55; color: var(--ink-dim); }
+#guide-body b { color: var(--ink); }
+#guide-body kbd { font-family: var(--mono); font-size: var(--fs-xs); padding: 0 5px;
+  border-radius: 3px; border: 1px solid var(--line-strong); background: var(--raised);
+  color: var(--ink); }
+.guide-setup { display: flex; align-items: center; gap: var(--s2); margin-top: var(--s3);
+  padding-top: var(--s2); border-top: 1px solid var(--line); }
+.guide-setup.hidden { display: none; }
+.guide-setup-note { flex: 1; min-width: 0; font-size: var(--fs-xs); color: var(--ink-dim);
+  line-height: 1.35; }
+.guide-actions { margin-top: var(--s3); }
+
+#guide-spot { position: fixed; z-index: 20; border-radius: var(--r2);
+  border: 2px solid var(--accent);
+  box-shadow: 0 0 0 3px rgba(91, 141, 239, 0.24), 0 0 16px rgba(91, 141, 239, 0.3);
+  pointer-events: none;
+  transition: left 180ms ease, top 180ms ease, width 180ms ease, height 180ms ease; }
+#guide-spot.hidden { display: none; }
+#edit-modal.guide-scrolling #guide-spot { transition: none; }
 
 
 /* =====================================================================

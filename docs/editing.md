@@ -1016,6 +1016,29 @@ what it is for.
   slots. If it fails part way, what went through stays and Undo takes that
   back.
 
+## Guides
+
+A guide is a step-by-step walk-through of an editing method (cooling skin on a
+layer rather than paling it, building a film look, separating a warm subject
+from cool surroundings, leading the eye across a landscape, or retouching a
+natural portrait), kept in the editor so a recipe does not have to be
+remembered.
+
+Press **Guides** in the action bar beside **Auto**, pick a guide from the list,
+and press **Start**. Each step opens the right tab and panel, highlights the
+control to use, and sits beside the adjustments panel without covering or
+dimming the photo.
+
+- **It never sets slider values for you.** Where a preset puts fixed numbers on
+  a photo, a guide says what to look for while you drag the highlighted control
+  yourself and judge this frame by eye. Setup steps that create and select a
+  layer (such as an automatic Skin, Subject or Background mask) offer a **Do
+  it** button so the sliders that follow act on that layer.
+- **Nothing is locked.** **Next** and **Back** work at any time, a step marks
+  itself checked once you change its control, the editor's shortcuts (`C` to
+  compare with the original, `F` to zoom, undo and redo) keep working, and
+  **Stop** closes the card while keeping every edit you made.
+
 ## Pipeline order
 
 The order the stages run in is not arbitrary, and two parts of it are worth

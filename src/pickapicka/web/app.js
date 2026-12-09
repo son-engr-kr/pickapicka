@@ -611,7 +611,8 @@ const ICONS = {
   look: "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18M12 3v18M12 7.5h4.5M12 12h6M12 16.5h4.5",
   eyeOpen: "M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"
     + "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
-  eyeShut: "M3 3l18 18M10.6 5.2A10.9 10.9 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-2.4 3.2M6.4 6.4A17 17 0 0 0 2 12s3.5 7 10 7c1.6 0 3-.4 4.2-1"
+  eyeShut: "M3 3l18 18M10.6 5.2A10.9 10.9 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-2.4 3.2M6.4 6.4A17 17 0 0 0 2 12s3.5 7 10 7c1.6 0 3-.4 4.2-1",
+  book: "M2 4h6a4 4 0 0 1 4 4v13a3 3 0 0 0-3-3H2zM22 4h-6a4 4 0 0 0-4 4v13a3 3 0 0 1 3-3h7z",
 };
 
 function icon(name, cls) {
@@ -705,6 +706,7 @@ const SHORTCUT_TIPS = {
   "#edit-undo": ["Undo", `${MOD_KEY}Z`],
   "#edit-redo": ["Redo", IS_MAC ? "⇧⌘Z" : "Ctrl+Y"],
   "#edit-apply-more": ["Apply this edit to more photos", null],
+  "#guide-open": ["Step-by-step editing guides", null],
   "#preset-open": ["Presets: apply one, or save this edit as one", null],
   "#wb-pick": ["White balance — click something that should be grey", null],
   "#point-pick": ["Pick a colour off the photo to move it, and only it", null],
@@ -3595,6 +3597,8 @@ function openEditModal(absIdx) {
     return;
   }
   renderEditControls();
+  stopGuide();
+  openGuidePanel(false);
   editSession.idx = absIdx;
   editSession.relPath = photo.rel_path;
   editSession.edit = mergeNeutralEdit(photo.edit);
@@ -3657,6 +3661,8 @@ function openEditModal(absIdx) {
 }
 
 function closeEditModal() {
+  stopGuide();
+  openGuidePanel(false);
   $("#edit-modal").classList.add("hidden");
   if (editSession.timer) { clearTimeout(editSession.timer); editSession.timer = null; }
   if (editSession.objUrl) { URL.revokeObjectURL(editSession.objUrl); editSession.objUrl = null; }
@@ -3758,7 +3764,9 @@ function savedEditSideWidth() {
 
 function setEditSideWidth(w, save) {
   const body = $(".edit-body");
-  const room = body.clientWidth - EDIT_PREVIEW_MIN - $("#edit-splitter").offsetWidth;
+  const rail = $("#guide-rail");
+  const railW = rail && !rail.classList.contains("hidden") ? rail.offsetWidth + 12 : 0;
+  const room = body.clientWidth - EDIT_PREVIEW_MIN - $("#edit-splitter").offsetWidth - railW;
   const v = Math.round(Math.max(EDIT_SIDE_MIN, Math.min(EDIT_SIDE_MAX, room, w)));
   $("#edit-modal").style.setProperty("--edit-side-w", `${v}px`);
   if (save) {
@@ -4118,6 +4126,7 @@ function setEditDirty() {
   syncProcessBadge();
   $("#edit-save").disabled = !dirty;
   $("#edit-dirty").textContent = dirty ? "unsaved changes" : "";
+  syncGuideStep();
 }
 
 let previewSeq = 0;
@@ -4337,6 +4346,7 @@ function editCompareOn() {
   $("#edit-compare").classList.add("holding");
   $("#edit-status").textContent = "showing original";
   drawOverlay();  // mask guides hide while the original is up
+  guideMarkCompared();
 }
 function editCompareOff() {
   if (!editSession.comparing) return;
@@ -5289,6 +5299,7 @@ async function removeBlemishes() {
     : fresh.length === 1 ? "removed 1 blemish; it is a spot in Heal & red eye"
     : fresh.length ? `removed ${fresh.length} blemishes; they are spots in Heal & red eye`
     : ops.length ? "those are already removed" : "No blemishes found.";
+  guideMarkBlemishes();
 }
 
 function drawPortraitFaces(ctx, mr) {
@@ -6607,6 +6618,7 @@ function selectMask(idx, opts) {
   renderMaskList();
   renderMaskDetail();
   if (!(opts && opts.silent)) { syncEditSliders(); drawOverlay(); }
+  syncGuideStep();
 }
 
 function selectPart(i, opts) {
@@ -8912,6 +8924,7 @@ function removeLivePreset() {
 function presetPanelOpen() { return !$("#preset-panel").classList.contains("hidden"); }
 
 function openPresetPanel(open) {
+  if (open) openGuidePanel(false);
   $("#preset-panel").classList.toggle("hidden", !open);
   $("#preset-open").setAttribute("aria-expanded", String(open));
   $("#preset-open").classList.toggle("active", open);
@@ -10131,8 +10144,9 @@ function bindKeys() {
       if (e.key === "Escape") { $("#preset-save-modal").classList.add("hidden"); e.preventDefault(); }
       return;
     }
-    // The preset list closes on Esc before anything behind it backs out.
+    // The preset or guide list closes on Esc before anything behind it backs out.
     if (e.key === "Escape" && presetPanelOpen()) { openPresetPanel(false); e.preventDefault(); return; }
+    if (e.key === "Escape" && guidePanelOpen()) { openGuidePanel(false); e.preventDefault(); return; }
     // Version and updates: Esc closes it, and no key reaches the photos behind.
     if (aboutOpen()) {
       if (e.key === "Escape") { closeAbout(); e.preventDefault(); }
@@ -11621,6 +11635,7 @@ function bindUi() {
   bindOpticsPanel();
   bindPortraitPanel();
   bindTour();
+  bindGuides();
   bindExplainer();
   bindMaskUi();
   bindSlots();
@@ -14070,6 +14085,7 @@ function tourTarget(step) {
 }
 
 function startTour(name) {
+  if (name === "editor") stopGuide();
   // Only the steps whose control exists right now.
   tourState.name = name;
   tourState.steps = TOURS[name].filter((st) => !st.target || tourTarget(st));
@@ -14147,6 +14163,689 @@ function bindTour() {
   $("#tour-editor-btn").addEventListener("click", () => openKeysSheet("editor"));
   window.addEventListener("resize", () => {
     if (tourState.name) placeTour(tourTarget(tourState.steps[tourState.i]));
+  });
+}
+
+// ---------- step-by-step editing guides ----------
+// Non-modal walk-throughs of retouching and grading recipes. Unlike TOURS, a
+// guide never dims the photo, blocks clicks or captures the keyboard, and it
+// never writes slider values for the user: judgement steps describe what to
+// look for while the user drags the highlighted control themselves. Setup
+// steps offer a "Do it" button that calls the editor's own layer actions.
+function isAutoMaskActive(group) {
+  const m = activeMask();
+  return !!(m && m.type === "auto" && m.group === group);
+}
+
+function isMaskKindActive(kind) {
+  const m = activeMask();
+  return !!(m && m.type === kind);
+}
+
+function findAutoMaskIndex(group) {
+  const masks = (editSession.edit && editSession.edit.masks) || [];
+  return masks.findIndex((m) => m.type === "auto" && m.group === group && !(m.parts && m.parts.length));
+}
+
+function selectExistingAutoMask(group) {
+  const idx = findAutoMaskIndex(group);
+  if (idx >= 0 && editSession.activeMask !== idx) selectMask(idx);
+}
+
+async function guideAddAutoMask(group) {
+  const idx = findAutoMaskIndex(group);
+  if (idx >= 0) {
+    const m = editSession.edit.masks[idx];
+    if (!m.enabled) {
+      m.enabled = true;
+      maskChanged(true);
+    }
+    selectMask(idx);
+    return;
+  }
+  selectMask(-1, { silent: true });
+  await addShape("auto", "add", group);
+  const created = activeMask();
+  if (created && !created.type) deleteMask(editSession.activeMask);
+}
+
+async function guideAddRadialMask() {
+  const masks = (editSession.edit && editSession.edit.masks) || [];
+  const idx = masks.findIndex((m) => m.type === "radial" && !(m.parts && m.parts.length));
+  if (idx >= 0) {
+    selectMask(idx);
+    return;
+  }
+  selectMask(-1, { silent: true });
+  await addShape("radial", "add");
+}
+
+function maskAction(group, label) {
+  return {
+    note: `Adds and selects a ${label} layer`,
+    doneNote: `${label} layer selected`,
+    done: () => isAutoMaskActive(group),
+    run: () => guideAddAutoMask(group),
+  };
+}
+
+function portraitRows(...keys) {
+  return () => keys.map((k) => $(`#portrait-${k}`)?.closest(".look-row")).filter(Boolean);
+}
+
+const GUIDES = [
+  {
+    id: "fair-skin",
+    name: "Fair skin (cool tone)",
+    desc: "Take out yellow on a Skin layer without paling.",
+    steps: [
+      { title: "Mask the skin",
+        body: "Cooling the whole photo turns the background blue. Add an automatic <b>Skin</b> layer so your colour sliders act only on skin.",
+        target: ["#mask-list", "#mask-new"],
+        action: maskAction("skin", "Skin") },
+      { title: "Cool the skin",
+        body: "Lower <b>Temperature</b> on the Skin layer until the yellow cast leaves the cheeks. Stop before the skin turns grey or purple.",
+        layer: "skin",
+        target: '[data-field="temp"]' },
+      { title: "Balance with Tint",
+        body: "Cooling skin can reveal a green or magenta lean. Nudge <b>Tint</b> until the skin looks clean.",
+        layer: "skin",
+        target: '[data-field="tint"]' },
+      { title: "Compare with the original",
+        body: "Hold <kbd>C</kbd> (or press and hold this button) to check against the original. If the skin looks ghostly, bring Temperature back up a little.",
+        target: "#edit-compare" },
+    ],
+  },
+  {
+    id: "film-look",
+    name: "Film look",
+    desc: "Faded curve, green shadows, film hues and grain.",
+    steps: [
+      { title: "Pull and lift the shadows",
+        body: "On the <b>RGB</b> curve, pull the lower-left shadows down for a vintage feel, then lift the black corner back up slightly so dark detail is not lost. Zoom in (<kbd>F</kbd>) to check.",
+        layer: "photo",
+        channel: "curve",
+        target: ".edit-curve-wrap" },
+      { title: "Add green to the shadows",
+        body: "On the <b>G</b> channel curve, lift the shadow end slightly while keeping midtones and highlights near the diagonal, so only the shadows take on a film green.",
+        layer: "photo",
+        channel: "curve_g",
+        target: ".edit-curve-wrap" },
+      { title: "Shift yellows and greens",
+        body: "Yellows and greens are the key film colours. Shift their <b>Hue</b> and <b>Saturation</b> in the <b>Color Mixer</b> to mute digital greens and warm the yellows.",
+        layer: "photo",
+        band: "yellow",
+        target: ["#hsl-bands", "#hsl-fields"] },
+      { title: "Vibrance up, Saturation down",
+        body: "Raise <b>Vibrance</b> and lower overall <b>Saturation</b> a little so subtle tones stay rich while loud colours calm down.",
+        layer: "photo",
+        target: ['[data-field="vibrance"]', '[data-field="saturation"]'] },
+      { title: "Soften Texture",
+        body: "Lower <b>Texture</b> slightly to take the sharp digital edge off fine detail.",
+        layer: "photo",
+        target: '[data-field="texture"]' },
+      { title: "Add film grain",
+        body: "Turn on <b>Emulate film</b> or pick a datasheet stock, then set <b>Grain</b> to taste. Optionally add <b>Halation</b> for warm glow around bright lights.",
+        layer: "photo",
+        target: () => ($("#film-enabled").checked
+          ? '[data-film-row="grain"]'
+          : [".film-enable", "#film-stocks", "#film-emulsions"]) },
+    ],
+  },
+  {
+    id: "warm-subject",
+    name: "Warm subject, cool surroundings",
+    desc: "Warm Subject mask against a cool Background.",
+    steps: [
+      { title: "Mask the subject",
+        body: "Add an automatic <b>Subject</b> layer so you can warm the subject on its own.",
+        target: ["#mask-list", "#mask-new"],
+        action: maskAction("subject", "Subject") },
+      { title: "Warm the subject",
+        body: "Raise <b>Temperature</b> on the Subject layer until the subject feels warm and lit.",
+        layer: "subject",
+        target: '[data-field="temp"]' },
+      { title: "Mask the background",
+        body: "Add a separate <b>Background</b> layer for everything behind the subject.",
+        target: ["#mask-list", "#mask-new"],
+        action: maskAction("background", "Background") },
+      { title: "Cool the surroundings",
+        body: "Lower <b>Temperature</b> on the Background layer so the cool surroundings set off the warm subject.",
+        layer: "background",
+        target: '[data-field="temp"]' },
+      { title: "Dreamy haze",
+        body: "Back on the whole photo, lower <b>Dehaze</b> below zero for a soft, dreamy atmosphere.",
+        layer: "photo",
+        target: '[data-field="dehaze"]' },
+      { title: "Spotlight the centre (optional)",
+        body: "Optionally add a <b>Radial</b> mask, drag it over the centre on the photo, and add a touch of <b>Exposure</b> and <b>Contrast</b> to draw the eye.",
+        target: () => (isMaskKindActive("radial")
+          ? ['[data-field="exposure"]', '[data-field="contrast"]']
+          : ["#mask-list", "#mask-new"]),
+        watchFields: ["exposure", "contrast"],
+        action: {
+          note: "Adds and selects a Radial layer",
+          doneNote: "Radial layer selected",
+          done: () => isMaskKindActive("radial"),
+          run: guideAddRadialMask,
+        } },
+    ],
+  },
+  {
+    id: "landscape-eye",
+    name: "Landscape that leads the eye",
+    desc: "Set hierarchy, mood and depth with tone curves.",
+    steps: [
+      { title: "Decide the order of attention",
+        body: "Before touching any control, look at the frame and decide what should be seen <b>first</b>, <b>second</b> and <b>third</b>. Every move that follows serves that order.",
+        target: null },
+      { title: "Set white balance first",
+        body: "Choose a cool or warm mood and set <b>Temperature</b> and <b>Tint</b> first, so every brightness choice is judged in the final colour.",
+        layer: "photo",
+        target: ['[data-field="temp"]', '[data-field="tint"]'] },
+      { title: "Lower Exposure for separation",
+        body: "Lower <b>Exposure</b> a little so the brightest subject, such as light on water, stands out more clearly from the rest of the frame.",
+        layer: "photo",
+        target: '[data-field="exposure"]' },
+      { title: "Recover dynamic range",
+        body: "Use <b>Highlights</b> and <b>Shadows</b> to bring back bright sky or water detail and open dark areas without flattening the scene.",
+        layer: "photo",
+        target: ['[data-field="highlights"]', '[data-field="shadows"]'] },
+      { title: "Shape contrast on the curve",
+        body: "Steepen the main <b>RGB</b> tone curve across the tones that separate your main subjects.",
+        layer: "photo",
+        channel: "curve",
+        target: ".edit-curve-wrap" },
+      { title: "Tint with R, G and B curves",
+        body: "Add colour to highlights, midtones or shadows with the <b>R</b>, <b>G</b> and <b>B</b> curves rather than the Color Mixer, which bands skies and water more easily.",
+        layer: "photo",
+        channel: "curve_b",
+        channels: ["curve_r", "curve_g", "curve_b"],
+        target: ["#curve-channels", ".edit-curve-wrap"] },
+    ],
+  },
+  {
+    id: "natural-portrait",
+    name: "Natural portrait",
+    desc: "Light touch on skin and eyes; face shape last.",
+    steps: [
+      { title: "Remove blemishes",
+        body: "Press <b>Remove blemishes</b> to clear temporary spots automatically, or use <b>Spot</b> in Heal &amp; red eye above for anything left.",
+        target: ".portrait-blemish-row" },
+      { title: "Soften smile lines, keep the person",
+        body: "Raise <b>Wrinkles</b> lightly to soften smile lines and creases. Do not erase them, or the face looks like a different person.",
+        target: portraitRows("wrinkles") },
+      { title: "Soften neck lines",
+        body: "Bring up <b>Neck lines</b> slightly so the neck matches the face while keeping the natural jaw shadow.",
+        target: portraitRows("neck") },
+      { title: "Whiten eyes sparingly",
+        body: "Raise <b>Whiten eyes</b> just a little to clear redness. Very white eyes look wrong immediately.",
+        target: portraitRows("eyes") },
+      { title: "Watch out for aegyo-sal",
+        body: "<b>Dark circles</b> lifts under-eye shadow, which can erase the aegyo-sal shading many women draw on deliberately. Keep it low or leave it at zero when makeup is there.",
+        target: portraitRows("dark_circles") },
+      { title: "Lift a backlit face",
+        body: "If backlight leaves the face dark, add a <b>Face</b> (or <b>Skin</b>) layer and raise <b>Exposure</b> slightly. Keep it believable for the light behind them.",
+        target: () => (isAutoMaskActive("face") || isAutoMaskActive("skin")
+          ? '[data-field="exposure"]'
+          : ["#mask-list", "#mask-new"]),
+        watchFields: ["exposure"],
+        action: {
+          note: "Adds and selects a Face layer",
+          doneNote: "Face layer selected",
+          done: () => isAutoMaskActive("face") || isAutoMaskActive("skin"),
+          run: () => guideAddAutoMask("face"),
+        } },
+      { title: "Soft highlight bloom (optional)",
+        body: "On the whole photo, add a little <b>Glow</b> so bright backlight blooms softly.",
+        layer: "photo",
+        target: '[data-field="glow"]' },
+      { title: "Face shape last",
+        body: "Adjust <b>Face shape</b> last, in small amounts. Hold <kbd>C</kbd> to compare with the original so the face keeps its character.",
+        target: portraitRows("eye_size", "face_width", "jaw_width", "chin_length", "nose_width", "mouth_width") },
+    ],
+  },
+];
+
+const guideState = {
+  guide: null,
+  steps: [],
+  i: 0,
+  initialSig: [],
+  done: [],
+  compared: new Set(),
+  blemishes: new Set(),
+  targetKey: "",
+  busy: false,
+  scrollTimer: null,
+};
+
+function guidePanelOpen() {
+  const panel = $("#guide-panel");
+  return !!panel && !panel.classList.contains("hidden");
+}
+
+function openGuidePanel(open) {
+  if (open) openPresetPanel(false);
+  $("#guide-panel").classList.toggle("hidden", !open);
+  $("#guide-open").setAttribute("aria-expanded", String(open));
+  $("#guide-open").classList.toggle("active", open);
+  if (open) renderGuideList();
+}
+
+function renderGuideList() {
+  const list = $("#guide-list");
+  if (!list) return;
+  const activeId = guideState.guide ? guideState.guide.id : "";
+  list.innerHTML = GUIDES.map((g) =>
+    `<div class="guide-item${g.id === activeId ? " active" : ""}" data-guide-item="${g.id}">` +
+    `<div class="guide-item-text">` +
+    `<span class="guide-item-name">${escapeHtml(g.name)}</span>` +
+    `<span class="guide-item-desc">${escapeHtml(g.desc)}</span></div>` +
+    `<button type="button" class="primary" data-guide-start="${g.id}">Start</button>` +
+    `</div>`).join("");
+}
+
+function resolveGuideTarget(spec) {
+  if (!spec) return [];
+  if (typeof spec === "function") return resolveGuideTarget(spec());
+  if (Array.isArray(spec)) return spec.flatMap(resolveGuideTarget);
+  if (spec instanceof Element) return [spec];
+  const root = $("#edit-modal");
+  const el = (root && root.querySelector(spec)) || $(spec);
+  return el ? [el] : [];
+}
+
+function rawGuideEls(step) {
+  return step && step.target ? resolveGuideTarget(step.target) : [];
+}
+
+function visibleGuideEls(step) {
+  return rawGuideEls(step).filter((el) => {
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  });
+}
+
+function unionRect(els) {
+  let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+  for (const el of els) {
+    const r = el.getBoundingClientRect();
+    if (r.left < left) left = r.left;
+    if (r.top < top) top = r.top;
+    if (r.right > right) right = r.right;
+    if (r.bottom > bottom) bottom = r.bottom;
+  }
+  return { left, top, right, bottom };
+}
+
+function guideElementKey(els) {
+  return els.map((e) => e.id || e.dataset.field || e.dataset.filmRow || e.className).join("|");
+}
+
+function guideStepSignature(step) {
+  if (!editSession.edit || !step) return "";
+  const parts = [];
+  const seen = new Set();
+  const add = (tag, val) => {
+    if (!seen.has(tag)) { seen.add(tag); parts.push(`${tag}=${val}`); }
+  };
+  if (step.watchFields) {
+    const src = step.action ? ((activeMask() && activeMask().adj) || EDIT_NEUTRAL) : adjTarget();
+    for (const k of step.watchFields) add(`edit:${k}`, r1(src[k]));
+  }
+  for (const el of rawGuideEls(step)) {
+    const query = (sel) => [
+      ...(el.matches(sel) ? [el] : []),
+      ...el.querySelectorAll(sel),
+    ];
+    for (const sl of query("input[data-edit]")) {
+      const k = sl.dataset.edit;
+      add(`edit:${k}`, r1(adjTarget()[k]));
+    }
+    for (const sl of query('input[id^="portrait-"]')) {
+      const k = sl.id.slice("portrait-".length);
+      if (PORTRAIT_KEYS.includes(k)) {
+        const { p, entry } = portraitTarget();
+        add(`portrait:${k}`, r1((entry || p)[k]));
+      }
+    }
+    if (query("input[data-hsl], #hsl-bands, #hsl-fields").length) {
+      add("hsl", canonHsl(adjTarget().hsl));
+    }
+    if (query("input[data-film], #film-enabled, #film-stocks, #film-emulsions").length) {
+      add("film", canonFilm(adjTarget().film));
+    }
+    if (query("#edit-curve").length) {
+      const chans = step.channels || [step.channel || curveState.channel];
+      for (const ck of chans) add(`curve:${ck}`, canonCurve(adjTarget()[ck]));
+      if (chans.includes("curve")) {
+        add("levels", [adjTarget().black_point, adjTarget().white_point, adjTarget().gamma].map(r1).join(","));
+      }
+    }
+    if (query("#portrait-blemishes").length) {
+      add("healing", JSON.stringify(editSession.edit.healing || null));
+    }
+  }
+  return parts.join("|");
+}
+
+function isGuideStepDone(step, idx) {
+  if (!step || !editSession.edit) return false;
+  if (step.target === "#edit-compare") return guideState.compared.has(idx);
+  const sig = guideStepSignature(step);
+  const init = guideState.initialSig[idx];
+  const changed = init !== undefined && sig !== "" && sig !== init;
+  if (rawGuideEls(step).some((el) => el.id === "portrait-blemishes" || el.querySelector("#portrait-blemishes"))) {
+    if (guideState.blemishes.has(idx)) return true;
+  }
+  if (step.action && !step.watchFields) return !!step.action.done();
+  if (step.action && step.watchFields) return !!step.action.done() && changed;
+  return changed;
+}
+
+function syncGuideLayout() {
+  if (!editSession.relPath) return;
+  const side = $(".edit-side");
+  if (side) setEditSideWidth(savedEditSideWidth(), false);
+  requestAnimationFrame(() => {
+    layoutPreviewImage();
+    resizeOverlay();
+    if (guideState.guide) placeGuide(visibleGuideEls(guideState.steps[guideState.i]));
+  });
+}
+
+function startGuide(id) {
+  const guide = GUIDES.find((g) => g.id === id);
+  if (!guide) throw new Error(`unknown guide ${id}`);
+  openGuidePanel(false);
+  // Only drop steps whose control does not exist in the editor DOM at all;
+  // controls inside closed sections or other tabs are revealed per step.
+  const steps = guide.steps.filter((st) => !st.target || rawGuideEls(st).length > 0);
+  if (!steps.length) return;
+  guideState.guide = guide;
+  guideState.steps = steps;
+  guideState.i = 0;
+  guideState.initialSig = new Array(steps.length);
+  guideState.done = new Array(steps.length).fill(false);
+  guideState.compared.clear();
+  guideState.blemishes.clear();
+  guideState.targetKey = "";
+  $("#guide-rail").classList.remove("hidden");
+  $("#guide-open").classList.add("running");
+  syncGuideLayout();
+  showGuideStep(1);
+}
+
+function stopGuide() {
+  if (!guideState.guide) {
+    $("#guide-rail").classList.add("hidden");
+    $("#guide-spot").classList.add("hidden");
+    $("#guide-open").classList.remove("running");
+    return;
+  }
+  guideState.guide = null;
+  guideState.steps = [];
+  guideState.targetKey = "";
+  $("#guide-rail").classList.add("hidden");
+  $("#guide-spot").classList.add("hidden");
+  $("#guide-open").classList.remove("running");
+  syncGuideLayout();
+}
+
+function guideStep(delta) {
+  if (!guideState.guide) return;
+  if (editHistory.timer) settleEditHistory();
+  const next = guideState.i + delta;
+  if (next < 0) return;
+  if (next >= guideState.steps.length) { stopGuide(); return; }
+  guideState.i = next;
+  showGuideStep(delta);
+}
+
+// Switch to the tab, open the accordion and pick the sub-view a step's control
+// lives in, the same way the user would reach it by hand.
+function revealGuideStep(step) {
+  if (step.layer === "photo" && editingLayer()) selectMask(-1);
+  else if (step.layer && step.layer !== "photo" && step.layer !== "keep") {
+    selectExistingAutoMask(step.layer);
+  }
+  if (step.channel && curveState.channel !== step.channel) {
+    curveState.channel = step.channel;
+    renderCurveChannels();
+    drawCurve();
+  }
+  if (step.band && hslState.band !== step.band) {
+    hslState.band = step.band;
+    renderHslPanel();
+  }
+  const els = rawGuideEls(step);
+  if (!els.length) return;
+  const tabEl = els[0].closest(".edit-tab[data-tab]");
+  if (tabEl && editSession.tab !== tabEl.dataset.tab) setEditTab(tabEl.dataset.tab);
+  for (const el of els) {
+    const grp = el.closest("details.edit-group");
+    if (grp && !grp.open) {
+      grp.open = true;
+      if (grp.id === "edit-curve-group") drawCurve();
+    }
+  }
+}
+
+function scrollGuideElsIntoView(els) {
+  if (!els.length) return;
+  if (els.length > 1) els[els.length - 1].scrollIntoView({ block: "nearest", inline: "nearest" });
+  els[0].scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+
+function showGuideStep(dir = 1) {
+  if (!guideState.guide) return;
+  const step = guideState.steps[guideState.i];
+  revealGuideStep(step);
+  const els = visibleGuideEls(step);
+  // Skip a step only when its control genuinely cannot be shown even after
+  // opening its tab and section.
+  if (step.target && !els.length) {
+    const next = guideState.i + (dir >= 0 ? 1 : -1);
+    if (next >= 0 && next < guideState.steps.length) {
+      guideState.i = next;
+      showGuideStep(dir);
+    } else if (dir >= 0) {
+      stopGuide();
+    }
+    return;
+  }
+  if (guideState.initialSig[guideState.i] === undefined) {
+    guideState.initialSig[guideState.i] = guideStepSignature(step);
+  }
+  guideState.done[guideState.i] = isGuideStepDone(step, guideState.i);
+  guideState.targetKey = guideElementKey(els);
+
+  const n = guideState.steps.length;
+  $("#guide-name").textContent = guideState.guide.name;
+  $("#guide-count").textContent = `${guideState.i + 1} / ${n}`;
+  $("#guide-title").textContent = step.title;
+  $("#guide-body").innerHTML = step.body;
+  $("#guide-back").disabled = guideState.i === 0;
+  setBtnLabel($("#guide-next"), guideState.i === n - 1 ? "Done" : "Next");
+  syncGuideAction(step);
+  renderGuideProgress();
+  scrollGuideElsIntoView(els);
+  placeGuide(els);
+}
+
+function syncGuideAction(step) {
+  const wrap = $("#guide-setup");
+  if (!step.action) {
+    wrap.classList.add("hidden");
+    return;
+  }
+  wrap.classList.remove("hidden");
+  const done = !!step.action.done();
+  const btn = $("#guide-do");
+  btn.disabled = guideState.busy || done;
+  setBtnLabel(btn, "Do it");
+  $("#guide-setup-note").textContent = done ? step.action.doneNote : step.action.note;
+}
+
+function renderGuideProgress() {
+  if (!guideState.guide) return;
+  const checked = !!guideState.done[guideState.i];
+  $("#guide-check").classList.toggle("hidden", !checked);
+  $("#guide-dots").innerHTML = guideState.steps.map((_, k) => {
+    const cls = [k === guideState.i ? "on" : "", guideState.done[k] ? "done" : ""]
+      .filter(Boolean).join(" ");
+    return `<span class="${cls}"></span>`;
+  }).join("");
+}
+
+function placeGuide(els) {
+  placeGuideSpot(els);
+  placeGuideCard(els);
+}
+
+function placeGuideSpot(els) {
+  const spot = $("#guide-spot");
+  if (!guideState.guide || !els || !els.length) {
+    spot.classList.add("hidden");
+    return;
+  }
+  const pad = 5;
+  const box = unionRect(els);
+  const left = box.left - pad;
+  const right = box.right + pad;
+  let top = box.top - pad;
+  let bottom = box.bottom + pad;
+  // Clip to the scrolling controls column so a scrolled-away slider never
+  // leaves its ring floating over the tabs above or Save below.
+  const scroller = els[0].closest(".edit-controls");
+  if (scroller) {
+    const sr = scroller.getBoundingClientRect();
+    top = Math.max(top, sr.top);
+    bottom = Math.min(bottom, sr.bottom);
+  }
+  if (bottom - top < 8 || right - left < 8) {
+    spot.classList.add("hidden");
+    return;
+  }
+  spot.classList.remove("hidden");
+  Object.assign(spot.style, {
+    left: `${Math.round(left)}px`,
+    top: `${Math.round(top)}px`,
+    width: `${Math.round(right - left)}px`,
+    height: `${Math.round(bottom - top)}px`,
+  });
+}
+
+function placeGuideCard(els) {
+  const rail = $("#guide-rail"), card = $("#guide-card");
+  if (!guideState.guide || !rail || rail.classList.contains("hidden")) return;
+  const rr = rail.getBoundingClientRect();
+  if (!rr.height) return;
+  const maxTop = Math.max(0, rr.height - card.offsetHeight);
+  if (!els || !els.length) {
+    card.style.top = `${Math.min(maxTop, 36)}px`;
+    return;
+  }
+  const box = unionRect(els);
+  const ideal = (box.top + box.bottom) / 2 - rr.top - Math.min(56, card.offsetHeight * 0.3);
+  card.style.top = `${Math.round(Math.min(maxTop, Math.max(0, ideal)))}px`;
+}
+
+function syncGuideStep() {
+  if (!guideState.guide) return;
+  const i = guideState.i;
+  const step = guideState.steps[i];
+  if (!step) return;
+  const done = isGuideStepDone(step, i);
+  if (done !== guideState.done[i]) {
+    guideState.done[i] = done;
+    renderGuideProgress();
+  }
+  if (step.action) syncGuideAction(step);
+  if (typeof step.target === "function") {
+    const els = visibleGuideEls(step);
+    const key = guideElementKey(els);
+    if (key !== guideState.targetKey) {
+      guideState.targetKey = key;
+      scrollGuideElsIntoView(els);
+      placeGuide(els);
+    }
+  }
+}
+
+function guideMarkCompared() {
+  if (!guideState.guide) return;
+  const step = guideState.steps[guideState.i];
+  if (step && step.target === "#edit-compare") {
+    guideState.compared.add(guideState.i);
+    syncGuideStep();
+  }
+}
+
+function guideMarkBlemishes() {
+  if (!guideState.guide) return;
+  const step = guideState.steps[guideState.i];
+  if (step && rawGuideEls(step).some((el) => el.id === "portrait-blemishes" || el.querySelector("#portrait-blemishes"))) {
+    guideState.blemishes.add(guideState.i);
+    syncGuideStep();
+  }
+}
+
+async function runGuideAction() {
+  if (!guideState.guide || guideState.busy) return;
+  const step = guideState.steps[guideState.i];
+  assertGuideAction(step);
+  if (editHistory.timer) settleEditHistory();
+  guideState.busy = true;
+  syncGuideAction(step);
+  await step.action.run();
+  if (editHistory.timer) settleEditHistory();
+  guideState.busy = false;
+  if (guideState.guide) syncGuideStep();
+}
+
+function assertGuideAction(step) {
+  if (!step || !step.action) throw new Error("guide step has no setup action");
+}
+
+function bindGuides() {
+  $("#guide-open").addEventListener("click", () => openGuidePanel(!guidePanelOpen()));
+  document.addEventListener("pointerdown", (e) => {
+    if (guidePanelOpen() && !e.target.closest("#guide-panel, #guide-open")) openGuidePanel(false);
+  });
+  $("#guide-list").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-guide-start]");
+    if (btn) startGuide(btn.dataset.guideStart);
+  });
+  $("#guide-next").addEventListener("click", () => guideStep(1));
+  $("#guide-back").addEventListener("click", () => guideStep(-1));
+  $("#guide-stop").addEventListener("click", stopGuide);
+  $("#guide-do").addEventListener("click", runGuideAction);
+
+  const controls = $("#edit-modal .edit-controls");
+  controls.addEventListener("scroll", () => {
+    if (!guideState.guide) return;
+    const modal = $("#edit-modal");
+    modal.classList.add("guide-scrolling");
+    clearTimeout(guideState.scrollTimer);
+    guideState.scrollTimer = setTimeout(() => modal.classList.remove("guide-scrolling"), 120);
+    placeGuideSpot(visibleGuideEls(guideState.steps[guideState.i]));
+  }, { passive: true });
+
+  $("#edit-modal").addEventListener("toggle", () => {
+    if (guideState.guide) placeGuide(visibleGuideEls(guideState.steps[guideState.i]));
+  }, true);
+
+  // When a section inside a tab grows or shrinks (adding a layer opens its
+  // detail form, face analysis adds the face chips), keep the ring on target.
+  const ro = new ResizeObserver(() => {
+    if (guideState.guide) placeGuideSpot(visibleGuideEls(guideState.steps[guideState.i]));
+  });
+  $$("#edit-modal .edit-tab").forEach((tab) => ro.observe(tab));
+
+  window.addEventListener("resize", () => {
+    if (guideState.guide) placeGuide(visibleGuideEls(guideState.steps[guideState.i]));
   });
 }
 

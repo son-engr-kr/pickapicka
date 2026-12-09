@@ -1221,14 +1221,47 @@
         <div class="edit-splitter" id="edit-splitter" role="separator" aria-orientation="vertical"
              aria-label="Resize the adjustments panel" tabindex="0"
              title="Drag to resize the panel · double-click for the default width"></div>
+        <div class="guide-rail hidden" id="guide-rail">
+          <div id="guide-card" role="region" aria-labelledby="guide-title">
+            <div class="guide-progress">
+              <span class="guide-track" id="guide-name"></span>
+              <span id="guide-count"></span>
+            </div>
+            <div class="tour-dots guide-dots" id="guide-dots"></div>
+            <div class="guide-title-row">
+              <h3 id="guide-title"></h3>
+              <span class="guide-check hidden" id="guide-check" data-icon="check"
+                    title="Adjusted in this step" aria-label="Adjusted in this step"></span>
+            </div>
+            <div id="guide-body"></div>
+            <div class="guide-setup hidden" id="guide-setup">
+              <button type="button" id="guide-do" data-icon="wand">Do it</button>
+              <span class="guide-setup-note" id="guide-setup-note"></span>
+            </div>
+            <div class="tour-actions guide-actions">
+              <button id="guide-stop" type="button" class="quiet">Stop</button>
+              <span class="spacer"></span>
+              <button id="guide-back" type="button">Back</button>
+              <button id="guide-next" type="button" class="primary">Next</button>
+            </div>
+          </div>
+        </div>
         <div class="edit-side">
-        <!-- Above the tabs and outside their scroll, so undo, Auto and Reset are
-             always to hand, whichever tab is open. -->
+        <!-- Above the tabs and outside their scroll, so undo, Auto, Guides and
+             Reset are always to hand, whichever tab is open. -->
         <div class="edit-actionbar">
           <button id="edit-undo" data-icon="undo" title="Undo" aria-label="Undo" disabled></button>
           <button id="edit-redo" data-icon="undo" class="redo" title="Redo" aria-label="Redo" disabled></button>
           <button id="edit-auto" class="primary" data-icon="wand" title="Auto-tone from the histogram">Auto</button>
+          <button type="button" id="guide-open" data-icon="book" aria-haspopup="dialog"
+                  aria-expanded="false">Guides</button>
           <button id="edit-reset">Reset</button>
+          <div class="guide-panel hidden" id="guide-panel" role="dialog" aria-label="Editing guides">
+            <div class="guide-list" id="guide-list"></div>
+            <p class="mask-help">Pick a method and walk through it step by step. A guide
+              points to each control and explains what to look for; it never sets slider
+              values for you.</p>
+          </div>
         </div>
         <!-- Presets sit above the tabs: one carries parts from any of them. While
              the one just applied is still as it landed, its chip says so and
@@ -1746,6 +1779,7 @@
         </footer>
         </div>
       </div>
+      <div id="guide-spot" class="hidden" aria-hidden="true"></div>
     </div>
   </div>
 
