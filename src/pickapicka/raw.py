@@ -252,6 +252,19 @@ def has_mosaic(r: Any) -> bool:
     return r.raw_pattern is not None and r.num_colors == 3
 
 
+def mosaic_pattern(r: Any) -> np.ndarray:
+    """Which colour each photosite of an open RAW's visible frame sees (0 red, 1 and
+    3 green, 2 blue), as the smallest square that repeats.
+
+    Not rawpy's `raw_pattern`, which counts from the corner of everything the sensor
+    recorded: where more than six rows or columns of that are left out, as in the crop
+    mode of a Fujifilm, it reads outside libraw's table and gives numbers that are no
+    colours."""
+    n = r.raw_pattern.shape[0]
+    top, left = r.sizes.top_margin, r.sizes.left_margin
+    return np.array([[r.raw_color(top + y, left + x) for x in range(n)] for y in range(n)], np.uint8)
+
+
 def camera_colour(r: Any, path: Path) -> CameraColour:
     """The white balance and matrix libraw renders an open RAW with. A DNG's own
     matrix is used when it carries one, and libraw's table for the camera
@@ -267,9 +280,9 @@ def camera_colour(r: Any, path: Path) -> CameraColour:
     gains = wb / wb.min()
     black = np.asarray(r.black_level_per_channel, dtype=np.float32)
     full = float(r.white_level) - float(black.min())
-    top = max(float(r.raw_image_visible[y::h, x::w].max()) - float(black[c])
-              for h, w in [r.raw_pattern.shape]
-              for (y, x), c in np.ndenumerate(r.raw_pattern))
+    pattern = mosaic_pattern(r)
+    top = max(float(r.raw_image_visible[y::len(pattern), x::len(pattern)].max()) - float(black[c])
+              for (y, x), c in np.ndenumerate(pattern))
     white = top if 0.75 * full < top < full else full
     own = np.asarray(r.color_matrix, dtype=np.float64)[:, :3]
     if path.suffix.lower() == ".dng" and own[0, 0] > 0.125:
@@ -303,7 +316,9 @@ class _Piece:
         self.given = light * self.gain
         self.doubt = _ramp((light - _SAT_FROM) / (_SAT_FULL - _SAT_FROM))
         self.masks = [(colours == c).astype(np.float32) for c in range(3)]
-        self.shares = [cv2.blur(m, (3, 3)) for m in self.masks]
+        # A ninth where there is any; the piece's outermost photosites, all margin,
+        # may have none of a colour of a 6 x 6 mosaic beside them.
+        self.shares = [cv2.max(cv2.blur(m, (3, 3)), 0.1) for m in self.masks]
 
     def mean(self, v: np.ndarray, c: int) -> np.ndarray:
         """The mean of colour `c` in the 3 x 3 round every photosite."""
@@ -316,9 +331,10 @@ class _Piece:
 def _rims(piece: _Piece, inner: tuple[slice, slice]) -> tuple[np.ndarray, np.ndarray]:
     """What the light beside a saturated one says of its colour: how far each
     colour is from the mean of the other two, as a log, weighted, and the
-    weights, by cells of the part of the piece that is `inner`. Bright photosites with nothing cut off round them count.
-    Two away, not one: right at a hard edge the 3 x 3 means of the three colours
-    are of slightly different places, and a grey patch came out 0.03 stops warm.
+    weights, by cells of the part of the piece that is `inner`. Bright photosites
+    with nothing cut off round them count. Two away, not one: right at a hard edge
+    the 3 x 3 means of the three colours are of slightly different places, and a
+    grey patch came out with blue 0.06 stops over red.
     """
     means = [np.maximum(piece.mean(piece.given, c), 1e-4) for c in range(3)]
     doubt = np.maximum.reduce([piece.mean(piece.doubt, c) for c in range(3)])
@@ -384,41 +400,49 @@ def rebuild_highlights(r: Any, colour: CameraColour) -> CameraColour:
     for the whole photo, taken just outside the clipped parts; next to a red roof
     that turned a white skylight pink. Here each light goes by its own rim (see
     `_rims`). Checked on photos cut off on purpose, where the truth is known: with
-    coloured lights 0.069 stops from it, against 0.106 without the rim, and 0.082
+    coloured lights 0.065 stops from it, against 0.093 without the rim, and 0.082
     against 0.083 on ordinary ones.
     """
-    mosaic, pattern = r.raw_image_visible, r.raw_pattern
+    mosaic, pattern = r.raw_image_visible, mosaic_pattern(r)
     h, w = mosaic.shape
-    reps = [-(-(_BLOCK + 2 * _MARGIN) // n) for n in pattern.shape]
-    tiled = np.tile(pattern, reps)
+    period = len(pattern)
+    tiled = np.tile(pattern, [-(-(_BLOCK + 2 * _MARGIN) // period)] * 2)
     rgb = np.array([0, 1, 2, 1])
     doubted = float(colour.black.min()) + _SAT_FROM * colour.full
 
-    def piece(y: int, x: int) -> tuple[int, int, tuple[slice, slice], np.ndarray, _Piece]:
-        """The block at (y, x) with what is round it: where that starts, where in
-        it the block is, which colours it sees, and the piece."""
-        y0, x0 = max(y - _MARGIN, 0), max(x - _MARGIN, 0)
-        part = mosaic[y0:y + _BLOCK + _MARGIN, x0:x + _BLOCK + _MARGIN]
+    def places(at: int, size: int) -> np.ndarray:
+        """The rows or columns of a block and its margins. Past the frame's edge the
+        last whole period is read again: mirrored, the edge of a 6 x 6 mosaic has
+        photosites with no red or no blue beside them."""
+        i = np.arange(at - _MARGIN, min(at + _BLOCK, size) + _MARGIN)
+        over = np.maximum(i - size + 1, 0)
+        return np.where(i < 0, i % period, i - -(-over // period) * period)
+
+    def piece(y: int, x: int) -> tuple[tuple[slice, slice], np.ndarray, _Piece]:
+        """The block at (y, x) with what is round it: where in that the block is,
+        which colours it sees, and the piece."""
+        part = mosaic[np.ix_(places(y, h), places(x, w))]
         sees = tiled[:part.shape[0], :part.shape[1]]
         light = (part.astype(np.float32) - colour.black[sees]) / np.float32(colour.full)
-        inner = (slice(y - y0, min(y + _BLOCK, h) - y0), slice(x - x0, min(x + _BLOCK, w) - x0))
-        return y0, x0, inner, sees, _Piece(light, rgb[sees], colour.gains)
+        inner = tuple(slice(_MARGIN, n - _MARGIN) for n in part.shape)
+        return inner, sees, _Piece(light, rgb[sees], colour.gains)
 
     lean = np.zeros((-(-h // _CELL), -(-w // _CELL), 3), np.float32)
     weight = np.zeros(lean.shape[:2], np.float32)
 
     def look(at: tuple[int, int]) -> None:
         y, x = at[0] // _CELL, at[1] // _CELL
-        _, _, inner, _, part = piece(*at)
+        inner, _, part = piece(*at)
         a, b = _rims(part, inner)
         lean[y:y + a.shape[0], x:x + a.shape[1]] = a
         weight[y:y + b.shape[0], x:x + b.shape[1]] = b
 
     def block(at: tuple[int, int]) -> tuple[tuple[slice, slice], np.ndarray]:
         y, x = at
-        y0, x0, inner, sees, part = piece(y, x)
+        inner, sees, part = piece(y, x)
         # The cells' centres are where their values are; between them, a blend.
-        place = np.float32([[1, 0, x0 + 0.5], [0, 1, y0 + 0.5]]) / _CELL - np.float32([[0, 0, 0.5], [0, 0, 0.5]])
+        place = (np.float32([[1, 0, x - _MARGIN + 0.5], [0, 1, y - _MARGIN + 0.5]]) / _CELL
+                 - np.float32([[0, 0, 0.5], [0, 0, 0.5]]))
         here = cv2.warpAffine(spread, place, sees.shape[::-1], flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
                               borderMode=cv2.BORDER_REPLICATE)
         out = _rebuilt(part, here)

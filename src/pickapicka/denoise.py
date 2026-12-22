@@ -174,7 +174,7 @@ def _planes(mosaic: np.ndarray, pattern: np.ndarray, colour: raw_mod.CameraColou
 def _bayer(r: Any, path: Path, progress: Progress) -> np.ndarray:
     colour = raw_mod.rebuild_highlights(r, raw_mod.camera_colour(r, path))
     h, w = r.raw_image_visible.shape
-    planes, (dy, dx) = _planes(r.raw_image_visible, r.raw_pattern, colour)
+    planes, (dy, dx) = _planes(r.raw_image_visible, raw_mod.mosaic_pattern(r), colour)
     # A rebuilt highlight is over 1, which the network has never seen, so a frame
     # with any is brought down until all of it fits, and its output back up. The
     # network does not mind: over five frames, ISO 800 to 12800, given 2.2 times

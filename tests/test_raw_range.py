@@ -205,6 +205,33 @@ def test_numbers_that_fill_16_bits_are_brought_down_to_make_room(tmp_path, monke
     assert np.abs(srgb.to_u8(raw.decode_extended(path)).astype(int) - raw.decode_raw(path))[:16].max() <= 1
 
 
+@pytest.mark.parametrize("pattern", [rawfile.RGGB, rawfile.XTRANS], ids=["bayer", "xtrans"])
+def test_a_blown_edge_of_the_frame_is_rebuilt_like_the_rest(tmp_path, pattern) -> None:
+    """The mean of a colour beside the outermost photosites of a 6 x 6 mosaic was of
+    none at all, which wrote a line of nothing along the edge."""
+    scene = np.full((252, 252, 3), 0.4)
+    scene[:, :120] = 1.6
+    path = rawfile.bayer(tmp_path / "a.dng", scene, pattern=pattern)
+    with rawpy.imread(str(path)) as r:
+        raw.rebuild_highlights(r, raw.camera_colour(r, path))
+        got = (r.raw_image_visible.astype(np.float64) - rawfile.BLACK) / (rawfile.WHITE - rawfile.BLACK)
+        sees = np.tile(np.array([0, 1, 2, 1])[raw.mosaic_pattern(r)], (252 // len(pattern),) * 2)
+    want = scene[..., 0] / rawfile.GAINS[sees]
+    for part in (np.s_[:4, 8:100], np.s_[-4:, 8:100], np.s_[8:-8, :4]):
+        assert np.abs(got[part] / want[part] - 1.0).max() < 0.03, part
+
+
+def test_the_colours_of_a_mosaic_are_read_where_the_picture_starts(tmp_path) -> None:
+    """Rows and columns of the sensor left out of the picture, as in a Fujifilm's
+    crop mode: rawpy's own pattern then reads outside its table."""
+    scene = np.random.default_rng(3).uniform(0.1, 0.5, (240, 240, 3))
+    path = rawfile.bayer(tmp_path / "a.dng", scene, pattern=rawfile.XTRANS, margins=(24, 18))
+    with rawpy.imread(str(path)) as r:
+        assert (r.sizes.top_margin, r.sizes.left_margin) == (24, 18)
+        assert np.array_equal(raw.mosaic_pattern(r), rawfile.XTRANS)
+        assert raw.camera_colour(r, path).full == rawfile.WHITE - rawfile.BLACK
+
+
 def test_blocks_leave_no_seam(tmp_path, monkeypatch) -> None:
     """The mosaic is mended in blocks; where they meet, it is as if it were one."""
     yy, xx = np.mgrid[0:240, 0:360]

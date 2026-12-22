@@ -22,6 +22,8 @@ CAM_FROM_XYZ = np.array([[0.7374, -0.2389, -0.0551],
 GAINS = np.array([2.2, 1.0, 1.6])          # white balance, over green
 BLACK, WHITE = 512, 16383
 RGGB = ((0, 1), (1, 2))
+XTRANS = ((1, 2, 1, 1, 0, 1), (0, 1, 0, 2, 1, 2), (1, 2, 1, 1, 0, 1),       # Fujifilm's
+          (1, 0, 1, 1, 2, 1), (2, 1, 2, 0, 1, 0), (1, 0, 1, 1, 2, 1))
 
 _FROM_SRGB = CAM_FROM_XYZ @ XYZ_FROM_SRGB
 CAM_FROM_SRGB = _FROM_SRGB / _FROM_SRGB.sum(axis=1, keepdims=True)     # white stays white
@@ -77,19 +79,25 @@ def _common(h: int, w: int, orientation: int, stops: float) -> list[tuple[int, s
 
 
 def bayer(path: Path, scene: np.ndarray, orientation: int = 1, pattern: tuple = RGGB,
-          noise: float = 0.0, stops: float = 0.0) -> Path:
-    """A Bayer DNG of `scene`, (h, w, 3) linear sRGB as the sensor lies."""
+          noise: float = 0.0, stops: float = 0.0, margins: tuple[int, int] = (0, 0),
+          extra: list[tuple[int, str, list | bytes]] = []) -> Path:
+    """A DNG of `scene`, (h, w, 3) linear sRGB as the sensor lies, through a colour
+    mosaic. `margins` is how many rows and columns at the top and left of it the
+    file says are not picture; `extra` is more tags for it."""
     read = sensor(scene, noise)
     h, w = read.shape[:2]
+    n = len(pattern)
     mosaic = np.empty((h, w))
-    for y in range(2):
-        for x in range(2):
-            mosaic[y::2, x::2] = read[y::2, x::2, pattern[y][x]]
+    for y in range(n):
+        for x in range(n):
+            mosaic[y::n, x::n] = read[y::n, x::n, pattern[y][x]]
     numbers = np.rint(BLACK + mosaic * (WHITE - BLACK)).astype("<u2")
+    if any(margins):
+        extra = [*extra, (50829, "I", [*margins, h, w])]
     return _tiff(_common(h, w, orientation, stops) + [
         (258, "H", [16]), (262, "H", [32803]), (277, "H", [1]), (279, "I", [numbers.nbytes]),
-        (33421, "H", [2, 2]), (33422, "B", [c for row in pattern for c in row]),
-        (50714, "I", [BLACK]), (50717, "I", [WHITE])], numbers.tobytes(), path)
+        (33421, "H", [n, n]), (33422, "B", [c for row in pattern for c in row]),
+        (50714, "I", [BLACK]), (50717, "I", [WHITE]), *extra], numbers.tobytes(), path)
 
 
 def linear(path: Path, scene: np.ndarray, noise: float = 0.0) -> Path:
