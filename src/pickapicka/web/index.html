@@ -501,6 +501,7 @@
         <button data-filter="review" class="filter" role="tab">Review <span class="n"></span></button>
         <button data-filter="reject" class="filter" role="tab">Rejects <span class="n"></span></button>
         <button data-filter="edited" class="filter" role="tab">Edited <span class="n"></span></button>
+        <button data-filter="shut" class="filter hidden" role="tab" title="Photos where one of the larger faces has its eyes shut, or is looking down">Eyes shut <span class="n"></span></button>
         <button data-filter="missing" class="filter hidden" role="tab" title="Photos whose original is gone from disk">Missing <span class="n"></span></button>
       </div>
       <div class="filter-extra">
@@ -1601,6 +1602,12 @@
                     <input type="checkbox" id="portrait-blemish-ai" checked /> with AI fill</label>
                 </div>
                 <span class="edit-subhead">Eyes &amp; teeth</span>
+                <div class="open-eyes-row">
+                  <button type="button" id="open-eyes"
+                          title="Somebody blinked? Give them their own eyes from another photo where they are open">Open eyes…</button>
+                  <p class="hsl-note" id="open-eyes-note" role="status"></p>
+                </div>
+                <div class="open-eyes-strip hidden" id="open-eyes-strip" role="group" aria-label="Where to take the eyes from"></div>
                 <label class="look-row" title="Takes the yellow out of the teeth and brightens them; lips and gums are left alone">
                   <span class="look-name">Whiten teeth</span>
                   <input type="range" id="portrait-teeth" min="0" max="100" step="0.1" data-coarse="1" data-fine="0.1" data-zero />

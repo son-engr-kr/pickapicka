@@ -230,6 +230,40 @@ Two stages that fix the captured image rather than interpret it, and they run
   shot, then the smoothing, then the whitening), so each one sees what it was
   tuned on.
 
+### Open eyes
+
+- **Open eyes…** gives somebody who blinked their own eyes back, from another
+  photo of the shoot where they are open. Nothing is drawn or made up. It looks
+  for the same person in the other photos, nearest in time first, keeps the ones
+  where the eyes are open and the head is held nearly the same way, and shows
+  their eyes beside the ones in this photo, the best fit first. Click one to put it
+  on the photo, another to try that instead, or **As shot** to take it off.
+- With several people in the photo, click the face first. Without one it takes the
+  first whose eyes look shut, which the panel names.
+- **It is a repair.** It is listed as *Eyes* under **Heal & red eye**, where it can
+  be switched off or removed, and pointing at it says which photo it came from.
+  Like an AI fill it is a file in the project's `fills` folder and never goes to
+  another photo. **Whiten eyes** and the other face tools find the eyes open.
+- **How they are lined up.** Both faces are read as a mesh of 478 points with a
+  depth (MediaPipe's face mesh), and the other head is turned, scaled and moved in
+  three dimensions onto this one by the points an eyelid does not move: brows,
+  nose, forehead, temples and cheeks. On 306 pairs of real photos of one person,
+  with the eyes open in both so that the right place was known, they landed 1.1%
+  of an eye's width off when the head had hardly turned and 3.3% for a turn of up
+  to ten degrees.
+- **Light and grain** are this photo's. The other photo's light is brought to it by
+  the skin round each eye, so a shadow across the face falls on the eyes as well,
+  and the patch is softened or given noise until its finest detail is this skin's.
+- **What it refuses**, saying which: a head turned more than 11 degrees
+  differently, a face less than half the size, and two faces that do not line up.
+- **What comes along** is the other photo's too: where the eyes look, and what is
+  reflected in a pair of glasses. The pictures to choose from show both.
+- The finished result was judged on rendered heads, where the same frame with the
+  eyes open was there to hold it against. On real photos the placement and the
+  light were measured, not the result, so look at it at 100%.
+- It needs the **Eyes** model (7 MB, Apache-2.0), the one that marks shut eyes in
+  the grid.
+
 ### Skin tone
 
 - **Skin tone**, 0 to 100, keeps the skin natural when the photo is warmed,

@@ -27,18 +27,23 @@ GPU_PROVIDERS = [("CoreMLExecutionProvider", {"ModelFormat": "MLProgram", "MLCom
 DISABLE_KLEIDIAI = "mlas.disable_kleidiai"
 
 
-def session_options(log_severity: int | None = None) -> Any:
+def session_options(log_severity: int | None = None, threads: int | None = None) -> Any:
+    """`threads` for a small model run on several pictures at a time, each on its
+    own; left out, a run spreads over the machine's cores."""
     import onnxruntime as ort
     so = ort.SessionOptions()
+    if threads is not None:
+        so.intra_op_num_threads = threads
     so.add_session_config_entry(DISABLE_KLEIDIAI, "1")
     if log_severity is not None:
         so.log_severity_level = log_severity
     return so
 
 
-def session(model_path: str, log_severity: int | None = None, gpu: bool = False) -> Any:
+def session(model_path: str, log_severity: int | None = None, gpu: bool = False,
+            threads: int | None = None) -> Any:
     import onnxruntime as ort
-    return ort.InferenceSession(model_path, session_options(log_severity),
+    return ort.InferenceSession(model_path, session_options(log_severity, threads),
                                 providers=GPU_PROVIDERS if gpu else PROVIDERS)
 
 

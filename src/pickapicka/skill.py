@@ -64,7 +64,8 @@ You can see the photos: these commands write image files, which you then read.
   with its stars and decision under it. The JSON maps each number to its `rel_path`.
 - `PK photos --scene SCENE --sort badness`: the scorer's view of the same photos:
   `scores.blur_pct` (sharpness rank in the scene, 1 the sharpest), `scores.badness`
-  (lower is better), `eye_open` (below 0.18 is closed), `suggested`.
+  (lower is better), `suggested`; and `eyes_shut`, how many of the larger faces have
+  their eyes shut or are looking down (`--eyes-shut` lists only those photos).
 - `PK view REL`: one photo, larger. `--crop X,Y,W,H` (fractions of the frame) shows
   a region at full resolution, for focus and eyes. `--original` shows it as shot.
 

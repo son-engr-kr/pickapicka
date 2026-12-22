@@ -715,6 +715,18 @@ def _reads_from(data: LensData | None, params: dict[str, Any] | None,
     return out
 
 
+def read_at(points: np.ndarray, w: int, h: int, data: LensData | None,
+            params: dict[str, Any] | None) -> np.ndarray:
+    """Where `correct` reads `points` of a corrected w x h frame, both in pixels: the
+    green channel's place, which red and blue are within a few pixels of."""
+    half = math.hypot(w, h) / 2.0
+    at = data.centre if data is not None else (0.0, 0.0)
+    centre = np.array([(w - 1) / 2.0 + at[0] * half, (h - 1) / 2.0 + at[1] * half])
+    out = np.asarray(points, np.float64) - centre
+    reads = _reads_from(data, {**DEFAULT_LENS, **(params or {})}, (0.0, 0.0))[1]
+    return centre + out * np.interp(np.linalg.norm(out, axis=1) / half, _radii(), reads)[:, None]
+
+
 def _shade_rows(shade: np.ndarray, h: int, w: int, y0: int, y1: int) -> np.ndarray:
     """Rows `y0` to `y1` of a coarse map drawn over an (h, w) frame."""
     n = shade.shape[0]

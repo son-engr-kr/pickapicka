@@ -39,6 +39,8 @@ uv run python tests/test_portrait_lines.py  # wrinkles, neck lines, dark circles
 uv run python tests/test_reshape.py      # face shape warps
 uv run pytest tests/test_faceparams.py   # a face's own portrait settings
 uv run pytest tests/test_aifill.py       # AI fill; the model checks skip until it is downloaded
+uv run pytest tests/test_facemesh.py     # shut eyes; the model checks skip until it is downloaded
+uv run pytest tests/test_openeyes.py     # eyes taken from another photo, on made-up heads
 uv run pytest tests/test_genfill.py      # generative fill; the model check skips until it is downloaded
 uv run pytest tests/test_modelstore.py   # downloading, resuming, deleting optional models
 uv run pytest tests/test_raw_range.py    # what a RAW holds above white and between two levels

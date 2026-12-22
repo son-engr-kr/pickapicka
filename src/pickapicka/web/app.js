@@ -620,6 +620,8 @@ const ICONS = {
   eyeOpen: "M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"
     + "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
   eyeShut: "M3 3l18 18M10.6 5.2A10.9 10.9 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-2.4 3.2M6.4 6.4A17 17 0 0 0 2 12s3.5 7 10 7c1.6 0 3-.4 4.2-1",
+  // A shut lid with its lashes: a crossed-out eye already means a hidden layer.
+  blink: "M3 9.5c2.3 3.4 5.4 5 9 5s6.7-1.6 9-5M5.6 12.6 3.8 15M9.4 14.2l-.8 3M14.6 14.2l.8 3M18.4 12.6l1.8 2.4",
   book: "M2 4h6a4 4 0 0 1 4 4v13a3 3 0 0 0-3-3H2zM22 4h-6a4 4 0 0 0-4 4v13a3 3 0 0 1 3-3h7z",
 };
 
@@ -793,6 +795,34 @@ const $$ = (sel) => document.querySelectorAll(sel);
 const enc = (p) => p.split("/").map(encodeURIComponent).join("/");
 // Thumb URL with an edit-version cache-buster so edited photos refresh in the grid.
 const thumbUrl = (p) => "/thumb/" + enc(p.rel_path) + (p.edited_at ? `?v=${encodeURIComponent(p.edited_at)}` : "");
+// The faces in a photo with their eyes shut, or looking down, which from the front
+// is the same picture: read by the server for the larger faces (facemesh.py) as a
+// project opens. A mark to look by, never part of a photo's score.
+function shutFaces(p) {
+  return (p.faces || []).filter((f) => eyesShut(p, f)
+    && !(f.person_id && state.peopleById.get(f.person_id)?.excluded));
+}
+// The photo was read as it was shot: eyes opened since, by a repair whose middle is
+// about on the face, are not shut any more.
+function eyesShut(p, f) {
+  if (!f.eyes || !f.eyes.shut) return false;
+  const [x, y, w, h] = f.bbox_xywh;
+  return !((p.edit && p.edit.healing && p.edit.healing.ops) || []).some((op) => {
+    if (op.enabled === false || !op.fill || op.fill.model !== "eyes") return false;
+    const [x0, y0, x1, y1] = op.fill.box;
+    return Math.abs((x0 + x1) / 2 * p.width - x - w / 2) < 0.75 * w
+      && Math.abs((y0 + y1) / 2 * p.height - y - h / 2) < 0.75 * h;
+  });
+}
+function shutWords(p) {
+  const faces = shutFaces(p);
+  if (!faces.length) return "";
+  const names = faces.map((f) => state.peopleById.get(f.person_id)?.label).filter(Boolean);
+  const rest = faces.length - names.length;
+  return "Eyes shut or looking down: "
+    + [...names, ...(rest ? [`${rest} ${names.length ? "more" : rest === 1 ? "face" : "faces"}`] : [])].join(", ");
+}
+
 function matchesDecisionFilter(p) {
   if (state.filter === "all") return true;
   if (state.filter === "undecided") return p.decision == null;
@@ -801,6 +831,7 @@ function matchesDecisionFilter(p) {
   // from the db, so the field being there means the photo really was changed.
   if (state.filter === "edited") return !!p.edit;
   if (state.filter === "missing") return state.missing.has(p.rel_path);
+  if (state.filter === "shut") return shutFaces(p).length > 0;
   return p.decision === state.filter;
 }
 function matchesPersonFilter(p) {
@@ -2150,13 +2181,16 @@ function renderHeader() {
     : "—";
   // How many each filter would show in this scene, so an empty one is not a
   // click away from finding out.
-  const n = { all: sceneTotal, undecided: sceneUndecided, pick: 0, review: 0, reject: 0, edited: 0, missing: 0 };
+  const n = { all: sceneTotal, undecided: sceneUndecided, pick: 0, review: 0, reject: 0, edited: 0, missing: 0, shut: 0 };
   for (const p of scenePhotos) {
     if (p.decision) n[p.decision] += 1;
     if (p.edit) n.edited += 1;
     if (state.missing.has(p.rel_path)) n.missing += 1;
+    if (shutFaces(p).length) n.shut += 1;
   }
   $('#filter-row [data-filter="missing"]').classList.toggle("hidden", !state.missing.size);
+  $('#filter-row [data-filter="shut"]').classList.toggle("hidden",
+    state.filter !== "shut" && !state.photos.some((p) => shutFaces(p).length));
   $$("#filter-row .filter").forEach((b) => {
     b.querySelector(".n").textContent = state.selectedScene ? n[b.dataset.filter] : "";
   });
@@ -2188,6 +2222,7 @@ const FILTER_EMPTY = {
   review: "Nothing marked for review in this scene.",
   reject: "Nothing rejected in this scene.",
   edited: "No edited photos in this scene.",
+  shut: "Nobody has their eyes shut in this scene.",
 };
 
 // What a tile shows. A tile whose signature is unchanged is kept as it is, so
@@ -2195,7 +2230,7 @@ const FILTER_EMPTY = {
 function tileSig(p, i) {
   const faces = (p.faces || []).map((f) => {
     const person = f.person_id ? state.peopleById.get(f.person_id) : null;
-    return person && person.excluded ? "x" : (f.person_id || "-");
+    return person && person.excluded ? "x" : (f.person_id || "-") + (eyesShut(p, f) ? "s" : "");
   }).join(",");
   return [i, p.rel_path, p.decision, p.rating, p.label, p.edited_at, p.auto_suggestion, p.scores?.badness,
     state.selection.has(p.rel_path), state.missing.has(p.rel_path), state.showBoxes, state.showPeak,
@@ -2290,8 +2325,8 @@ function makeTile(p, absIdx) {
   const shownFaces = visibleFaces.slice(0, TILE_FACES);
   const facesHtml = faceCount
     ? `<span class="tile-faces">${
-        shownFaces.map(({ fi }) =>
-          `<span class="face-thumb"><img loading="lazy" src="/face/${enc(p.rel_path)}?idx=${fi}" alt="" /></span>`
+        shownFaces.map(({ f, fi }) =>
+          `<span class="face-thumb${eyesShut(p, f) ? " shut" : ""}"><img loading="lazy" src="/face/${enc(p.rel_path)}?idx=${fi}" alt="" /></span>`
         ).join("")
       }${faceCount > TILE_FACES ? `<span class="face-more">+${faceCount - TILE_FACES}</span>` : ""}</span>`
     : "";
@@ -2307,7 +2342,10 @@ function makeTile(p, absIdx) {
         ${peakLayerHtml(p)}
         ${boxLayerHtml(p)}
         <span class="tile-frame" style="aspect-ratio:${ar}">
-          ${auto ? `<span class="auto-badge ${auto}" title="The app suggests: ${suggestion.toLowerCase()}">${suggestion}</span>` : ""}
+          <span class="tile-marks">
+            ${auto ? `<span class="auto-badge ${auto}" title="The app suggests: ${suggestion.toLowerCase()}">${suggestion}</span>` : ""}
+            ${shutFaces(p).length ? `<span class="eyes-badge" title="${escapeAttr(shutWords(p))}">${icon("blink")}</span>` : ""}
+          </span>
           ${p.type === "hdr" ? `<span class="hdr-tile-badge">HDR · ${(p.members || []).length}</span>` : ""}
           ${facesHtml}
         </span>
@@ -3651,6 +3689,7 @@ function openEditModal(absIdx) {
   portraitState.faces = null;
   portraitState.key = "";
   portraitState.selected = null;
+  closeOpenEyes();
   $("#portrait-faces").textContent = "";
   if (portraitShown()) setTimeout(loadPortraitFaces, 0);
   renderLookPanel();
@@ -5252,6 +5291,7 @@ async function loadPortraitFaces() {
   if (portraitState.key === key && portraitState.faces) return;
   portraitState.key = key;
   portraitState.faces = null;
+  closeOpenEyes();
   $("#portrait-faces").textContent = "finding faces…";
   const res = await fetch("/api/edit/faces", {
     method: "POST", headers: { "Content-Type": "application/json" },
@@ -5339,6 +5379,7 @@ function renderPortraitTarget() {
 
 function selectPortraitFace(i) {
   portraitState.selected = i;
+  if (openEyesState.face !== i) closeOpenEyes();
   renderPortraitPanel();
   drawOverlay();
 }
@@ -5374,6 +5415,7 @@ function renderPortraitPanel() {
       : "No faces found. Faces have to be at least a few percent of the frame.";
     for (const k of PORTRAIT_KEYS) $(`#portrait-${k}`).disabled = !faces.length;
   }
+  renderOpenEyes();
 }
 
 async function removeBlemishes() {
@@ -5438,7 +5480,141 @@ function drawPortraitFaces(ctx, mr) {
   ctx.restore();
 }
 
+// ----- open eyes -----
+//
+// A person's own eyes from another photo where they are open (openeyes.py). The
+// strip shows the face as shot and the photos that fit it, best first; picking one
+// puts a repair on the photo, which the repairs list can switch off or remove like
+// any other, and picking the face as shot takes it off again.
+const openEyesState = { key: "", face: null, found: null, busy: null, note: "" };
+
+// The repair that opened a face's eyes: the one that lies on the face.
+function eyesOpOf(face) {
+  const [x, y, w, h] = face.box;
+  return healOps().find((op) => {
+    if (!op.fill || op.fill.model !== "eyes") return false;
+    const [x0, y0, x1, y1] = op.fill.box;
+    const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+    return cx > x && cx < x + w && cy > y && cy < y + h;
+  });
+}
+
+// The face the button is about: the one picked, the only one, or else the first
+// whose eyes are still shut, or then the first whose eyes were opened.
+function openEyesFace() {
+  const faces = portraitState.faces || [];
+  if (portraitState.selected != null) return portraitState.selected;
+  if (faces.length === 1) return 0;
+  const shut = faces.findIndex((f) => f.shut && !eyesOpOf(f));
+  const face = shut < 0 ? faces.findIndex(eyesOpOf) : shut;
+  return face < 0 ? null : face;
+}
+
+function openEyesNote() {
+  const faces = portraitState.faces || [], { note, found, face } = openEyesState;
+  if (note) return note;
+  if (found) return eyesOpOf(faces[face]) ? "Listed as a repair under Heal & red eye." : `Pick the eyes for ${openEyesWho()}.`;
+  const shut = faces.flatMap((f, i) => (f.shut && !eyesOpOf(f) ? [i + 1] : []));
+  if (!shut.length) return "";
+  return faces.length === 1 ? "The eyes look shut here."
+    : `${shut.length === 1 ? `Face ${shut[0]}'s eyes look` : `The eyes of faces ${shut.join(", ")} look`} shut here.`;
+}
+
+function openEyesWho() {
+  return portraitState.faces.length > 1 ? `face ${openEyesState.face + 1}` : "this person";
+}
+
+function closeOpenEyes() {
+  Object.assign(openEyesState, { key: "", face: null, found: null, busy: null, note: "" });
+}
+
+function renderOpenEyes() {
+  const faces = portraitState.faces || [];
+  $("#open-eyes").disabled = !faces.length;
+  $("#open-eyes-note").textContent = openEyesNote();
+  const strip = $("#open-eyes-strip");
+  const { found, face, busy } = openEyesState;
+  strip.classList.toggle("hidden", !found);
+  if (!found) { strip.innerHTML = ""; return; }
+  const op = eyesOpOf(faces[face]);
+  const tile = (k, image, label, title, active) =>
+    `<button type="button" data-eyes="${k}" class="${active ? "active" : ""}${busy === k ? " busy" : ""}"`
+    + ` aria-pressed="${active}" title="${escapeHtml(title)}"><img src="${image}" alt="" /><span>${escapeHtml(label)}</span></button>`;
+  strip.innerHTML = tile(-1, found.image, "As shot", "The eyes as they are in this photo", !op)
+    + found.photos.map((q, k) => tile(k, q.image, `${q.rel_path.split("/").pop()}${eyesApart(q.seconds)}`,
+      `Use the eyes from ${q.rel_path}`, !!op && op.fill.source === q.rel_path)).join("");
+}
+
+function eyesApart(seconds) {
+  if (seconds == null) return "";
+  return ` · ${seconds < 90 ? `${Math.round(seconds)} s` : seconds < 5400 ? `${Math.round(seconds / 60)} min`
+    : seconds < 129600 ? `${Math.round(seconds / 3600)} h` : `${Math.round(seconds / 86400)} days`} apart`;
+}
+
+async function findOpenEyes() {
+  const face = openEyesFace();
+  if (face == null) {
+    openEyesState.note = "Click a face on the photo, then Open eyes.";
+    renderOpenEyes();
+    return;
+  }
+  if (openEyesState.found && openEyesState.face === face) { closeOpenEyes(); renderOpenEyes(); return; }
+  if (!(await needModel("eyes"))) return;
+  const rel = editSession.relPath, key = `${rel}#${face}#${JSON.stringify(opticsPayload())}`;
+  Object.assign(openEyesState, { key, face, found: null, busy: null });
+  openEyesState.note = `Looking for ${openEyesWho()} in the other photos…`;
+  renderOpenEyes();
+  const res = await fetch("/api/edit/eyes", {
+    ...JSON_POST, body: JSON.stringify({ rel_path: rel, edit: opticsPayload(), face }),
+  });
+  if (openEyesState.key !== key) return;        // another face or photo meanwhile
+  if (!res.ok) {
+    openEyesState.note = `That did not work: ${(await res.json()).detail}`;
+    renderOpenEyes();
+    return;
+  }
+  const found = await res.json();
+  openEyesState.found = found.photos.length ? found : null;
+  openEyesState.note = found.photos.length ? "" : found.why;
+  renderOpenEyes();
+}
+
+async function useEyes(k) {
+  const { found, face, key } = openEyesState;
+  const target = portraitState.faces[face], old = eyesOpOf(target);
+  const without = (ops) => ops.filter((op) => !old || !op.fill || op.fill.id !== old.fill.id);
+  openEyesState.note = "";
+  if (k < 0) {
+    if (old) { setHealOps(without(healOps())); repairChanged(); }
+    renderOpenEyes();
+    return;
+  }
+  const rel = editSession.relPath, from = found.photos[k];
+  Object.assign(openEyesState, { busy: k, note: "Opening the eyes…" });
+  renderOpenEyes();
+  const res = await fetch("/api/edit/eyes/open", {
+    ...JSON_POST, body: JSON.stringify({ rel_path: rel, edit: framePayload(), face,
+                                         source: from.rel_path, source_face: from.face }),
+  });
+  const said = await res.json();
+  if (editSession.relPath !== rel) {
+    if (res.ok) await storeFillElsewhere(rel, (ops) => [...without(ops), said.op]);
+    return;
+  }
+  if (openEyesState.key === key) {
+    openEyesState.busy = null;
+    openEyesState.note = res.ok ? "" : `Not from that photo: ${said.detail}.`;
+  }
+  if (res.ok) { setHealOps([...without(healOps()), said.op]); repairChanged(); }
+  renderOpenEyes();
+}
+
 function bindPortraitPanel() {
+  $("#open-eyes").addEventListener("click", findOpenEyes);
+  $("#open-eyes-strip").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-eyes]");
+    if (b && openEyesState.busy == null) useEyes(Number(b.dataset.eyes));
+  });
   $("#edit-portrait-group").addEventListener("toggle", () => {
     if (portraitShown() && editSession.relPath) loadPortraitFaces();
     drawOverlay();
@@ -5767,7 +5943,7 @@ function opticsPayload() {
   const { pv, lens, transform } = editSession.edit;
   return { pv, lens, transform };
 }
-// For a request that makes pixels (a fill): the frame the photo is
+// For a request that makes pixels (a fill, opened eyes): the frame the photo is
 // rendered from, so that they are made as clean or as grainy as it is.
 function framePayload() {
   return { ...opticsPayload(), ai_denoise: editSession.edit.ai_denoise };
@@ -5974,9 +6150,16 @@ async function placeHealSource(op) {
 
 function repairChanged() {
   renderRepairPanel();
+  renderOpenEyes();
   setEditDirty();
   drawOverlay();
   fetchEditPreview(true);
+}
+
+const FILL_LABELS = { genfill: "Generative", eyes: "Eyes" };
+function repairLabel(op) {
+  if (op.method !== "ai") return REPAIR_LABELS[op.kind] || op.kind;
+  return (op.fill && FILL_LABELS[op.fill.model]) || "AI fill";
 }
 
 function renderRepairPanel() {
@@ -5985,8 +6168,8 @@ function renderRepairPanel() {
   $("#repair-size-val").textContent = repairState.size;
   const ops = healOps(), fixes = eyeFixes();
   $("#repair-list").innerHTML = ops.map((op, i) =>
-    `<div class="repair-item"><label><input type="checkbox" data-heal-on="${i}"`
-    + `${op.enabled === false ? "" : " checked"} /> ${op.method === "ai" ? (op.fill && op.fill.model === "genfill" ? "Generative" : "AI fill") : (REPAIR_LABELS[op.kind] || op.kind)} ${i + 1}</label>`
+    `<div class="repair-item"><label${op.fill && op.fill.source ? ` title="From ${escapeHtml(op.fill.source)}"` : ""}>`
+    + `<input type="checkbox" data-heal-on="${i}"${op.enabled === false ? "" : " checked"} /> ${repairLabel(op)} ${i + 1}</label>`
     + (op.method === "ai" && op.fill && op.fill.model === "genfill"
        ? `<button type="button" class="quiet" data-heal-again="${i}" title="Draw it again, differently">Again</button>` : "")
     + `<button type="button" class="quiet" data-heal-del="${i}" aria-label="Remove">×</button></div>`).join("");
@@ -6302,7 +6485,9 @@ function drawRepairs(ctx, mr) {
   // repair can be judged on the photo without its own outlines in the way.
   const d = editSession.drag;
   const live = d && d.kind === "repair-paint" ? d.op : null;
-  const shown = editSession.showRepairs ? healOps() : healOps().filter((op) => op === live);
+  // Opened eyes are left bare: an outline over them hides what it is there to show.
+  const shown = (editSession.showRepairs ? healOps() : healOps().filter((op) => op === live))
+    .filter((op) => !(op.fill && op.fill.model === "eyes"));
   for (const op of shown) {
     const on = op.enabled !== false;
     const rad = op.radius * mr.w;
@@ -10166,7 +10351,9 @@ function explainScores(photo) {
     out.push(s.exposure_zscore < 1 ? "Exposure like the rest"
       : `${s.exposure_zscore < 2 ? "A little" : "Much"} ${side} than the rest`);
   }
-  if (s.eye_open != null && s.eye_open < EYE_CLOSED_THRESHOLD) out.push("Eyes look closed");
+  const eyes = shutWords(photo);
+  if (eyes) out.push(eyes);
+  else if (s.eye_open != null && s.eye_open < EYE_CLOSED_THRESHOLD) out.push("Eyes look closed");
   if (s.subject_area != null) {
     out.push(s.subject_area <= 0 ? "No subject found" : `Subject fills ${Math.max(1, Math.round(s.subject_area * 100))}%`);
   }
@@ -10845,9 +11032,12 @@ function renderInspector() {
   $("#insp-faces-section").classList.toggle("hidden", !faces.length);
   // One or two to a row is wider than the usual crop is.
   const detail = uiSize("inspFaces") === "s" ? "" : "&detail=1";
-  $("#insp-faces").innerHTML = faces.map(({ fi, person }) =>
-    `<figure><img loading="lazy" alt="" src="/face/${enc(p.rel_path)}?idx=${fi}${detail}" />`
-    + `<figcaption>${person ? escapeHtml(person.label) : ""}</figcaption></figure>`).join("");
+  $("#insp-faces").innerHTML = faces.map(({ f, fi, person }) => {
+    const shut = eyesShut(p, f);
+    return `<figure class="${shut ? "shut" : ""}"${shut ? ` title="Eyes shut, or looking down"` : ""}>`
+      + `<img loading="lazy" alt="" src="/face/${enc(p.rel_path)}?idx=${fi}${detail}" />`
+      + `<figcaption>${[person ? escapeHtml(person.label) : "", shut ? "eyes shut?" : ""].filter(Boolean).join(" · ")}</figcaption></figure>`;
+  }).join("");
   const px = pixelSize(p);
   const rows = [["Camera", ex.camera], ["Lens", ex.lens], ["Focal", ex.focal], ["Aperture", ex.aperture],
     ["Shutter", ex.shutter], ["ISO", ex.iso_text], ["Size", px ? `${px.w} × ${px.h}` : ""]];
@@ -11478,10 +11668,11 @@ async function renderProjectMenu() {
 
 // Background work, said in the bar: an export, a re-score or face grouping.
 const TASK_WORDS = { export: "Exporting", scoring: "Scoring", grouping: "Grouping faces",
-                     originals: "Deleting originals" };
+                     originals: "Deleting originals", eyes: "Looking for shut eyes" };
 let activityTimer = null;
-// How many changes the command line has made (an assistant working the shoot
-// from a terminal; see link.py), as the window last loaded them.
+// How many changes have been made outside the window, by the command line (an
+// assistant working the shoot from a terminal; see link.py) or by the server
+// having found shut eyes, as the window last loaded them.
 let outsideRev = null;
 
 async function pollActivity() {

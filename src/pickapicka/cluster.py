@@ -289,10 +289,14 @@ def _unit(rows: np.ndarray) -> np.ndarray:
     return rows / (np.linalg.norm(rows, axis=-1, keepdims=True) + 1e-9)
 
 
+def distance(a: np.ndarray, b: np.ndarray) -> float:
+    """How far apart two faces' embeddings are, by what the grouping goes by."""
+    return float(1.0 - _unit(a) @ _unit(b))
+
+
 def alike(a: np.ndarray, b: np.ndarray) -> bool:
-    """Whether two faces' embeddings are close enough to be one person's, by the
-    distance the grouping goes by."""
-    return float(1.0 - _unit(a) @ _unit(b)) <= DEFAULT_EPS
+    """Whether two faces' embeddings are close enough to be one person's."""
+    return distance(a, b) <= DEFAULT_EPS
 
 
 def _next_group(groups: list[dict[str, Any]]) -> tuple[int, int]:

@@ -42,7 +42,7 @@ it is kept in.
 |---|---|
 | `status` | the app, its project, and the scene and photo on screen |
 | `projects`, `scenes`, `people` | what there is |
-| `photos`, `photo REL` | the photos with their scores and decisions, chosen by scene, decision, rating, person; one photo's whole record |
+| `photos`, `photo REL` | the photos with their scores and decisions, chosen by scene, decision, rating, person or shut eyes; one photo's whole record |
 | `sheet`, `view`, `thumb` | image files to look at: numbered contact sheets, one photo (as shot, edited, a 100% crop, or with a look tried on), thumbnails |
 | `decide`, `mark` | pick, review, reject; stars and colour labels |
 | `presets`, `apply` | the presets and the twenty looks; laying one on photos |

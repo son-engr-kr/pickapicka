@@ -123,6 +123,24 @@ def _shot(exif: dict[str, Any]) -> str | None:
     return " ".join(w for w in words if w) or None
 
 
+def shut_faces(p: dict[str, Any]) -> int | None:
+    """How many of a photo's larger faces have their eyes shut or look down (see
+    `facemesh`), or None when they have not been looked at. They were read as shot:
+    eyes its edit has opened since, by a repair about on the face, are not shut."""
+    faces = p.get("faces") or []
+    if any("eyes" not in f for f in faces):
+        return None
+    opened = [op["fill"]["box"] for op in ((p.get("edit") or {}).get("healing") or {}).get("ops", [])
+              if op.get("enabled", True) and (op.get("fill") or {}).get("model") == "eyes"]
+
+    def shut(f: dict[str, Any]) -> bool:
+        x, y, w, h = f["bbox_xywh"]
+        return bool(f["eyes"] and f["eyes"]["shut"]) and not any(
+            abs((x0 + x1) / 2 * p["width"] - x - w / 2) < 0.75 * w
+            and abs((y0 + y1) / 2 * p["height"] - y - h / 2) < 0.75 * h for x0, y0, x1, y1 in opened)
+    return sum(map(shut, faces))
+
+
 def summary(p: dict[str, Any]) -> dict[str, Any]:
     """A photo in the few fields that decide a cull. The whole record is
     `pickapicka photo REL`."""
@@ -147,6 +165,7 @@ def summary(p: dict[str, Any]) -> dict[str, Any]:
                    "exposure_zscore": r3(s.get("exposure_zscore")),
                    "eye_open": r3(s.get("eye_open"))},
         "faces": len(faces),
+        "eyes_shut": shut_faces(p),
         "people": sorted({f["person_id"] for f in faces if f.get("person_id")}),
         "subjects": sorted({o["cls"] for o in p.get("objects") or []}),
         "shot": _shot(p.get("exif") or {}),
@@ -172,6 +191,7 @@ def photo_filters(fn: Callable[..., Any]) -> Callable[..., Any]:
                      help="Only photos with at least this many stars."),
         click.option("--label", type=click.Choice(LABELS), help="Only photos with this colour label."),
         click.option("--person", help="Only photos with this person in them (an id from `pickapicka people`)."),
+        click.option("--eyes-shut", is_flag=True, help="Only photos where a larger face has its eyes shut or looks down."),
         click.option("--sort", type=click.Choice(["time", "badness"]), default="time", show_default=True,
                      help="time: as shot. badness: best first, as the scorer ranks them."),
     ]
@@ -182,7 +202,7 @@ def photo_filters(fn: Callable[..., Any]) -> Callable[..., Any]:
 
 def select(photos: list[dict[str, Any]], *, scenes: tuple[str, ...], decisions: tuple[str, ...],
            suggested: str | None, edited: bool | None, min_rating: int | None,
-           label: str | None, person: str | None, sort: str) -> list[dict[str, Any]]:
+           label: str | None, person: str | None, eyes_shut: bool, sort: str) -> list[dict[str, Any]]:
     known = {p.get("scene") for p in photos}
     for s in scenes:
         if s not in known:
@@ -196,7 +216,8 @@ def select(photos: list[dict[str, Any]], *, scenes: tuple[str, ...], decisions: 
            and (edited is None or bool(p.get("edit")) == edited)
            and (min_rating is None or p.get("rating", 0) >= min_rating)
            and (label is None or p.get("label") == label)
-           and (person is None or any(f.get("person_id") == person for f in p.get("faces") or []))]
+           and (person is None or any(f.get("person_id") == person for f in p.get("faces") or []))
+           and (not eyes_shut or shut_faces(p))]
     if sort == "badness":
         return sorted(out, key=lambda p: ((p.get("scores") or {}).get("badness") is None,
                                           (p.get("scores") or {}).get("badness") or 0.0))
@@ -334,6 +355,10 @@ def photos(project: str | None, limit: int, **filters: Any) -> None:
                exposure_zscore: how far its brightness is from the scene's, in
                standard deviations (unsigned).
                eye_open: eye openness, below 0.18 is closed; null when not measured.
+    eyes_shut  how many of the larger faces have their eyes shut or are looking
+               down, from the front the same picture. Look before rejecting for
+               it; it adds nothing to badness. null: not looked at yet, which the
+               app does by itself while the project is open in it.
     people     person ids from `pickapicka people`; subjects: detected objects."""
     with connect(project) as link:
         chosen = select(_db(link)["photos"], **filters)

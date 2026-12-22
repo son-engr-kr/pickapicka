@@ -2,8 +2,11 @@
 face crops, and persistence of decisions/clusters/scene-grouping."""
 from __future__ import annotations
 
+import base64
+import dataclasses
 import hashlib
 import io
+import math
 import os
 import platform
 import shutil
@@ -30,9 +33,10 @@ from pydantic import BaseModel, Field
 
 from . import (
     aifill as aifill_mod, cameras, db, denoise as denoise_mod, editing, genfill as genfill_mod,
-    healing as healing_mod,
+    facemesh, healing as healing_mod,
     modelstore, exifinfo, exporting, film as film_mod, folderinfo, fsutil, hdr, imfile,
-    launch, link, looks as looks_mod, lut as lut_mod, matching, metadata as metadata_mod, originals as originals_mod,
+    launch, link, looks as looks_mod, lut as lut_mod, matching, metadata as metadata_mod, openeyes,
+    originals as originals_mod,
     portrait as portrait_mod,
     presets as presets_mod, projects as projects_mod,
     redeye as redeye_mod, transform as transform_mod, raw, relink, scenes, segment as segment_mod,
@@ -289,7 +293,7 @@ class EditSlotPayload(BaseModel):
 # Where the grid was left. `scene` is remembered too because a page number only
 # means anything inside the scene it was counted in.
 class ViewPayload(BaseModel):
-    filter: Literal["all", "undecided", "pick", "review", "reject", "edited"]
+    filter: Literal["all", "undecided", "pick", "review", "reject", "edited", "missing", "shut"]
     sort: Literal["time", "people"] = "time"
     page_size: Literal[1, 2, 4, 8]
     page: int
@@ -434,6 +438,15 @@ class FillPayload(BaseModel):
     # A name the editor picks, to ask /api/edit/fill/progress how far along
     # this request is while it waits for the answer.
     job: str | None = Field(default=None, max_length=64)
+
+
+class EyesPayload(FacesPayload):
+    face: int = Field(ge=0)              # which of the faces /api/edit/faces gave
+
+
+class OpenEyesPayload(EyesPayload):
+    source: str                          # the photo to take the eyes from, and
+    source_face: int = Field(ge=0)       # which of its faces in the project
 
 
 class DenoisePayload(BaseModel):
@@ -774,10 +787,17 @@ class AppContext:
         # opens, and an edited photo's as it is saved. The command line's own
         # app has no grid, and would wait on its way out for the pool to finish.
         self.ahead = True
-        # Changes made from the command line (see `link`): the window reloads
-        # the photos when this moves. Not reset by close(), so a project opened
-        # again does not count back to a number the window has already seen.
+        # Changes made from outside the window, by the command line (see `link`)
+        # or by `_read_eyes`: it reloads the photos when this moves. Not reset by
+        # close(), so a project opened again does not count back to a number the
+        # window has already seen.
         self.outside_rev = 0
+        # Whether faces are looked at for shut eyes as projects open (`_read_eyes`).
+        # serve() says so: it downloads a model the first time, and an app built
+        # anywhere else (the tests, the command line's own) stays off the network.
+        self.reads_eyes = False
+        self.eyes_state: dict[str, Any] = self._fresh_eyes_state()
+        self.downloads = modelstore.Downloads()
 
     @staticmethod
     def _fresh_scoring_state() -> dict[str, Any]:
@@ -800,6 +820,10 @@ class AppContext:
         return {"running": False, "idx": 0, "total": 0, "current": None,
                 "cancel": False, "error": None, "result": None,
                 "started_at": None, "ended_at": None}
+
+    @staticmethod
+    def _fresh_eyes_state() -> dict[str, Any]:
+        return {"running": False, "phase": None, "idx": 0, "total": 0}
 
     @staticmethod
     def _fresh_opening_state() -> dict[str, Any]:
@@ -871,6 +895,7 @@ class AppContext:
         self.raw_cache_root.mkdir(exist_ok=True)
         self._rebuild_index()
         self.opening_state["ready"] = True
+        _read_eyes(self)
 
     def load_project(self, project_dir: Path) -> None:
         """New: adopt a project directory containing picks.json + .cache/."""
@@ -905,6 +930,7 @@ class AppContext:
         self.opening_state["ready"] = True
         if self.ahead:
             _warm_thumbs(self)
+        _read_eyes(self)
 
     def reload_data(self) -> None:
         assert self.db_path is not None
@@ -922,6 +948,7 @@ class AppContext:
         self.measure_cache.clear()
         self.lights.clear()
         self.lens_asked.clear()
+        _read_eyes(self)
 
     def _rebuild_index(self) -> None:
         self.photo_index = {p["rel_path"]: p for p in self.data.get("photos", [])}
@@ -1266,7 +1293,8 @@ class AppContext:
                 if patch is None:
                     path = self.fills_root / f"{fid}.png"
                     assert path.is_file(), f"AI fill {fid[:12]} is missing from {self.fills_root}"
-                    patch = cv2.cvtColor(imfile.imread(path), cv2.COLOR_BGR2RGB)
+                    patch = imfile.imread(path, cv2.IMREAD_UNCHANGED)
+                    patch = cv2.cvtColor(patch, cv2.COLOR_BGRA2RGBA if patch.shape[2] == 4 else cv2.COLOR_BGR2RGB)
                     patch.flags.writeable = False
                     self.fill_cache[fid] = patch
                     while len(self.fill_cache) > FILL_CACHE_MAX:
@@ -1274,6 +1302,18 @@ class AppContext:
                 self.fill_cache.move_to_end(fid)
                 out[fid] = patch
         return out
+
+    def keep_fill(self, patch: np.ndarray, box: list[float]) -> str:
+        """Put a patch (RGB, or RGB and alpha) beside the project, for the heal that
+        will name it, and return its name."""
+        assert self.fills_root is not None, "no project is open"
+        fid = aifill_mod.fill_id(patch, box)
+        dst = self.fills_root / f"{fid}.png"
+        if not dst.is_file():
+            with _atomic_write(dst) as tmp:
+                imfile.imwrite(tmp, cv2.cvtColor(
+                    patch, cv2.COLOR_RGBA2BGRA if patch.shape[2] == 4 else cv2.COLOR_RGB2BGR))
+        return fid
 
     def portrait_faces(self, rel_path: str,
                        edit: dict[str, Any] | None) -> list[dict[str, Any]] | None:
@@ -1286,11 +1326,20 @@ class AppContext:
         return self.faces_for(rel_path, edit)
 
     def faces_for(self, rel_path: str, edit: dict[str, Any] | None) -> list[dict[str, Any]]:
-        key = f"{rel_path}#{self.optics_key(rel_path, edit)}"
+        """`portrait.analyze` of the corrected preview frame, with the eyes the edit has
+        opened already open."""
+        opened = healing_mod.opened_eyes((edit or {}).get("healing"))
+        key = f"{rel_path}#{self.optics_key(rel_path, edit)}" \
+            + "".join(f"#{fid}" for fid in healing_mod.fill_ids(opened))
         with self.portrait_lock:
             faces = self.portrait_cache.get(key)
             if faces is None:
-                faces = portrait_mod.analyze(self.get_corrected_base(rel_path, edit))
+                frame = self.get_corrected_base(rel_path, edit)
+                if opened is not None:
+                    frame = srgb_mod.from_float(healing_mod.apply_healing(
+                        srgb_mod.to_float(frame), opened, inplace=True,
+                        fills=self.fills_for({"healing": opened})), frame.dtype)
+                faces = portrait_mod.analyze(frame)
                 self.portrait_cache[key] = faces
                 while len(self.portrait_cache) > PORTRAIT_CACHE_MAX:
                     self.portrait_cache.popitem(last=False)
@@ -2478,6 +2527,265 @@ def _warm_thumbs(ctx: "AppContext") -> None:
         _WARM.submit(one, photo).add_done_callback(_report)
 
 
+def _faces_frame(ctx: "AppContext", photo: dict[str, Any]) -> tuple[np.ndarray, float]:
+    """A photo as its faces' boxes were found on it, a RAW's cached preview or the
+    photo's own JPEG read small, and what to multiply a box by to be in its pixels."""
+    edge = facemesh.READ_EDGE
+    with Image.open(_thumb_source(ctx, photo["rel_path"], photo)) as im:
+        im.draft("RGB", (edge, edge))    # a no-op for anything but JPEG
+        frame = np.asarray(ImageOps.exif_transpose(im).convert("RGB"))
+    return frame, frame.shape[1] / photo["width"]
+
+
+def _eyes_of(ctx: "AppContext", photo: dict[str, Any]) -> list[dict[str, Any] | None]:
+    """What `facemesh.look` says of each face in a photo."""
+    frame, k = _faces_frame(ctx, photo)
+    return facemesh.look(frame, [[v * k for v in f["bbox_xywh"]] for f in photo["faces"]])
+
+
+# Photos between saves while the eyes are read, so that a project closed half way
+# keeps most of it.
+_EYES_SAVE_EVERY = 200
+
+
+def _read_eyes(ctx: "AppContext") -> None:
+    """Look at the eyes of every face that has not been looked at (`face["eyes"]`),
+    on the workers that make a project's tiles, behind them: about 20 ms a photo.
+
+    It is called whenever the photos are loaded, so it covers a project scored
+    before this was here, a re-score and new photos the same way. It ends by itself
+    when the photos it was reading are no longer the project's. A photo whose file
+    is not there is left for another time."""
+    if not ctx.reads_eyes or not ctx.is_loaded():
+        return
+    data, state = ctx.data, ctx._fresh_eyes_state()
+
+    def unread(photo: dict[str, Any]) -> bool:
+        return any("eyes" not in f for f in photo.get("faces") or [])
+
+    todo = [p for p in data["photos"] if unread(p)]
+    ctx.eyes_state = state
+    if not todo:
+        return
+    state.update(running=True, total=len(todo))
+    shut = [False]
+
+    def one(photo: dict[str, Any]) -> None:
+        if ctx.data is not data or not unread(photo) or not _thumb_source(ctx, photo["rel_path"], photo).is_file():
+            return
+        found = _eyes_of(ctx, photo)
+        with ctx.save_lock:
+            for face, eyes in zip(photo["faces"], found, strict=True):
+                face["eyes"] = eyes
+        shut[0] = shut[0] or any(e and e["shut"] for e in found)
+
+    def done(fut: "Future[None]") -> None:
+        _report(fut)
+        with ctx.save_lock:
+            state["idx"] += 1
+            last = state["idx"] == state["total"]
+            state["running"] = not last and ctx.data is data
+            if ctx.data is data and (last or state["idx"] % _EYES_SAVE_EVERY == 0):
+                db.save(ctx.db_path, data)
+            if last and ctx.data is data and shut[0]:
+                ctx.outside_rev += 1      # there is something for the window to show
+
+    def begin() -> None:
+        if not facemesh.is_ready():
+            ctx.downloads.run_now(facemesh.PACK)
+        for photo in todo:
+            _WARM.submit(one, photo).add_done_callback(done)
+
+    def begun(fut: "Future[None]") -> None:
+        _report(fut)
+        if fut.exception() is not None:
+            state["running"] = False
+
+    _WARM.submit(begin).add_done_callback(begun)
+
+
+# ----- eyes from another frame --------------------------------------------
+#
+# `openeyes` does the work; here are the photos it could be given. The same person
+# in another photo is looked for by the project's people, nearest in time first, a
+# batch at a time until there are enough to choose from.
+
+_EYES_BATCH = 32          # photos read at once: about half a second
+_EYES_ENOUGH = 8          # frames that fit, to stop looking at
+_EYES_LOOKED = 256        # photos of one person to look at, at the most
+_EYES_CROP = (440, 176)   # px of the pictures to choose by
+
+
+def _same_person(ctx: "AppContext", rel_path: str, idx: int) -> list[tuple[str, int]]:
+    """Every other photo with the person of one face in it, and which face that is
+    there: by the people the project's faces were put into, and by the faces
+    themselves for one that is in no group.
+
+    Nobody is in a photo twice. Where a group of lookalikes was taken for one person,
+    the faces of the two photos are paired off, the most alike first, and the one left
+    for this face is the one."""
+    faces = ctx.photo_index[rel_path]["faces"]
+    pid, at = faces[idx].get("person_id"), faces[idx].get("embedding_idx")
+    others = {p["rel_path"]: p.get("faces") or [] for p in ctx.data["photos"] if p["rel_path"] != rel_path}
+    if pid:
+        mine = [i for i, f in enumerate(faces) if f.get("person_id") == pid]
+        theirs = {rel: [j for j, f in enumerate(ff) if f.get("person_id") == pid] for rel, ff in others.items()}
+        if len(mine) == 1 and all(len(js) < 2 for js in theirs.values()):
+            return [(rel, js[0]) for rel, js in theirs.items() if js]
+    rows = np.load(embeddings_path(ctx.db_path))
+    if not pid:
+        if at is None or at >= len(rows):
+            return []
+        mine = [idx]
+        theirs = {rel: [j for j, f in enumerate(ff) if f.get("embedding_idx") is not None and f["embedding_idx"] < len(rows)
+                        and cluster.alike(rows[at], rows[f["embedding_idx"]])] for rel, ff in others.items()}
+    out = []
+    for rel, js in theirs.items():
+        pairs = sorted((cluster.distance(rows[faces[i]["embedding_idx"]], rows[others[rel][j]["embedding_idx"]]), i, j)
+                       for i in mine for j in js)
+        left, right = set(mine), set(js)
+        for _, i, j in pairs:
+            if i in left and j in right:
+                left.discard(i)
+                right.discard(j)
+                if i == idx:
+                    out.append((rel, j))
+    return out
+
+
+def _project_face(ctx: "AppContext", rel_path: str, edit: dict[str, Any] | None,
+                  box: list[float]) -> int | None:
+    """Which of the project's faces one found on the corrected frame is, by its box
+    there (x, y, w, h in fractions): the one it lies over where it was captured. None
+    for a face the project does not have."""
+    photo = ctx.photo_index[rel_path]
+    centre = editing.captured_at([[box[0] + box[2] / 2, box[1] + box[3] / 2]], ctx.get_decoded_base(rel_path),
+                                 ctx.developed(rel_path, edit), ctx.lens_data(rel_path))[0]
+    x, y = centre * [photo["width"], photo["height"]]
+    over = []
+    for j, f in enumerate(photo.get("faces") or []):
+        bx, by, bw, bh = f["bbox_xywh"]
+        off = max(abs(x - bx - bw / 2) / bw, abs(y - by - bh / 2) / bh)
+        if off < 0.5:
+            over.append((off, j))
+    return min(over)[1] if over else None
+
+
+def _full_width(photo: dict[str, Any]) -> int:
+    """Pixels across a photo's full-resolution frame."""
+    return (photo.get("full_size") or [photo["width"]])[0]
+
+
+def _eyes_picture(frame: np.ndarray, mesh: facemesh.Mesh) -> str:
+    """A small level picture of a face's eyes, to choose by, as a data URL."""
+    w, h = _EYES_CROP
+    a, b = (mesh.points[e["outer"]] for e in facemesh.EYES)
+    k = np.linalg.norm(b - a) * 1.5 / w
+    c, s = (b - a) / np.linalg.norm(b - a) * k
+    m = np.array([[c, -s, 0.0], [s, c, 0.0]])
+    m[:, 2] = (a + b) / 2 - m[:, :2] @ [(w - 1) / 2, (h - 1) / 2]
+    ok, jpeg = cv2.imencode(".jpg", cv2.cvtColor(openeyes.resampled(frame, m, (w, h)), cv2.COLOR_RGB2BGR),
+                            [cv2.IMWRITE_JPEG_QUALITY, 88])
+    assert ok, "could not encode the picture of the eyes"
+    return "data:image/jpeg;base64," + base64.b64encode(jpeg.tobytes()).decode("ascii")
+
+
+def _in_full_pixels(mesh: facemesh.Mesh, frame: np.ndarray, photo: dict[str, Any]) -> facemesh.Mesh:
+    """A mesh read on a photo's preview, in the pixels of its full-resolution frame,
+    so that a face's size in one photo can be held against that in another."""
+    k = _full_width(photo) / frame.shape[1]
+    return dataclasses.replace(mesh, points=mesh.points * k, depth=mesh.depth * k)
+
+
+def _frames_with_eyes(ctx: "AppContext", rel_path: str, edit: dict[str, Any] | None, face: int) -> dict[str, Any]:
+    """The other photos a face could take its eyes from, best first, each with a
+    picture of them, and why there are none when there are none."""
+    faces = ctx.faces_for(rel_path, edit)
+    if face >= len(faces):
+        raise HTTPException(status_code=404, detail="face not found")
+    base, photo = ctx.get_corrected_base(rel_path, edit), ctx.photo_index[rel_path]
+    fh, fw = base.shape[:2]
+    mine = facemesh.read(base, np.multiply(faces[face]["box"], [fw, fh, fw, fh]))
+    out = {"image": _eyes_picture(base, mine), "shut": mine.shut, "photos": [], "looked": 0, "why": None}
+    known = _project_face(ctx, rel_path, edit, faces[face]["box"])
+    if known is None:
+        return {**out, "why": "The project does not have this face, so it cannot be looked for in other photos."}
+    others = _same_person(ctx, rel_path, known)
+    if not others:
+        return {**out, "why": "There is no other photo of this person here."}
+    here = _in_full_pixels(mine, base, photo)
+
+    def moment(rel: str) -> float:
+        when = [ctx.photo_index[r].get("captured_at") for r in (rel_path, rel)]
+        if not all(when):
+            return math.inf
+        return abs((datetime.fromisoformat(when[0]) - datetime.fromisoformat(when[1])).total_seconds())
+
+    def one(other: tuple[str, int]) -> tuple[openeyes.Match | None, dict[str, Any] | None]:
+        rel, j = other
+        theirs_in = ctx.photo_index[rel]
+        eyes = theirs_in["faces"][j].get("eyes")
+        # Kept from when the project was read: what is known to be shut is not read again.
+        if (eyes and not facemesh.is_open(eyes)) or not _thumb_source(ctx, rel, theirs_in).is_file():
+            return None, None
+        frame, k = _faces_frame(ctx, theirs_in)
+        theirs = facemesh.read(frame, [v * k for v in theirs_in["faces"][j]["bbox_xywh"]])
+        if theirs.seen <= facemesh.SEEN or not theirs.open:
+            return None, None
+        match = openeyes.compare(here, _in_full_pixels(theirs, frame, theirs_in))
+        if match.why_not:
+            return match, None
+        return match, {"rel_path": rel, "face": j, "image": _eyes_picture(frame, theirs),
+                       "seconds": None if math.isinf(moment(rel)) else round(moment(rel), 1)}
+
+    others.sort(key=lambda o: (moment(o[0]), o[0]))
+    fits: list[tuple[float, dict[str, Any]]] = []
+    refused: list[str] = []
+    with ThreadPoolExecutor(MATCH_WORKERS) as pool:
+        for at in range(0, min(len(others), _EYES_LOOKED), _EYES_BATCH):
+            for match, found in pool.map(one, others[at:at + _EYES_BATCH]):
+                out["looked"] += 1
+                if found is not None:
+                    fits.append((match.cost, found))
+                elif match is not None:
+                    refused.append(match.why_not)
+            if len(fits) >= _EYES_ENOUGH:
+                break
+    fits.sort(key=lambda f: f[0])
+    out["photos"] = [f for _, f in fits[:_EYES_ENOUGH * 2]]
+    if not fits:
+        n = out["looked"]
+        out["why"] = (f"None of the {n} other photos of this person fits" if n > 1 else "The other photo of this person does not fit") \
+            + (f": {max(set(refused), key=refused.count)}." if refused else ": the eyes are not open enough there.")
+    return out
+
+
+def _open_eyes(ctx: "AppContext", payload: OpenEyesPayload) -> dict[str, Any]:
+    """The heal that gives a face the eyes it has in another photo, its patch kept
+    beside the project. Made at full resolution, both photos as they are shown."""
+    rel, src = payload.rel_path, payload.source
+    faces = ctx.faces_for(rel, payload.edit)
+    theirs_in = ctx.photo_index[src]
+    if payload.face >= len(faces) or payload.source_face >= len(theirs_in.get("faces") or []):
+        raise HTTPException(status_code=404, detail="face not found")
+    frame = srgb_mod.to_u8(srgb_mod.mix(ctx.full_layers(rel, payload.edit)))
+    # The other photo where its faces were found, so without its lens corrections, and
+    # denoised as far as this one is.
+    plain = {"pv": editing.PROCESS_VERSION, "lens": {"profile": False}}
+    if theirs_in.get("type") == "raw":
+        plain["ai_denoise"] = editing.normalize(payload.edit)["ai_denoise"]
+    other = srgb_mod.to_u8(srgb_mod.mix(ctx.full_layers(src, plain)))
+    fh, fw = frame.shape[:2]
+    mine = facemesh.read(frame, np.multiply(faces[payload.face]["box"], [fw, fh, fw, fh]))
+    k = other.shape[1] / theirs_in["width"]
+    theirs = facemesh.read(other, [v * k for v in theirs_in["faces"][payload.source_face]["bbox_xywh"]])
+    try:
+        patch = openeyes.open_eyes(frame, mine, other, theirs)
+    except openeyes.CannotOpen as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+    return openeyes.op_for(patch, ctx.keep_fill(patch.rgba, patch.box), src)
+
+
 def _ensure_face_crop(
     src: Path,
     faces_root: Path,
@@ -2732,8 +3040,7 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
     # Checks only once serve() starts it, so building an app (the tests) stays offline.
     updater = updater_mod.Updater()
     app.state.updater = updater
-    downloads = modelstore.Downloads()
-    app.state.downloads = downloads
+    downloads = app.state.downloads = ctx.downloads
     # serve() says so when it runs as the installed app (cli serve --as-app).
     app.state.as_app = False
 
@@ -2772,7 +3079,7 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
             "tasks": {name: {k: st.get(k) for k in ("running", "phase", "idx", "total")}
                       for name, st in (("export", ctx.export_state), ("scoring", ctx.scoring_state),
                                        ("grouping", ctx.cluster_state),
-                                       ("originals", ctx.originals_state))},
+                                       ("originals", ctx.originals_state), ("eyes", ctx.eyes_state))},
         }
 
     def _view_key() -> str:
@@ -4161,12 +4468,18 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
     @app.post("/api/edit/faces")
     def portrait_face_boxes(payload: FacesPayload) -> dict[str, Any]:
         """The faces the portrait panel would work on, as boxes on the corrected
-        frame, so the panel can say how many and show where."""
+        frame, so the panel can say how many and show where, and whether the project
+        has their eyes down as shut."""
         _require_loaded()
-        if ctx.photo_index.get(payload.rel_path) is None:
+        photo = ctx.photo_index.get(payload.rel_path)
+        if photo is None:
             raise HTTPException(status_code=404, detail="photo not found")
-        faces = ctx.faces_for(payload.rel_path, payload.edit)
-        return {"faces": [{"box": f["box"]} for f in faces]}
+        out = []
+        for f in ctx.faces_for(payload.rel_path, payload.edit):
+            known = _project_face(ctx, payload.rel_path, payload.edit, f["box"])
+            eyes = None if known is None else photo["faces"][known].get("eyes")
+            out.append({"box": f["box"], "shut": bool(eyes and eyes["shut"])})
+        return {"faces": out}
 
     @app.post("/api/edit/blemishes")
     def portrait_blemishes(payload: FacesPayload) -> dict[str, Any]:
@@ -4179,6 +4492,29 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
         faces = ctx.faces_for(payload.rel_path, payload.edit)
         full = ctx.get_corrected_full(payload.rel_path, payload.edit)
         return {"ops": portrait_mod.find_blemishes(full, faces), "faces": len(faces)}
+
+    def _for_eyes(payload: EyesPayload) -> None:
+        _require_loaded()
+        if ctx.photo_index.get(payload.rel_path) is None:
+            raise HTTPException(status_code=404, detail="photo not found")
+        if not facemesh.is_ready():
+            raise ModelMissing(facemesh.PACK)
+
+    @app.post("/api/edit/eyes")
+    def eyes_elsewhere(payload: EyesPayload) -> dict[str, Any]:
+        """The photos a face could take its eyes from: the same person with the eyes
+        open, near enough the same pose. Best first, each with a picture to choose by."""
+        _for_eyes(payload)
+        return _frames_with_eyes(ctx, payload.rel_path, payload.edit, payload.face)
+
+    @app.post("/api/edit/eyes/open")
+    def open_eyes(payload: OpenEyesPayload) -> dict[str, Any]:
+        """The heal that gives a face the eyes it has in another photo, for the editor
+        to add to the photo's own like any other. Nothing is saved to the edit here."""
+        _for_eyes(payload)
+        if ctx.photo_index.get(payload.source) is None:
+            raise HTTPException(status_code=404, detail="photo not found")
+        return {"op": _open_eyes(ctx, payload)}
 
     # ----- optional models -------------------------------------------
 
@@ -4229,6 +4565,7 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
         aifill_mod.release()
         genfill_mod.release()
         denoise_mod.release()
+        facemesh.release()
         modelstore.delete(pack_id)
         return downloads.status(pack_id)
 
@@ -4330,20 +4667,14 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
             # As the photo is shown: a patch drawn to match the noise of the
             # plain decode would stand out from a denoised one.
             full = srgb_mod.to_u8(srgb_mod.mix(ctx.full_layers(payload.rel_path, payload.edit)))
-            assert ctx.fills_root is not None
             made = []
             for k, op in enumerate(ops):
                 if payload.model == "aifill":
                     patch, box = aifill_mod.make_fill(full, op)
                 else:
                     patch, box = genfill_mod.make_fill(full, op, seed=payload.seed, progress=report(k))
-                fid = aifill_mod.fill_id(patch, box)
-                dst = ctx.fills_root / f"{fid}.png"
-                if not dst.is_file():
-                    with _atomic_write(dst) as tmp:
-                        imfile.imwrite(tmp, cv2.cvtColor(patch, cv2.COLOR_RGB2BGR))
                 made.append({**op, "method": healing_mod.AI_METHOD,
-                             "fill": {"id": fid, "box": box, "model": payload.model}})
+                             "fill": {"id": ctx.keep_fill(patch, box), "box": box, "model": payload.model}})
             if payload.model == "genfill" and not modelstore.keep_loaded("genfill"):
                 genfill_mod.release()       # give its gigabytes back until the next one
             return {"ops": made}
@@ -5205,6 +5536,7 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
                             refs["objects"], settings)
                     db.save(ctx.db_path, ctx.data)
                     ctx._rebuild_index()
+                _read_eyes(ctx)
                 ctx.scoring_state["added"] = len(new["photos"])
             except Stopped:
                 ctx.scoring_state["cancelled"] = True   # nothing was added
@@ -5794,6 +6126,8 @@ def serve(db_path: Path | None, host: str, port: int, open_browser: bool = False
     server = uvicorn.Server(uvicorn.Config(app, host=host, port=actual_port, log_level="warning"))
     app.state.server = server
     app.state.updater.start_background(userstate.get_update_auto)
+    app.state.ctx.reads_eyes = True
+    _read_eyes(app.state.ctx)        # the project named on the command line
     if as_app:
         threading.Thread(target=app.state.watch_tabs, name="tabs", daemon=True).start()
     if as_app and sys.platform == "darwin":

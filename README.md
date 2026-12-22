@@ -86,7 +86,8 @@ them.
 **Culling**: per-frame blur and exposure scores, per-scene pick/review/reject
 suggestions, scenes by folder or by EXIF time gap, one-key decisions, focus
 peaking that measures edge steepness rather than contrast, a loupe, HDR bracket
-auto-merge, and subject and face grouping.
+auto-merge, subject and face grouping, and a mark on photos where somebody has
+their eyes shut.
 → [docs/culling.md](docs/culling.md)
 
 **Editing**: AI denoise on the RAW itself, a RAW's lens corrected the way its
@@ -97,7 +98,7 @@ filter, watermarks from EXIF templates, presets that carry only the parts you
 tick, and twenty looks to start from (pastel, cinematic, film, black and white,
 comic and more) that leave each photo's brightness as it was. Finish one photo of
 a series and the rest take its edit, each with its exposure and white balance
-matched to it.
+matched to it. Somebody blinked: they get their own eyes back from another frame.
 → [docs/editing.md](docs/editing.md)
 
 **With an AI assistant**: Claude Code or another assistant that runs commands
@@ -137,8 +138,9 @@ screen; the shortcut list replays it.
 ## Built on
 
 numpy, OpenCV and Pillow for the pipeline; `onnxruntime` with YOLOX-tiny
-(Apache-2.0) for subject detection; `insightface` for faces; scikit-learn for
-the grouping; FastAPI and vanilla JS for the interface; rawpy for RAW, and
+(Apache-2.0) for subject detection; `insightface` for faces, and MediaPipe's face
+mesh (Apache-2.0) for their eyes; scikit-learn for the grouping; FastAPI and
+vanilla JS for the interface; rawpy for RAW, and
 [RawNIND](https://github.com/trougnouf/rawnind_jddc)'s UtNet2 by Benoit Brummer
 and Christophe De Vleeschouwer (CC BY 4.0) to denoise it.
 

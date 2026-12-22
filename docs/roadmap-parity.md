@@ -337,8 +337,10 @@ to record before spending the effort.
 
 - AI Background Generator, AI Background Fusion, AI Image Extender
   (outpainting), Lightroom's Generative Remove
-- AI Facial Expression Changer, AI Smile Filter, AI Open Eyes, Eye Contact
-  Correction, AI Teeth Fixer (alignment), AI Smooth Hair, AI Hair Editor volume
+- AI Facial Expression Changer, AI Smile Filter, Eye Contact Correction, AI Teeth
+  Fixer (alignment), AI Smooth Hair, AI Hair Editor volume
+- ~~AI Open Eyes~~ `done`, and not by drawing them: `openeyes.py` takes the
+  person's own from another frame of the shoot
 - AI Outfit Extractor, AI Shoes Editor, AI Product Retouching
 
 ## Not photo processing

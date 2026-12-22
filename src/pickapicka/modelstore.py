@@ -133,6 +133,17 @@ PACKS: dict[str, Pack] = {p.id: p for p in (
         files=(ModelFile("yolox_tiny.onnx",
                          "https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_tiny.onnx",
                          "427cc366d34e27ff7a03e2899b5e3671425c262ea2291f88bb942bc1cc70b0f7", 20219662),)),
+    Pack(
+        id="eyes", title="Eyes",
+        detail="Finds faces with their eyes shut, and lines up two frames when eyes are taken from another. "
+               "MediaPipe Face Landmarker.",
+        licence="Apache 2.0", folder=paths.MODEL_DIR / "facemesh", switchable=False,
+        # A conversion of Google's bundle, compared with it output by output
+        # (see facemesh). In the order `facemesh` loads them.
+        files=tuple(ModelFile(n, "https://huggingface.co/t9749/mediapipe-face-landmarker-onnx/resolve/"
+                              "5c3cc92b90fee044d05504404ed52983b3fd8eab/" + n, h, s) for n, h, s in (
+            ("face_landmarks_detector.onnx", "3cdfb2d9d9b3cfea1420e399e4a580b020083f91440ca68d3682bd0f2626a2e3", 4921016),
+            ("face_blendshapes.onnx", "3f2e7be8748d33766f8078f7165ab1da72aad0c90956ad56b0046eca96134715", 1883829)))),
 )}
 
 _CHUNK = 1 << 20

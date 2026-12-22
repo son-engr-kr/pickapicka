@@ -69,6 +69,19 @@ whole job: decide, filter, move on.
   closed-eye detection. Face detection can be switched off per project from the
   re-score dialog — on a shoot where every person is a bystander, clustering them
   into People and penalising their closed eyes is just noise.
+- **Eyes shut**: each photo's larger faces are looked at once, in the background
+  as the project opens, and a photo where one has its eyes shut gets a mark on
+  its tile and a ring round that face. The info panel says whose they are and the
+  **Eyes shut** filter lists the photos. Looking down is the same picture from the
+  front, so it says "shut or looking down", and it is a mark to look by: it never
+  changes a score or a suggestion.
+  - On 1,659 of the larger faces in real shoots it marked 53, two of them open
+    eyes that were out of focus and two that could not be told either way. It is
+    weakest on a face that is blurred or leans over a long way. Faces under 100 px
+    across, and faces less than half as wide as the photo's widest, are left alone.
+  - It takes about 20 ms a photo, and a 7 MB model that is downloaded the first
+    time a project with faces is opened.
+  - Those eyes can be opened: see *Open eyes* in [editing](editing.md#open-eyes).
 - **Per-scene auto-suggestion**: top 30% pick / middle review / bottom 30%
   reject, normalized within each scene.
 

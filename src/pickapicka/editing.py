@@ -2736,6 +2736,24 @@ def apply_optics(rgb: np.ndarray, edit: dict[str, Any] | None,
     return out
 
 
+def captured_at(points: Any, frame: np.ndarray, edit: dict[str, Any] | None,
+                lens_data: LensData | None = None) -> np.ndarray:
+    """Where places in the frame `apply_optics` makes of the whole `frame` were in
+    `frame` itself, both as fractions. A photo's faces and objects are kept where they
+    were captured; everything in an edit is where the corrections put it."""
+    e = normalize(edit)
+    data = lens_data if uses_lens_data(e) else None
+    h, w = frame.shape[:2]
+    out = np.asarray(points, np.float64).reshape(-1, 2)
+    if e["transform"] is not None:
+        how = e["transform"]
+        if how["upright"] != "off":      # asked for but not yet measured: a preset's
+            how = transform_mod.resolve_upright(lens_mod.correct(frame, data, {**e["lens"], "ca_auto": False}), how)
+        back = np.c_[out, np.ones(len(out))] @ np.linalg.inv(transform_mod.norm_matrix(how, w / h)).T
+        out = back[:, :2] / back[:, 2:]
+    return (lens_mod.read_at(out * [w, h] - 0.5, w, h, data, e["lens"]) + 0.5) / [w, h]
+
+
 # ----- looks (colour LUTs) -------------------------------------------------
 #
 # A look sits under every slider, the way a profile sits under Lightroom's: the

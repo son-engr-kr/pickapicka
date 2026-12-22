@@ -97,7 +97,8 @@ import numpy as np
 #             a patch made by `aifill`, which the op then names in
 #   fill      {"id": <64 hex>, "box": [x0, y0, x1, y1], "model": "aifill"}: the
 #             patch's name, where it sits in frame fractions, and what made it
-#             (ai only)
+#             (ai only). "eyes" is a person's own eyes from another frame
+#             (`openeyes`), with that photo's name as its "source"
 #   enabled   a switched-off operation is kept (the UI toggles it) but does nothing
 
 FULL_ROI = (0.0, 0.0, 1.0, 1.0)
@@ -115,7 +116,8 @@ KINDS: tuple[str, ...] = ("heal", "clone", "spot")
 METHODS: dict[str, int] = {"ns": cv2.INPAINT_NS, "telea": cv2.INPAINT_TELEA}
 PATCH_METHOD = "patch"     # a source patch, blended seamlessly; see `find_source`
 AI_METHOD = "ai"           # a patch made by a model; see `aifill` and `genfill`
-FILL_MODELS = ("aifill", "genfill")
+EYES_FILL = "eyes"         # no model's: `openeyes` takes it from another photo
+FILL_MODELS = ("aifill", "genfill", EYES_FILL)
 _AI_KINDS = ("heal", "spot")
 
 OP_MAX = 200               # healing operations per photo
@@ -225,6 +227,8 @@ def _normalize_fill(raw: Any) -> dict[str, Any] | None:
     out: dict[str, Any] = {"id": fid, "box": b}
     if raw.get("model") in FILL_MODELS:
         out["model"] = raw["model"]      # which model made it, for the list; not read by the render
+    if out.get("model") == EYES_FILL and isinstance(raw.get("source"), str) and raw["source"]:
+        out["source"] = raw["source"]    # the photo the eyes are from, for the list too
     return out
 
 
@@ -234,6 +238,16 @@ def fill_ids(params: Any) -> list[str]:
     if p is None:
         return []
     return [op["fill"]["id"] for op in p["ops"] if op_is_active(op) and op["method"] == AI_METHOD]
+
+
+def opened_eyes(params: Any) -> dict[str, Any] | None:
+    """The block with nothing but the eyes opened in it, or None without any. A face's
+    landmarks are found with these in place: whitening the eyes has to find them open."""
+    p = normalize(params)
+    if p is None:
+        return None
+    return normalize({"ops": [op for op in p["ops"] if op_is_active(op) and op["method"] == AI_METHOD
+                              and op["fill"].get("model") == EYES_FILL]})
 
 
 def without_fills(params: Any) -> dict[str, Any] | None:
@@ -624,9 +638,9 @@ def _shifted_read(img: np.ndarray, box: tuple[int, int, int, int],
 
 def _place_patch(patch: np.ndarray, box: list[float], frame_w: float, frame_h: float,
                  ox: float, oy: float, region: tuple[int, int, int, int]) -> np.ndarray:
-    """An AI heal's patch (uint8, made at some full resolution over `box`, in
-    frame fractions) resampled onto `region` (x0, y0, x1, y1) of a window at
-    (ox, oy) in a frame_w x frame_h frame, as float32 in [0,1].
+    """An AI heal's patch (uint8, RGB or RGB and alpha, made at some full resolution
+    over `box`, in frame fractions) resampled onto `region` (x0, y0, x1, y1) of a
+    window at (ox, oy) in a frame_w x frame_h frame, as float32 in [0,1].
 
     At the patch's own scale, and a window cut at whole pixels of it, this is
     an exact copy. Smaller, it is first shrunk by area, so a preview of a large
@@ -681,6 +695,9 @@ def _apply_op(img: np.ndarray, op: dict[str, Any], frame_w: float, frame_h: floa
         fid = op["fill"]["id"]
         assert fills is not None and fid in fills, f"AI heal {fid[:12]} needs its patch from the caller"
         src = _place_patch(fills[fid], op["fill"]["box"], frame_w, frame_h, ox, oy, box)
+        if src.shape[2] == 4:           # it brings an edge of its own; the stroke only reaches all of it
+            alpha = alpha * src[..., 3]
+            src = src[..., :3]
     elif _reads_offset(op):
         src, valid = _shifted_read(img, box, int(round(op["dy"] * frame_h)),
                                    int(round(op["dx"] * frame_w)))

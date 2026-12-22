@@ -1995,6 +1995,16 @@ input[type="range"] { accent-color: var(--accent); }
 .portrait-target-row .hsl-note { flex: 1; margin: 0; }
 .portrait-target-row .hsl-note:empty + button.hidden { display: none; }
 #portrait-target-reset.hidden { display: none; }
+.open-eyes-row { display: flex; align-items: center; gap: var(--s2); }
+.open-eyes-row button { flex: none; }
+.open-eyes-row .hsl-note { flex: 1; margin: 0; }
+/* The face as shot and the photos that can give it their eyes, two to a row. */
+.open-eyes-strip { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s1); }
+.open-eyes-strip button { display: flex; flex-direction: column; padding: 0; overflow: hidden; text-align: left; }
+.open-eyes-strip img { display: block; width: 100%; aspect-ratio: 5 / 2; object-fit: cover; }
+.open-eyes-strip span { padding: 3px 6px; font-size: var(--fs-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.open-eyes-strip button.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.open-eyes-strip button.busy { opacity: 0.6; }
 .portrait-blemish-row { display: flex; align-items: center; gap: var(--s2); }
 .portrait-blemish-row button { flex: 1; }
 .portrait-blemish-row label { display: flex; align-items: center; gap: 4px;
@@ -2480,12 +2490,20 @@ button.primary:disabled { background: var(--raised); border-color: var(--line); 
 .tile .auto-badge.review::before { background: var(--review); }
 .tile .auto-badge.reject::before { background: var(--reject); }
 .tile .hdr-tile-badge { position: absolute; top: 6px; right: 6px; }
+.tile-marks { position: absolute; top: 6px; left: 6px; display: flex; align-items: center; gap: 5px; }
+.tile .tile-marks .auto-badge { position: static; }
+.eyes-badge { display: inline-flex; padding: 2px 5px; border-radius: 999px; background: rgba(12, 12, 14, 0.78);
+  color: #f2c66d; pointer-events: auto; }
+.eyes-badge .icon { width: 13px; height: 13px; }
+#insp-faces figure.shut img { box-shadow: 0 0 0 1.5px #f2c66d; }
+#insp-faces figure.shut figcaption { color: #f2c66d; }
 .tile-select { top: 8px; left: auto; right: 8px; z-index: 3; }
 .tile .tile-faces { position: absolute; left: 6px; bottom: 6px; display: flex; gap: 3px;
   height: clamp(22px, 17%, 56px); padding: 0; background: none; width: auto !important;
   flex-direction: row !important; max-width: calc(100% - 50px); }
 .tile .face-thumb { height: 100%; aspect-ratio: 1; width: auto !important; border-radius: 4px;
   border: 1px solid rgba(255, 255, 255, 0.35); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5); }
+.tile .face-thumb.shut { box-shadow: 0 0 0 1.5px #f2c66d; border-color: transparent; }
 .tile .face-more { align-self: center; padding: 0 6px; border-radius: 999px; font-size: var(--fs-xs);
   background: rgba(12, 12, 14, 0.78); color: var(--ink); }
 .tile-meta { display: flex; align-items: baseline; gap: 8px; padding: 4px 8px;
