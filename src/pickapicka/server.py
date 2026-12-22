@@ -6,6 +6,7 @@ import base64
 import dataclasses
 import hashlib
 import io
+import json
 import math
 import os
 import platform
@@ -40,7 +41,7 @@ from . import (
     portrait as portrait_mod,
     presets as presets_mod, projects as projects_mod,
     redeye as redeye_mod, transform as transform_mod, raw, relink, scenes, segment as segment_mod,
-    skill as skill_mod, srgb as srgb_mod, tabs as tabs_mod, tones as tones_mod,
+    skill as skill_mod, srgb as srgb_mod, strayhair, tabs as tabs_mod, tones as tones_mod,
     updater as updater_mod, userstate, watermark as watermark_mod,
 )
 from .scoring import objects as objects_mod
@@ -86,6 +87,7 @@ EDIT_VIEW_EDGE = 2560      # long edge the full-size viewer renders edited/RAW p
 EDIT_BASE_CACHE_MAX = 4    # photos whose preview arrays are kept (RAW A/B benefits from >1)
 EDIT_VARIANTS_PER_PHOTO = 10  # the decodes, the denoised copy, those corrected, and a draft, fit and sharp size
 PORTRAIT_CACHE_MAX = 64    # photos whose faces are kept analysed
+FINDS_CACHE_BYTES = 160 << 20   # what was found beside those faces, such as stray hair
 FILL_CACHE_MAX = 64        # AI fill patches kept decoded
 MEASURE_CACHE_MAX = 48     # small copies Keep brightness measures, kept decoded
 MATCH_WORKERS = 4          # photos read at once when a series is matched, about 50 ms each
@@ -627,6 +629,57 @@ class RelinkPayload(BaseModel):
 
 # ----- app context --------------------------------------------------------
 
+class Kept:
+    """Things worked out on a photo, by name. Each is made once however many ask for
+    it at the same moment, and the least recently used go when together they hold
+    more than `max_bytes` of arrays."""
+
+    def __init__(self, max_bytes: int) -> None:
+        self._max = max_bytes
+        self._held: "OrderedDict[str, tuple[Any, int]]" = OrderedDict()
+        self._making: dict[str, Future] = {}
+        self._generation = 0      # bumped by clear(), so that what straddles it is not kept
+        self._lock = threading.Lock()
+
+    @staticmethod
+    def _size(value: Any) -> int:
+        """The bytes of a dict's own arrays; those of a dict inside it are counted there."""
+        return sum(v.nbytes for v in value.values() if isinstance(v, np.ndarray)) if isinstance(value, dict) else 0
+
+    def get(self, key: str, make: Callable[[], Any]) -> Any:
+        with self._lock:
+            if key in self._held:
+                self._held.move_to_end(key)
+                return self._held[key][0]
+            waiting = self._making.get(key)
+            if waiting is None:
+                future: Future = Future()
+                self._making[key] = future
+                generation = self._generation
+        if waiting is not None:
+            return waiting.result()
+        try:
+            value = make()
+        except BaseException as exc:
+            with self._lock:
+                del self._making[key]
+            future.set_exception(exc)       # a waiter must not hang on what failed
+            raise
+        with self._lock:
+            del self._making[key]
+            if generation == self._generation:
+                self._held[key] = (value, self._size(value))
+                while len(self._held) > 1 and sum(n for _, n in self._held.values()) > self._max:
+                    self._held.popitem(last=False)
+        future.set_result(value)
+        return value
+
+    def clear(self) -> None:
+        with self._lock:
+            self._held.clear()
+            self._generation += 1
+
+
 class PhotoArrays:
     """Decoded arrays of recently edited photos, one entry per photo.
 
@@ -761,6 +814,7 @@ class AppContext:
         # otherwise analyse the same photo several times at once.
         self.portrait_cache: "OrderedDict[str, list[dict[str, Any]]]" = OrderedDict()
         self.portrait_lock = threading.Lock()
+        self.finds = Kept(FINDS_CACHE_BYTES)
         self.fill_cache: "OrderedDict[str, np.ndarray]" = OrderedDict()
         self.fill_lock = threading.Lock()
         # Keep brightness's small copies, apart from the editor's decodes so
@@ -860,6 +914,7 @@ class AppContext:
         self.full_base_cache.clear()
         self.view_cache.clear()
         self.portrait_cache.clear()
+        self.finds.clear()
         self.ca_cache.clear()
         self.settled_optics.clear()
         self.measure_cache.clear()
@@ -943,6 +998,7 @@ class AppContext:
         self.full_base_cache.clear()
         self.view_cache.clear()
         self.portrait_cache.clear()
+        self.finds.clear()
         self.ca_cache.clear()
         self.settled_optics.clear()
         self.measure_cache.clear()
@@ -1319,18 +1375,72 @@ class AppContext:
                        edit: dict[str, Any] | None) -> list[dict[str, Any]] | None:
         """The faces an edit's portrait panel works on, or its film grain keeps
         off, found on the corrected preview frame and cached per photo and
-        optics. None when nothing in the edit reads them, so no other photo
-        pays for a face model."""
+        optics, each with what its settings need found beside it (see
+        portrait.finds). None when nothing in the edit reads them, so no other
+        photo pays for a face model."""
         if not editing.reads_faces(edit):
             return None
-        return self.faces_for(rel_path, edit)
+        faces = self.faces_for(rel_path, edit)
+        e = editing.normalize(edit)
+        if e["portrait"] is None or not faces:
+            return faces
+        h, w = self.get_corrected_base(rel_path, e).shape[:2]
+        return [self._with_finds(rel_path, e, f"{self._faces_key(rel_path, e)}#{i}", face,
+                                 portrait_mod.finds(e["portrait"], face, w, h))
+                for i, face in enumerate(faces)]
+
+    def _with_finds(self, rel_path: str, e: dict[str, Any], key: str, face: dict[str, Any],
+                    names: tuple[str, ...]) -> dict[str, Any]:
+        """`face` with each of `names` found on the photo and added to it. The same
+        object every time for the same finds: the render's cache goes by that."""
+        if not names:
+            return face
+        finders = {"stray": self._find_stray}
+        found = {name: finders[name](rel_path, e, key, face) for name in names}
+        return self.finds.get(f"{key}#face#" + "#".join(k for k, _ in found.values()),
+                              lambda: {**face, **{name: value for name, (_, value) in found.items()}})
+
+    def _find_stray(self, rel_path: str, e: dict[str, Any], key: str,
+                    face: dict[str, Any]) -> tuple[str, dict[str, Any] | None]:
+        """A face's stray hairs (`strayhair.find`) and the name they are kept under.
+
+        Looked for on the photo as repaired: a pole healed out of the background would
+        come back wherever a hair crossed it, and a hair painted out already is not
+        there to find. Only the repairs that reach the head are in the name, so a spot
+        healed elsewhere does not have the hair looked for again. The background put in
+        the hairs' place is taken from the frame the edit is made from, which for a RAW
+        may go on past white; not from its denoised copy, whose background is the same."""
+        frame = self.get_corrected_base(rel_path, e)
+        h, w = frame.shape[:2]
+        x0, y0, x1, y1 = strayhair.head_crop(face["box"], w, h)
+
+        def reaches(op: dict[str, Any]) -> bool:
+            a0, b0, a1, b1 = healing_mod.region_bbox(op, w, h)
+            return healing_mod.op_is_active(op) and a0 < x1 and a1 > x0 and b0 < y1 and b1 > y0
+        repairs = {"ops": [op for op in (e["healing"] or {"ops": []})["ops"] if reaches(op)]}
+        whole = self.whole_range(rel_path, e)
+        name = f"{key}#stray{'+' if whole else ''}#" + (hashlib.sha256(
+            json.dumps(repairs, sort_keys=True).encode()).hexdigest() if repairs["ops"] else "")
+
+        def find() -> dict[str, Any] | None:
+            frames = [frame] + ([self.get_render_base(rel_path, {**e, "ai_denoise": 0})] if whole else [])
+            if repairs["ops"]:
+                fills = self.fills_for({"healing": repairs})
+                frames = [srgb_mod.from_float(healing_mod.apply_healing(
+                    srgb_mod.to_float(f), repairs, inplace=True, fills=fills), f.dtype) for f in frames]
+            return strayhair.find(frames[0], face["box"], frames[1] if whole else None)
+        return name, self.finds.get(name, find)
+
+    def _faces_key(self, rel_path: str, edit: dict[str, Any] | None) -> str:
+        opened = healing_mod.opened_eyes((edit or {}).get("healing"))
+        return f"{rel_path}#{self.optics_key(rel_path, edit)}" \
+            + "".join(f"#{fid}" for fid in healing_mod.fill_ids(opened))
 
     def faces_for(self, rel_path: str, edit: dict[str, Any] | None) -> list[dict[str, Any]]:
         """`portrait.analyze` of the corrected preview frame, with the eyes the edit has
         opened already open."""
         opened = healing_mod.opened_eyes((edit or {}).get("healing"))
-        key = f"{rel_path}#{self.optics_key(rel_path, edit)}" \
-            + "".join(f"#{fid}" for fid in healing_mod.fill_ids(opened))
+        key = self._faces_key(rel_path, edit)
         with self.portrait_lock:
             faces = self.portrait_cache.get(key)
             if faces is None:

@@ -139,6 +139,12 @@ along and an under-eye that is already bright is not darkened. At 10% of the
 eye's width the low band missed part of a narrow shadow; 6% closed more of it
 with no texture lost on real faces.
 
+Stray hair
+----------
+The single hairs standing off a head, taken out of the background; the whole of
+it is the strayhair module's. Its hairs are found by the caller, once per photo,
+and come with the face (see `finds`), since finding them costs what a render does.
+
 Everything is local to a box around each face, so the cost follows the faces
 and not the megapixels, and a window render gets identical pixels given
 `padding` around it.
@@ -151,7 +157,7 @@ from typing import Any
 
 import cv2
 import numpy as np
-from . import faceparams, onnxopts
+from . import faceparams, onnxopts, strayhair
 from .reshape import CONTOUR_L, CONTOUR_R, EYE_RING_L, EYE_RING_R, SHAPE_KEYS, SHAPE_RANGE
 from .sliders import tenth
 
@@ -164,18 +170,21 @@ DEFAULT_PORTRAIT: dict[str, Any] = {
     "wrinkles": 0,     # 0..100, softening the lines on the face
     "neck": 0,         # 0..100, softening the lines on the neck
     "dark_circles": 0, # 0..100, lifting the shadow under the eyes
+    "stray_hair": 0,   # 0..100, taking single hairs round the head out of the background
     "skin_tone": 0,    # 0..100, holding the skin's colour through the colour edits; see skintone
     # The face's shape, -100..100 each; see the reshape module.
     **{k: 0 for k in SHAPE_KEYS},
 }
 _RANGES = {"smooth": (0, 100), "teeth": (0, 100), "eyes": (0, 100),
-           "wrinkles": (0, 100), "neck": (0, 100), "dark_circles": (0, 100),
+           "wrinkles": (0, 100), "neck": (0, 100), "dark_circles": (0, 100), "stray_hair": (0, 100),
            "skin_tone": (0, 100), **{k: SHAPE_RANGE for k in SHAPE_KEYS}}
 # In every normalized panel. The rest appear only when set, so a panel saved
 # before they existed normalizes, and hashes into the thumbnail cache, as it did.
 _ALWAYS = ("smooth", "teeth", "eyes")
 # What `apply_portrait` does; the shape is the reshape module's, and runs later.
-TONE_KEYS = ("smooth", "teeth", "eyes", "wrinkles", "neck", "dark_circles")
+TONE_KEYS = ("smooth", "teeth", "eyes", "wrinkles", "neck", "dark_circles", "stray_hair")
+# Those of them that work on the skin and features `analyze` finds.
+_FACE_KEYS = tuple(k for k in TONE_KEYS if k != "stray_hair")
 # Applied after the photo's colour edits, which it holds the skin against; see
 # `skin_weights` and the skintone module.
 SKIN_TONE_KEYS = ("skin_tone",)
@@ -310,6 +319,15 @@ def tone_params(params: dict[str, Any] | None) -> dict[str, Any]:
     if p.get("faces"):
         out["faces"] = [{"at": e["at"], **{k: e.get(k, 0) for k in TONE_KEYS}} for e in p["faces"]]
     return out
+
+
+def finds(params: dict[str, Any] | None, face: dict[str, Any],
+          frame_w: float, frame_h: float) -> tuple[str, ...]:
+    """What `face`'s settings need found on the photo beyond what `analyze` gives,
+    each a key the caller has to add to the face before a render: "stray", what
+    `strayhair.find` returns for it."""
+    p = faceparams.for_face(params, face, frame_w, frame_h)
+    return ("stray",) if p.get("stray_hair") else ()
 
 
 def without_faces(params: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -564,6 +582,8 @@ def padding(params: dict[str, Any] | None, faces: list[dict[str, Any]] | None,
             reach += 3.0 * _CIRCLE_FEATHER * eye + _wide_reach(_CIRCLE_LOWPASS * eye)
         if p["smooth"]:
             reach += (_EVEN_RADIUS * 2.0 + _TEX_SIGMA * 3.0) * face_px
+        if p["stray_hair"] and face["stray"] is not None:
+            reach += strayhair.padding(face["stray"], face_px)
         worst = max(worst, reach)
     return worst + 2.0
 
@@ -650,17 +670,27 @@ def _skin_mean(face: dict[str, Any]) -> float:
 def apply_portrait(img: np.ndarray, params: dict[str, Any] | None,
                    faces: list[dict[str, Any]] | None,
                    roi: tuple[float, float, float, float] = FULL_ROI) -> np.ndarray:
-    """Smooth each face's skin in float32 RGB [0,1]. `roi` is where `img` sits
-    in the frame, the same contract as `editing.render`."""
+    """Retouch each face in float32 RGB, white at 1. `roi` is where `img` sits in the
+    frame, the same contract as `editing.render`. A face whose stray hair goes has to
+    come with it (see `finds`)."""
     assert img.dtype == np.float32, "apply_portrait works in float32"
     if tone_is_neutral(params) or not faces:
         return img
     frame_w, frame_h, ox, oy = _frame(img.shape, roi)
     h, w = img.shape[:2]
     out = img
+    # The hair first, whosever it is: it lies over the background, and the rest is
+    # each face's own skin.
+    for face in faces:
+        amount = faceparams.for_face(params, face, frame_w, frame_h).get("stray_hair", 0) / 100.0
+        face_px = face["box"][2] * frame_w
+        if amount > 0 and face_px >= 8 and face["stray"] is not None:
+            if out is img:
+                out = img.copy()
+            strayhair.remove(out, face["stray"], amount, face_px, (frame_w, frame_h, ox, oy))
     for face in faces:
         p = {**DEFAULT_PORTRAIT, **faceparams.for_face(params, face, frame_w, frame_h)}
-        if tone_is_neutral(p):
+        if not any(p[k] for k in _FACE_KEYS):
             continue            # this face's own settings leave its skin alone
         amount = p["smooth"] / 100.0
         face_px = face["box"][2] * frame_w

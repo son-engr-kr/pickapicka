@@ -2844,11 +2844,16 @@ def _repair(rgb: np.ndarray, e: dict[str, Any],
 # for a look, 50 for skin smoothing, 15 for a few heals, paid on every frame of
 # a drag. Kept for the caller's key (the photo and which of its arrays), plus
 # everything else those stages read. A hit also needs the very same input array
-# and face list, so a photo decoded afresh after a re-score cannot be answered
-# with the old pixels.
+# and faces, so a photo decoded afresh after a re-score cannot be answered with
+# the old pixels.
 _PREGRADE_CACHE: "OrderedDict[tuple, tuple[np.ndarray, Any, np.ndarray]]" = OrderedDict()
 _PREGRADE_CACHE_MAX = 4
 _PREGRADE_LOCK = threading.Lock()
+
+
+def _same_faces(a: list[dict[str, Any]] | None, b: list[dict[str, Any]] | None) -> bool:
+    return a is b or (a is not None and b is not None and len(a) == len(b)
+                      and all(x is y for x, y in zip(a, b)))
 
 
 def _pregrade_stages_active(e: dict[str, Any]) -> bool:
@@ -2879,7 +2884,7 @@ def _pregrade(rgb: np.ndarray, e: dict[str, Any], roi: tuple[float, float, float
         key = (cache_key, rgb.shape, tuple(roi), stages)
         with _PREGRADE_LOCK:
             hit = _PREGRADE_CACHE.get(key)
-            if hit is not None and hit[0] is given and hit[1] is faces:
+            if hit is not None and hit[0] is given and _same_faces(hit[1], faces):
                 _PREGRADE_CACHE.move_to_end(key)
                 return hit[2]
     img = _repair(rgb, e, roi, fills)
@@ -3190,7 +3195,7 @@ def render(rgb: np.ndarray, edit: dict[str, Any] | None,
     for a caller that renders the same array over and over, as the live editor
     does: what comes before the grade (repairs, skin smoothing, the look) is
     then kept between renders. It is only a name; a hit also needs the same
-    array object and face list.
+    array object and the same faces.
 
     `meta` is the photo's shooting info (see `exifinfo`), used to fill the
     watermark's tokens. `with_watermark=False` grades without stamping, for

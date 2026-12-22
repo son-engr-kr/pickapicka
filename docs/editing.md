@@ -230,6 +230,29 @@ Two stages that fix the captured image rather than interpret it, and they run
   shot, then the smoothing, then the whitening), so each one sees what it was
   tuned on.
 
+### Stray hair
+
+- **Stray hair** takes the single hairs that stand off a head out of the
+  background and puts the background back, grain and all. The slider is how much
+  of them goes, for everyone or for the face you clicked.
+- **What it takes.** A hair is a line about a pixel wide on the preview, dark or
+  lit from behind, that starts at the head, or near a hair that does. It has to
+  stand out over both its sides, so the rim of a lamp is not one, and be no brighter
+  and no darker than that person's own hair. Nothing past about 0.8 of a face width
+  from the hair is touched.
+- **What stays.** Locks, since the segmenter calls them hair; hairs over skin or
+  clothes, where there is no telling which were meant; and the last bit next to
+  the head, over which the removal fades in, so that the head does not look cut
+  out.
+- **What goes in their place** is worked out from the pixels round each hair. Over a
+  plain wall or sky the haze between crowded hairs goes with them. Over a background
+  with a shape, such as a window frame, only the hairs themselves go: what the haze
+  hides there would be a guess.
+- Hairs too faint for the photo's noise are left, and so is a face under 48 pixels
+  wide on the preview. It needs no new model: it is a line filter on the frame the
+  segmenter has read. The hairs are looked for once per photo and kept, so the 100%
+  view and the export take out the same ones.
+
 ### Open eyes
 
 - **Open eyes…** gives somebody who blinked their own eyes back, from another

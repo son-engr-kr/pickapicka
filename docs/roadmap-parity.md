@@ -309,7 +309,10 @@ Once that exists, inpainting powers all of:
 - AI Object Remover, AI Magic Eraser, AI People Remover
 - Shadow Remover, AI Tattoo Remover, Glasses Glare Remover
 - Clothes Wrinkle Remover, AI Lint Remover, Pet Leash Remover
-- AI Stray Hairs Remover, AI Stray Fur Removal, Fill Hair Part
+- ~~AI Stray Hairs Remover~~ `done` as **Stray hair**: a line filter with five
+  tests for a hair, and the background round it put back. It needed no inpainting
+  model, since what is behind a portrait is mostly soft. AI Stray Fur Removal,
+  Fill Hair Part
 - AI Remove Tan Lines
 - Lightroom's content-aware Remove, Heal and Clone
 
