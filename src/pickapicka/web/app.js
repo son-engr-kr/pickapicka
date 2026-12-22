@@ -5394,7 +5394,7 @@ async function removeBlemishes() {
     status.textContent = `filling ${fresh.length} blemish${fresh.length === 1 ? "" : "es"} with AI fill…`;
     const made = await fetch("/api/edit/fill", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ rel_path: editSession.relPath, ops: fresh, edit: opticsPayload(), model: "aifill" }),
+      body: JSON.stringify({ rel_path: editSession.relPath, ops: fresh, edit: framePayload(), model: "aifill" }),
     });
     if (!made.ok) { status.textContent = `AI fill failed: ${made.status} ${await made.text()}`; return; }
     fresh = (await made.json()).ops;
@@ -5766,6 +5766,11 @@ function opticIsNeutral(o, defaults) {
 function opticsPayload() {
   const { pv, lens, transform } = editSession.edit;
   return { pv, lens, transform };
+}
+// For a request that makes pixels (a fill): the frame the photo is
+// rendered from, so that they are made as clean or as grainy as it is.
+function framePayload() {
+  return { ...opticsPayload(), ai_denoise: editSession.edit.ai_denoise };
 }
 
 function buildOpticsFields() {
@@ -6175,7 +6180,7 @@ async function fillStroke(op, model) {
     status.textContent = "";
     const res = await fetch("/api/edit/fill", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ rel_path: rel, ops: [op], edit: opticsPayload(), model, job }),
+      body: JSON.stringify({ rel_path: rel, ops: [op], edit: framePayload(), model, job }),
     });
     if (!res.ok) { status.textContent = `AI fill failed: ${res.status} ${await res.text()}`; return; }
     const made = (await res.json()).ops;
@@ -6207,7 +6212,7 @@ async function fillAgain(i) {
   const job = startFillJob(rel, "genfill", "starting");
   try {
     const res = await fetch("/api/edit/fill", {
-      ...JSON_POST, body: JSON.stringify({ rel_path: rel, ops: [op], edit: opticsPayload(), model: "genfill",
+      ...JSON_POST, body: JSON.stringify({ rel_path: rel, ops: [op], edit: framePayload(), model: "genfill",
                                            seed: Math.floor(Math.random() * 2 ** 31), job }),
     });
     if (!res.ok) { status.textContent = `Generative fill failed: ${res.status} ${await res.text()}`; return; }

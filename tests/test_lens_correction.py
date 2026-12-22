@@ -322,6 +322,7 @@ def test_the_name_of_a_lens_is_filled_in_once(opened, monkeypatch) -> None:
     """A project scored before the RAW's own tags were read for it."""
     asked = []
     monkeypatch.setattr(exifinfo, "raw_lens", lambda path: asked.append(path.name) or ("Test 24mm" if path.name == BENT else ""))
+    monkeypatch.setattr(server, "_warm_thumbs", lambda ctx: None)       # the tiles ask too, whenever they get to it
     app = opened(every={"exif": dict(exifinfo.EMPTY)})
     ask = _route(app, "/api/lens", "GET")
     assert [ask(BENT)["name"], ask(BENT)["name"], ask(PLAIN)["name"], ask(PLAIN)["name"], ask(JPEG)["name"]] \
