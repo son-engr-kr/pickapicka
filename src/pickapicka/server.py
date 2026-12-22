@@ -29,13 +29,14 @@ from PIL import Image, ImageOps
 from pydantic import BaseModel, Field
 
 from . import (
-    aifill as aifill_mod, cameras, db, editing, genfill as genfill_mod, healing as healing_mod,
+    aifill as aifill_mod, cameras, db, denoise as denoise_mod, editing, genfill as genfill_mod,
+    healing as healing_mod,
     modelstore, exifinfo, exporting, film as film_mod, folderinfo, fsutil, hdr, imfile,
     launch, link, looks as looks_mod, lut as lut_mod, metadata as metadata_mod, originals as originals_mod,
     portrait as portrait_mod,
     presets as presets_mod, projects as projects_mod,
     redeye as redeye_mod, transform as transform_mod, raw, relink, scenes, segment as segment_mod,
-    skill as skill_mod, tabs as tabs_mod,
+    skill as skill_mod, srgb as srgb_mod, tabs as tabs_mod,
     updater as updater_mod, userstate, watermark as watermark_mod,
 )
 from .scoring import objects as objects_mod
@@ -79,12 +80,13 @@ WEB_DIR = Path(__file__).parent / "web"
 EDIT_PREVIEW_EDGE = 2048   # long edge the live editor previews at (cached, re-graded on drag)
 EDIT_VIEW_EDGE = 2560      # long edge the full-size viewer renders edited/RAW photos at
 EDIT_BASE_CACHE_MAX = 4    # photos whose preview arrays are kept (RAW A/B benefits from >1)
-EDIT_VARIANTS_PER_PHOTO = 6  # the decode, a draft, a fit-sized copy, lens-corrected copies
+EDIT_VARIANTS_PER_PHOTO = 8  # the decode, its denoised copy, a draft, a fit-sized copy, corrected copies
 PORTRAIT_CACHE_MAX = 64    # photos whose faces are kept analysed
 FILL_CACHE_MAX = 64        # AI fill patches kept decoded
 MEASURE_CACHE_MAX = 48     # small copies Keep brightness measures, kept decoded
 PREFETCH_MAX = 2           # neighbours decoded ahead: under EDIT_BASE_CACHE_MAX with the current one
 FULL_BASE_CACHE_MAX = 2    # full-res decode LRU: big arrays, so keep very few
+FULL_BASE_ARRAYS_MAX = 3   # ...in all: a photo's decode, the corrected one, and that denoised
 # Viewer decodes kept, at screen size. A RAW takes a second to demosaic and
 # under 10 ms to grade, so a quick edit in the viewer, or going back a photo,
 # would otherwise wait on the decode every time. Four is the photo shown, the
@@ -410,6 +412,10 @@ class FillPayload(BaseModel):
     job: str | None = Field(default=None, max_length=64)
 
 
+class DenoisePayload(BaseModel):
+    rel_path: str
+
+
 class ModelDownloadPayload(BaseModel):
     accept_terms: bool = False
 
@@ -698,8 +704,8 @@ class AppContext:
         # expensive). Holds originals — survives edit saves.
         self.edit_base_cache = PhotoArrays(EDIT_BASE_CACHE_MAX, EDIT_VARIANTS_PER_PHOTO)
         # Full-resolution originals for the 1:1 zoom view (see get_full_base).
-        self.full_base_cache = PhotoArrays(FULL_BASE_CACHE_MAX, FULL_BASE_CACHE_MAX,
-                                           max_arrays=FULL_BASE_CACHE_MAX)
+        self.full_base_cache = PhotoArrays(FULL_BASE_CACHE_MAX, FULL_BASE_ARRAYS_MAX,
+                                           max_arrays=FULL_BASE_ARRAYS_MAX)
         # The viewer's screen-sized decodes (see decode_view).
         self.view_cache = PhotoArrays(VIEW_CACHE_MAX, 2)
 
@@ -730,6 +736,8 @@ class AppContext:
         self.prefetch_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="prefetch")
         self.settled_optics: dict[str, dict[str, Any]] = {}
         self.analysis_lock = threading.Lock()
+        # Tiles done and in all, per photo AI denoise is working on.
+        self.denoising: dict[str, tuple[int, int]] = {}
         # Thumbnails made ahead of the grid asking: every one as a project
         # opens, and an edited photo's as it is saved. The command line's own
         # app has no grid, and would wait on its way out for the pool to finish.
@@ -973,18 +981,71 @@ class AppContext:
                 self.measure_cache.popitem(last=False)
         return arr
 
-    def decode_full(self, rel_path: str) -> np.ndarray:
-        """Full-resolution oriented RGB uint8 (used for export baking)."""
-        return self._decode_scaled(rel_path, None)
+    # ----- AI denoise -----
+    #
+    # The one thing in an edit that says which frame it is rendered from rather
+    # than what is done to it, so it is dealt with here: every getter a render
+    # takes its pixels from is given the edit, and mixes the photo's denoised
+    # frame in. What is only looked at (faces, segmentation, tone ranges) keeps
+    # reading the plain decode, so none of it moves with the slider, and nor do
+    # thumbnails, at whose size a pixel is the mean of a few hundred.
 
-    def decode_view(self, rel_path: str, max_edge: int | None = EDIT_VIEW_EDGE) -> np.ndarray:
-        """RGB uint8 capped at `max_edge` (None: full size), for rendering the
+    def denoise_share(self, rel_path: str, edit: dict[str, Any] | None) -> float:
+        """How much of the denoised frame an edit asks for, 0 to 1. Always 0 off
+        a RAW: the network knows a sensor's noise, not what a JPEG made of it."""
+        photo = self.photo_index.get(rel_path)
+        if photo is None or photo.get("type") != "raw":
+            return 0.0
+        return editing.normalize(edit)["ai_denoise"] / 100.0
+
+    def denoise_ready(self, rel_path: str) -> bool:
+        """Whether a photo's denoised frame is there or can be made."""
+        return denoise_mod.is_kept(self.source_path(rel_path)) or modelstore.usable("denoise")
+
+    def clean_frame(self, rel_path: str, keep: bool = True) -> np.ndarray:
+        """A RAW at full size with its noise taken out; see denoise.frame_for."""
+        src = self.source_path(rel_path)
+        if not src.is_file():
+            raise OriginalMissing(str(src))
+        if not self.denoise_ready(rel_path):
+            raise ModelMissing("denoise")
+
+        def report(done: int, total: int) -> None:
+            self.denoising[rel_path] = (done, total)
+        if not denoise_mod.is_kept(src):
+            report(0, 1)            # decoding, and the model loading, come before the first tile
+        try:
+            return denoise_mod.frame_for(src, report, keep)
+        finally:
+            self.denoising.pop(rel_path, None)
+
+    def _mixed(self, share: float, plain: Callable[[], np.ndarray],
+               clean: Callable[[], np.ndarray]) -> np.ndarray:
+        return srgb_mod.mix(([(plain(), 1.0 - share)] if share < 1.0 else [])
+                            + ([(clean(), share)] if share > 0.0 else []))
+
+    def decode_full(self, rel_path: str, edit: dict[str, Any] | None = None,
+                    keep: bool = False) -> np.ndarray:
+        """The full-resolution oriented frame `edit` is rendered from, for a
+        render made once: an export. `keep` as for denoise.frame_for."""
+        return self._mixed(self.denoise_share(rel_path, edit),
+                           lambda: self._decode_scaled(rel_path, None),
+                           lambda: self.clean_frame(rel_path, keep))
+
+    def decode_view(self, rel_path: str, max_edge: int | None = EDIT_VIEW_EDGE,
+                    edit: dict[str, Any] | None = None) -> np.ndarray:
+        """The same capped at `max_edge` (None: full size), for rendering the
         viewer image of an edited or RAW photo. Screen-sized decodes are kept
         (VIEW_CACHE_MAX); a full-size one is a hundred megabytes, and is not."""
+        share = self.denoise_share(rel_path, edit)
         if max_edge is None:
-            return self._decode_scaled(rel_path, None)
-        return self.view_cache.get(rel_path, f"view{max_edge}",
-                                   lambda: self._decode_scaled(rel_path, max_edge))
+            return self.decode_full(rel_path, edit, keep=True)
+        if not share:
+            return self.view_cache.get(rel_path, f"view{max_edge}",
+                                       lambda: self._decode_scaled(rel_path, max_edge))
+        return self.view_cache.get(
+            rel_path, f"view{max_edge}~{share:.3f}",
+            lambda: raw.fit_within(self.decode_full(rel_path, edit, keep=True), max_edge))
 
     def get_decoded_base(self, rel_path: str) -> np.ndarray:
         """Cached downscaled (~EDIT_PREVIEW_EDGE) original RGB — the array the
@@ -1101,18 +1162,39 @@ class AppContext:
             photo["exif"] = info
         return {**info, "file": Path(rel_path).stem}
 
-    def get_draft_base(self, rel_path: str, max_edge: int) -> np.ndarray:
-        """A downscaled copy of the preview base, cached alongside it. Grading
+    def get_source_base(self, rel_path: str, edit: dict[str, Any] | None) -> np.ndarray:
+        """The preview frame an edit is rendered from, before its optics: the
+        decode, or with AI denoise that mixed with its denoised copy."""
+        share = self.denoise_share(rel_path, edit)
+        if not share:
+            return self.get_decoded_base(rel_path)
+        plain = self.get_decoded_base(rel_path)
+
+        def clean() -> np.ndarray:
+            h, w = plain.shape[:2]
+            return self.edit_base_cache.get(rel_path, "clean", lambda: cv2.resize(
+                self.clean_frame(rel_path), (w, h), interpolation=cv2.INTER_AREA))
+        return self.edit_base_cache.get(rel_path, f"source~{share:.3f}",
+                                        lambda: self._mixed(share, lambda: plain, clean))
+
+    def _source_key(self, rel_path: str, edit: dict[str, Any] | None) -> str:
+        """What names the frame `get_source_base` gives, in the key of anything
+        made from it; '' for the plain decode."""
+        share = self.denoise_share(rel_path, edit)
+        return f"~{share:.3f}" if share else ""
+
+    def warm(self, rel_path: str) -> None:
+        """Have the frame a photo's saved edit opens on ready in the cache."""
+        edit = self.photo_index[rel_path].get("edit")
+        self.get_source_base(rel_path, edit if self.denoise_ready(rel_path) else None)
+
+    def get_draft_base(self, rel_path: str, edit: dict[str, Any] | None, max_edge: int) -> np.ndarray:
+        """A downscaled copy of the source frame, cached alongside it. Grading
         a quarter of the pixels is what keeps a mask drag interactive when
         several layers are stacked."""
-        def build() -> np.ndarray:
-            base = self.get_decoded_base(rel_path)
-            h, w = base.shape[:2]
-            scale = max_edge / max(h, w)
-            return base if scale >= 1.0 else cv2.resize(
-                base, (max(1, int(w * scale)), max(1, int(h * scale))),
-                interpolation=cv2.INTER_AREA)
-        return self.edit_base_cache.get(rel_path, f"draft@{max_edge}", build)
+        return self.edit_base_cache.get(
+            rel_path, f"draft@{max_edge}{self._source_key(rel_path, edit)}",
+            lambda: _scaled_to(self.get_source_base(rel_path, edit), max_edge))
 
     def ca_for(self, rel_path: str, edit: dict[str, Any] | None) -> tuple[float, float] | None:
         """The automatic chromatic-aberration estimate for a photo whose edit
@@ -1160,9 +1242,10 @@ class AppContext:
         return {**e, **settled}
 
     def get_corrected_base(self, rel_path: str, edit: dict[str, Any] | None) -> np.ndarray:
-        """The preview base with the edit's lens and perspective corrections
-        applied: the frame every position in an edit is a fraction of. Cached
-        by the optics alone, which a slider drag does not change."""
+        """The plain preview decode with the edit's lens and perspective
+        corrections applied: the frame every position in an edit is a fraction
+        of, and the one faces, segments and tone ranges are found on. Cached by
+        the optics alone, which a slider drag does not change."""
         okey = editing.optics_key(edit)
         if not okey:
             return self.get_decoded_base(rel_path)
@@ -1171,36 +1254,37 @@ class AppContext:
             lambda: editing.apply_optics(self.get_decoded_base(rel_path), edit,
                                          self.ca_for(rel_path, edit)))
 
+    def get_render_base(self, rel_path: str, edit: dict[str, Any] | None) -> np.ndarray:
+        """The source frame with the edit's optics applied: what a settled
+        preview is rendered from."""
+        okey, source = editing.optics_key(edit), self._source_key(rel_path, edit)
+        if not source:
+            return self.get_corrected_base(rel_path, edit)
+        if not okey:
+            return self.get_source_base(rel_path, edit)
+        return self.edit_base_cache.get(
+            rel_path, f"optics:{okey}{source}",
+            lambda: editing.apply_optics(self.get_source_base(rel_path, edit), edit,
+                                         self.ca_for(rel_path, edit)))
+
     def get_fit_base(self, rel_path: str, edit: dict[str, Any] | None,
                      edge: int) -> np.ndarray:
-        """The corrected preview base scaled down to `edge`, for a settled
-        render the size the editor shows it at. Scaled after the optics, so it
-        is the corrected frame a draft only approximates."""
-        okey = editing.optics_key(edit)
-
-        def build() -> np.ndarray:
-            base = self.get_corrected_base(rel_path, edit)
-            h, w = base.shape[:2]
-            scale = edge / max(h, w)
-            return base if scale >= 1.0 else cv2.resize(
-                base, (max(1, int(w * scale)), max(1, int(h * scale))),
-                interpolation=cv2.INTER_AREA)
-        return self.edit_base_cache.get(rel_path, f"fit@{edge}:{okey}", build)
+        """The render base scaled down to `edge`, for a settled render the size
+        the editor shows it at. Scaled after the optics, so it is the corrected
+        frame a draft only approximates."""
+        key = editing.optics_key(edit) + self._source_key(rel_path, edit)
+        return self.edit_base_cache.get(
+            rel_path, f"fit@{edge}:{key}",
+            lambda: _scaled_to(self.get_render_base(rel_path, edit), edge))
 
     def get_sharp_base(self, rel_path: str, edit: dict[str, Any] | None,
                        edge: int) -> np.ndarray:
         """The corrected full-resolution frame scaled down to `edge`: the fit
         view's idle refinement, free of the quick decode and the preview cap."""
-        okey = editing.optics_key(edit)
-
-        def build() -> np.ndarray:
-            base = self.get_corrected_full(rel_path, edit)
-            h, w = base.shape[:2]
-            scale = edge / max(h, w)
-            return base if scale >= 1.0 else cv2.resize(
-                base, (max(1, int(w * scale)), max(1, int(h * scale))),
-                interpolation=cv2.INTER_AREA)
-        return self.edit_base_cache.get(rel_path, f"sharp@{edge}:{okey}", build)
+        key = editing.optics_key(edit) + self._source_key(rel_path, edit)
+        return self.edit_base_cache.get(
+            rel_path, f"sharp@{edge}:{key}",
+            lambda: srgb_mod.mix([(_scaled_to(a, edge), w) for a, w in self.full_layers(rel_path, edit)]))
 
     def get_corrected_full(self, rel_path: str, edit: dict[str, Any] | None) -> np.ndarray:
         """`get_full_base` with the optics applied, for the 1:1 view: a window
@@ -1219,8 +1303,32 @@ class AppContext:
         return self.full_base_cache.get(
             rel_path, PhotoArrays.BASE, lambda: self._decode_scaled(rel_path, None))
 
+    def full_layers(self, rel_path: str, edit: dict[str, Any] | None) -> list[tuple[np.ndarray, float]]:
+        """The corrected full-resolution frames an edit is rendered from and how
+        much of each, for `srgb.mix`. Left unmixed so that a 1:1 window can mix
+        its own part: mixing 33 MP takes 0.1 s, on every step of the slider."""
+        share = self.denoise_share(rel_path, edit)
+        layers = [] if share == 1.0 else [(self.get_corrected_full(rel_path, edit), 1.0 - share)]
+        if share:
+            okey = editing.optics_key(edit)
+            layers.append((self.full_base_cache.get(
+                rel_path, f"clean:{okey}",
+                lambda: editing.apply_optics(self.clean_frame(rel_path), {"lens": edit.get("lens"),
+                                                                          "transform": edit.get("transform")})),
+                share))
+        return layers
+
 
 # ----- helpers ------------------------------------------------------------
+
+def _scaled_to(frame: np.ndarray, edge: int) -> np.ndarray:
+    """`frame` with its long edge brought down to `edge`; itself if it is no longer."""
+    h, w = frame.shape[:2]
+    scale = edge / max(h, w)
+    return frame if scale >= 1.0 else cv2.resize(
+        frame, (max(1, int(w * scale)), max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
+
+
 
 def _project_cover(project_dir: Path, photos: list[dict[str, Any]]) -> str | None:
     """A project card's picture: the thumbnail of its first pick, else of its
@@ -1233,6 +1341,15 @@ def _project_cover(project_dir: Path, photos: list[dict[str, Any]]) -> str | Non
         if rel and (thumbs / rel).is_file():
             return rel
     return None
+
+
+class ModelMissing(RuntimeError):
+    """An edit needs a model that is not downloaded here, or is switched off.
+    Answered as a 409 that names it, for the page to offer the download."""
+
+    def __init__(self, pack_id: str) -> None:
+        super().__init__(f"{modelstore.PACKS[pack_id].title} is not downloaded or is switched off")
+        self.pack_id = pack_id
 
 
 class OriginalMissing(FileNotFoundError):
@@ -1507,7 +1624,7 @@ def _bake_rendered(ctx: "AppContext", photo: dict[str, Any], rel: str,
     """Render one photo and write it to `dst`, a path or an open buffer, and
     return the JPEG quality it went out at (None for a TIFF)."""
     edit = photo.get("edit")
-    out = editing.render_bands(ctx.decode_full(rel), edit,
+    out = editing.render_bands(ctx.decode_full(rel, edit), edit,
                                meta=ctx.photo_meta(rel),
                                auto=ctx.auto_fields(rel, edit),
                                src=ctx.range_src(rel, edit),
@@ -1771,8 +1888,8 @@ def _render_roi(ctx: "AppContext", payload: EditPreviewPayload) -> np.ndarray:
     if payload.skip_crop:                    # the crop tool shows the frame whole
         edit = {**editing.normalize(edit), "crop": None}
 
-    base = ctx.get_corrected_full(payload.rel_path, edit)
-    fh, fw = base.shape[:2]
+    layers = ctx.full_layers(payload.rel_path, edit)
+    fh, fw = layers[0][0].shape[:2]
     _, (ow, oh) = editing.geometry_matrix(fw, fh, edit)
 
     x0, y0, rw, rh = (float(v) for v in payload.roi)
@@ -1790,7 +1907,7 @@ def _render_roi(ctx: "AppContext", payload: EditPreviewPayload) -> np.ndarray:
     box = editing.geometry_source_box(fw, fh, edit, window, pad)
     bx, by, bw, bh = box
     graded = editing.render(
-        base[by:by + bh, bx:bx + bw], edit,
+        srgb_mod.mix([(a[by:by + bh, bx:bx + bw], w) for a, w in layers]), edit,
         roi=(bx / fw, by / fh, bw / fw, bh / fh),
         meta=ctx.photo_meta(payload.rel_path),
         with_watermark=False,     # placed below, against the cropped frame
@@ -1893,6 +2010,8 @@ def _apply_edit_to_photo(photo: dict[str, Any], edit: dict[str, Any] | None) -> 
     kept (see `editing.is_empty`); its thumbnail stays the plain one all the
     same, since `edit_hash` goes by the pixels."""
     norm = editing.normalize(edit)
+    if photo.get("type") != "raw":
+        norm["ai_denoise"] = 0      # a preset or a paste brings it; there is no RAW for it to work on
     if editing.is_empty(norm):
         photo.pop("edit", None)
         photo.pop("edited_at", None)
@@ -2379,6 +2498,11 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
     def original_missing(_request: Request, exc: OriginalMissing) -> JSONResponse:
         return JSONResponse(status_code=404, content={
             "detail": f"the original is not on disk: {exc}", "missing": True})
+
+    @app.exception_handler(ModelMissing)
+    def model_missing(_request: Request, exc: ModelMissing) -> JSONResponse:
+        return JSONResponse(status_code=409, content={"detail": str(exc), "model": exc.pack_id})
+
     # Written by serve() as the app opens; an app built anywhere else (the
     # tests, the command line's own) leaves the person's Claude folder alone.
     app.state.assistant = skill_mod.status("not_checked")
@@ -3643,7 +3767,7 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
                 continue    # nothing to decode; opening it says why
             # A decode that fails here is logged with its traceback, then
             # raised again when the photo is opened.
-            ctx.prefetch_pool.submit(ctx.get_decoded_base, rel).add_done_callback(
+            ctx.prefetch_pool.submit(ctx.warm, rel).add_done_callback(
                 lambda f: f.result())
         return {"queued": rels}
 
@@ -3681,11 +3805,11 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
                 sharp_edge = min(payload.fit_edge, EDIT_ZOOM_MAX_OUT)
                 base, which = ctx.get_sharp_base(rel, fit_edit, sharp_edge), f"sharp@{sharp_edge}"
             elif draft:
-                base, which = ctx.get_draft_base(rel, payload.max_edge), f"draft@{payload.max_edge}"
+                base, which = ctx.get_draft_base(rel, fit_edit, payload.max_edge), f"draft@{payload.max_edge}"
             elif fit:
                 base, which = ctx.get_fit_base(rel, fit_edit, payload.fit_edge), f"fit@{payload.fit_edge}"
             else:
-                base, which = ctx.get_corrected_base(rel, fit_edit), "corrected"
+                base, which = ctx.get_render_base(rel, fit_edit), "corrected"
             analysis = ctx.analysis_edit(rel, fit_edit, draft)
             frame = ctx.pixel_size(rel)
             out = editing.render(base, fit_edit,
@@ -3888,6 +4012,7 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
             raise HTTPException(status_code=409, detail="cancel the download first")
         aifill_mod.release()
         genfill_mod.release()
+        denoise_mod.release()
         modelstore.delete(pack_id)
         return downloads.status(pack_id)
 
@@ -3908,8 +4033,32 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
             raise HTTPException(status_code=400, detail=f"{pack.title} cannot be switched off")
         userstate.set_model_on(pack_id, payload.on)
         if not payload.on:
-            genfill_mod.release() if pack_id == "genfill" else aifill_mod.release()
+            {"genfill": genfill_mod, "aifill": aifill_mod, "denoise": denoise_mod}[pack_id].release()
         return downloads.status(pack_id)
+
+    # ----- AI denoise ------------------------------------------------
+
+    @app.post("/api/edit/denoise")
+    def edit_denoise(payload: DenoisePayload) -> dict[str, Any]:
+        """Have a RAW's denoised frame ready, so that the renders after this
+        find it: from disk, or made now, which is seconds on Apple silicon and
+        the better part of a minute on a slow processor. Answers once it is."""
+        _require_loaded()
+        photo = ctx.photo_index.get(payload.rel_path)
+        if photo is None:
+            raise HTTPException(status_code=404, detail="photo not found")
+        if photo.get("type") != "raw":
+            raise HTTPException(status_code=400, detail="AI denoise works on a RAW's own data, and this is not one")
+        started = time.perf_counter()
+        ctx.get_source_base(payload.rel_path, {"ai_denoise": 100})
+        return {"ready": True, "seconds": round(time.perf_counter() - started, 1)}
+
+    @app.get("/api/edit/denoise/progress")
+    def edit_denoise_progress(rel_path: str) -> dict[str, Any]:
+        """How far along a photo's denoised frame is, still at the start while it
+        waits for another photo's to be done. Not running once it is there."""
+        done, total = ctx.denoising.get(rel_path, (0, 0))
+        return {"running": total > 0, "done": done, "total": total}
 
     # What each running fill with a job name is doing, for the progress bar.
     # A generative fill takes 15 to 22 seconds, and a stroke on the photo that
@@ -3962,7 +4111,9 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
             return on
 
         try:
-            full = ctx.get_corrected_full(payload.rel_path, payload.edit)
+            # As the photo is shown: a patch drawn to match the noise of the
+            # plain decode would stand out from a denoised one.
+            full = srgb_mod.to_u8(srgb_mod.mix(ctx.full_layers(payload.rel_path, payload.edit)))
             assert ctx.fills_root is not None
             made = []
             for k, op in enumerate(ops):
@@ -5112,7 +5263,7 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
         if is_raw or (edit and not editing.is_neutral(edit)):
             # RAW isn't browser-viewable, and edits must show — render a JPEG.
             cap = EDIT_VIEW_EDGE if edge is None else (edge or None)
-            out = editing.render(ctx.decode_view(rel_path, cap), edit,
+            out = editing.render(ctx.decode_view(rel_path, cap, edit), edit,
                                  meta=ctx.photo_meta(rel_path),
                                  auto=ctx.auto_fields(rel_path, edit),
                                  src=ctx.range_src(rel_path, edit),

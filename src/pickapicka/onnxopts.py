@@ -19,6 +19,11 @@ from __future__ import annotations
 from typing import Any
 
 PROVIDERS = ["CPUExecutionProvider"]
+# Apple silicon's GPU, for a model big enough to be worth it. MLProgram and not
+# the default NeuralNetwork format, which computes in 16-bit floats there; and
+# not the Neural Engine, which only has those.
+GPU_PROVIDERS = [("CoreMLExecutionProvider", {"ModelFormat": "MLProgram", "MLComputeUnits": "CPUAndGPU"}),
+                 *PROVIDERS]
 DISABLE_KLEIDIAI = "mlas.disable_kleidiai"
 
 
@@ -31,9 +36,10 @@ def session_options(log_severity: int | None = None) -> Any:
     return so
 
 
-def session(model_path: str, log_severity: int | None = None) -> Any:
+def session(model_path: str, log_severity: int | None = None, gpu: bool = False) -> Any:
     import onnxruntime as ort
-    return ort.InferenceSession(model_path, session_options(log_severity), providers=PROVIDERS)
+    return ort.InferenceSession(model_path, session_options(log_severity),
+                                providers=GPU_PROVIDERS if gpu else PROVIDERS)
 
 
 def face_analysis(allowed_modules: list[str]) -> Any:

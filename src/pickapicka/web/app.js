@@ -80,8 +80,12 @@ const EDIT_SCHEMA = {
     { k: "clarity",    label: "Clarity",     min: -100, max: 100, step: 1, fmt: 0 },
     { k: "dehaze",     label: "Dehaze",      min: -100, max: 100, step: 1, fmt: 0,
       hint: "Cuts through atmosphere, or puts it back when negative." },
+    // Which frame the edit starts from rather than a stage of it (denoise.py),
+    // so it is the whole photo's; and only a RAW has the sensor's own noise.
+    { k: "ai_denoise", label: "AI denoise",  min: 0,    max: 100, step: 1, fmt: 0, photoOnly: true, rawOnly: true,
+      hint: "Takes the noise out of the RAW itself, before anything else, and keeps the detail under it. 100 leaves none; around 80 keeps a little grain, so skin still looks like skin. Judge it at 1:1." },
     { k: "denoise",    label: "Denoise",     min: 0,    max: 100, step: 1, fmt: 0,
-      hint: "Noise lives at the pixel level, so a fit preview has already averaged it away \u2014 judge this at 1:1." },
+      hint: "Smooths the noise in the finished picture, for a JPEG or for one layer; on a RAW, AI denoise keeps far more. Judge it at 1:1." },
     { k: "sharpen",    label: "Sharpen",     min: 0,    max: 100, step: 1, fmt: 0,
       hint: "Amount. The other three do nothing until this is above zero." },
     { k: "sharpen_radius",  label: "\u00b7 radius",  min: 0, max: 100, step: 1, fmt: 0,
@@ -128,6 +132,7 @@ const EDIT_SCHEMA = {
   ]},
 };
 const EDIT_FIELDS = Object.values(EDIT_SCHEMA).flatMap((g) => g.fields);
+const LEAK_SHAPE = /^burn_(?!color)/;   // the sliders that draw the whole photo's leak
 // Mirrors editing.PROCESS_VERSION. An edit without `pv` was made with process 1
 // and keeps rendering that way; a new edit is made at this version.
 const PROCESS_VERSION = 3;
@@ -3683,7 +3688,7 @@ function renderEditControls() {
     const body = $(`#edit-modal .edit-group-body[data-group="${g}"]`);
     if (!body) continue;
     body.innerHTML = def.fields.map((f) =>
-      `<label class="look-row${f.photoOnly ? " leak-row" : ""}" data-field="${f.k}"` +
+      `<label class="look-row${LEAK_SHAPE.test(f.k) ? " leak-row" : ""}" data-field="${f.k}"` +
       `${f.hint ? ` title="${escapeHtml(f.hint)}"` : ""}>` +
       `<span class="look-name">${f.label}</span>` +
       `<input type="range" data-edit="${f.k}" ${sliderAttrs(f)} />` +
@@ -4109,6 +4114,16 @@ function syncEditValues() {
   // The leak's own sliders show once there is a leak on the whole photo.
   const leakOff = !!editingLayer() || !(editSession.edit && editSession.edit.burn > 0);
   $$("#edit-modal .look-row.leak-row").forEach((r) => r.classList.toggle("leak-off", leakOff));
+  // AI denoise is the photo's, and a RAW's: gone from a layer, off on a JPEG.
+  const row = $('#edit-modal .look-row[data-field="ai_denoise"]');
+  if (row) {
+    const raw = editingRaw();
+    row.classList.toggle("hidden", !!editingLayer());
+    row.classList.toggle("off", !raw);
+    row.title = raw ? fieldByKey("ai_denoise").hint
+      : "AI denoise works on a RAW file's own data. This photo is not a RAW; use Denoise below.";
+    row.querySelector("input").disabled = !raw;
+  }
   $$("#edit-modal .look-val[data-val]").forEach((el) => {
     const f = fieldByKey(el.dataset.val);
     const sl = $(`#edit-modal input[data-edit="${el.dataset.val}"]`);
@@ -4177,6 +4192,50 @@ function previewBody(edit, draft) {
 let previewInFlight = false;
 let previewQueued;
 
+function editingRaw() {
+  const p = state.filteredPhotos[editSession.idx];
+  return !!p && p.type === "raw";
+}
+
+// The first render with AI denoise on makes the denoised frame, which is a few
+// seconds on Apple silicon and up to a minute on a slow processor. The render
+// waits for it; this says how far along it is until the returned function is
+// called.
+const DENOISE_POLL_MS = 250;
+function watchDenoise(edit, rel) {
+  if (!(edit.ai_denoise > 0) || !editingRaw()) return () => {};
+  let on = true;
+  (async () => {
+    while (on) {
+      await new Promise((r) => setTimeout(r, DENOISE_POLL_MS));
+      if (!on || rel !== editSession.relPath) return;
+      const res = await fetch(`/api/edit/denoise/progress?rel_path=${encodeURIComponent(rel)}`, { cache: "no-store" });
+      const p = await res.json();
+      if (on && p.running && rel === editSession.relPath) {
+        // No number while the file is read and the model loads.
+        $("#edit-status").textContent = `removing noise…${p.done ? ` ${Math.round((100 * p.done) / p.total)}%` : ""}`;
+      }
+    }
+  })();
+  return () => { on = false; };
+}
+
+// A render the server refused because a model it needs is not here. Offers the
+// download; turned down, the photo goes on without what needed it.
+let askingForModel = false;
+async function askForRenderModel(id) {
+  if (askingForModel) return;
+  askingForModel = true;
+  const got = await needModel(id);
+  askingForModel = false;
+  if (!got && id === "denoise") {
+    editSession.edit.ai_denoise = 0;
+    syncEditSliders();
+    setEditDirty();
+  }
+  fetchEditPreview(true);
+}
+
 // Once the editor has been still for a moment, the fit view is rendered again
 // from the full-resolution decode at the canvas's own device size: the settled
 // render is a quick decode capped at PREVIEW_EDGE, soft on a large or high-DPI
@@ -4241,6 +4300,7 @@ function fetchEditPreview(immediate, draft) {
     const seq = ++previewSeq;
     const rel = editSession.relPath;
     $("#edit-status").textContent = "rendering…";
+    const denoised = watchDenoise(editSession.edit, rel);
     try {
       const body = previewBody(editSession.edit, draft);
       const res = await fetch("/api/edit/preview", {
@@ -4248,6 +4308,11 @@ function fetchEditPreview(immediate, draft) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
+      if (res.status === 409) {
+        $("#edit-status").textContent = "";
+        askForRenderModel((await res.json()).model);
+        return;
+      }
       if (!res.ok) { $("#edit-status").textContent = "preview failed"; return; }
       const ms = res.headers.get("X-Render-Ms");
       // What the frame is after straightening and cropping. The overlay and the
@@ -4288,7 +4353,7 @@ function fetchEditPreview(immediate, draft) {
       $("#edit-status").title = ms ? `last render ${ms} ms${draft ? " (draft)" : ""}` : "";
       // Its own words go once the render is up: "rendering…", or a failure the
       // next render recovered from. Anything else is a message for the user.
-      if (["preview error", "rendering…"].includes($("#edit-status").textContent)) $("#edit-status").textContent = "";
+      if (/^(preview error|rendering…|removing noise….*)$/.test($("#edit-status").textContent)) $("#edit-status").textContent = "";
       if (!draft) {
         prefetchNeighbours(rel);
         if (!previewQueued) scheduleSharp();
@@ -4296,6 +4361,7 @@ function fetchEditPreview(immediate, draft) {
     } catch {
       $("#edit-status").textContent = "preview error";
     } finally {
+      denoised();
       previewInFlight = false;
       if (previewQueued) {
         const next = previewQueued;
@@ -8581,7 +8647,7 @@ function slotSummary(e) {
   if (e.hsl || canonPoints(e.points)) parts.push("mixer");
   if (e.grading) parts.push("grading");
   if (CURVE_CHANNELS.some((c) => !curveIsIdentity(e[c.k]))) parts.push("curves");
-  if (any(["clarity", "texture", "dehaze", "denoise", "sharpen", "vignette",
+  if (any(["clarity", "texture", "dehaze", "denoise", "ai_denoise", "sharpen", "vignette",
            "blur", "motion", "glow", "burn", "pixelate"])) parts.push("detail");
   if (e.film && e.film.enabled) parts.push("film");
   if (e.watermark) parts.push("watermark");
@@ -8760,7 +8826,7 @@ function bindSlots() {
 // the panel, the hover preview, the thumbnails and Apply to more all agree.
 
 const PRESET_PART_LABELS = {
-  light: "Light", color: "Color", detail: "Detail & effects", creative: "Creative",
+  light: "Light", color: "Color", detail: "Detail & effects", ai_denoise: "AI denoise", creative: "Creative",
   curve: "Tone curve", mixer: "Color mixer", grading: "Color grading", look: "Look",
   film: "Film", layers: "Layers", portrait: "Portrait (all faces)", crop: "Crop & straighten",
   lens: "Lens & perspective", watermark: "Watermark", auto_light: "Auto light",
@@ -8768,7 +8834,7 @@ const PRESET_PART_LABELS = {
 };
 // The save dialog's sections, in the editor's own order.
 const PRESET_PART_GROUPS = [
-  ["Adjust", ["light", "color", "curve", "mixer", "grading", "detail", "creative", "look", "film", "layers"]],
+  ["Adjust", ["light", "color", "curve", "mixer", "grading", "detail", "ai_denoise", "creative", "look", "film", "layers"]],
   ["Retouch", ["portrait"]],
   ["Geometry", ["crop", "lens"]],
   ["Output", ["watermark"]],
@@ -9975,11 +10041,19 @@ function showModalImage(photo, rel) {
     // without slowing the photo down.
     if (compareKind(photo) === "edit") loadModalOriginal(photo);
   };
-  loader.onerror = () => {
+  loader.onerror = async () => {
     if (seq !== modalLoadSeq) return;
-    note.textContent = state.missing.has(photo.rel_path)
-      ? "The original is gone from disk; this is its thumbnail."
-      : "The full-size photo could not be loaded; this is its thumbnail.";
+    let why = state.missing.has(photo.rel_path) ? "The original is gone from disk"
+      : "The full-size photo could not be loaded";
+    if (photo.edit && photo.edit.ai_denoise > 0) {
+      const st = await modelStatus("denoise");
+      if (seq !== modalLoadSeq) return;
+      if (!(st.ready && st.on)) {
+        why = `This edit uses AI denoise, which is ${st.ready ? "switched off" : "not downloaded"} (Preferences, AI models)`;
+      }
+    }
+    note.textContent = `${why}; this is its thumbnail.`;
+    note.classList.remove("hidden");
     note.classList.add("error");
   };
   loader.src = full;

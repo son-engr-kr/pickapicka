@@ -108,6 +108,8 @@ from typing import Any
 import cv2
 import numpy as np
 
+from . import srgb as srgb_mod
+
 # ----- schema -------------------------------------------------------------
 
 UPRIGHT_MODES: tuple[str, ...] = ("off", "level", "vertical", "full", "auto")
@@ -402,7 +404,7 @@ AUTO_DAMP = 0.5        # "auto" is "full" held back by this much
 
 def _estimation_gray(rgb: np.ndarray) -> np.ndarray:
     assert rgb.ndim == 3 and rgb.shape[2] == 3, f"want HxWx3, got {rgb.shape}"
-    assert rgb.dtype == np.uint8, f"want uint8, got {rgb.dtype}"
+    rgb = srgb_mod.to_u8(rgb)
     h, w = rgb.shape[:2]
     assert min(w, h) >= 32, f"too small to find lines in: {w}x{h}"
     k = EST_LONG / max(w, h)

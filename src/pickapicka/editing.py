@@ -79,6 +79,10 @@ DEFAULT_EDIT: dict[str, Any] = {
     "texture": 0,      # fine detail; - smooths skin, + finds pores and fabric
     "dehaze": 0,       # - puts atmosphere back, + cuts through it
     "denoise": 0,      # 0..100 (one-sided); the one stage judged at 1:1
+    # 0..100: how much of a RAW's noise the network took out is left out. Not a
+    # stage of the grade: it is which frame the grade starts from, so the caller
+    # applies it (see the denoise module) and `render` is handed the result.
+    "ai_denoise": 0,
     # Sharpening, four sliders. `sharpen` keeps its name and its 0..100 meaning
     # so an edit saved before the other three existed loads with its number in
     # the same place; see the note above _apply_sharpen about what did change.
@@ -145,6 +149,7 @@ _RANGES: dict[str, tuple[float, float]] = {
     "texture": (-100, 100),
     "dehaze": (-100, 100),
     "denoise": (0, 100),
+    "ai_denoise": (0, 100),
     "sharpen": (0, 100),
     "sharpen_radius": (0, 100),
     "sharpen_detail": (0, 100),
@@ -1015,6 +1020,12 @@ def is_neutral(edit: dict[str, Any] | None) -> bool:
     return all(_curve_is_identity(e[k]) for k in CURVE_KEYS)
 
 
+# What an edit asks for that the tonal stages have no part in: with these at
+# rest, a neutral edit leaves them nothing to do.
+_NOT_TONE: dict[str, Any] = {"watermark": None, "crop": None, "tilt": 0.0,
+                             "lens": None, "transform": None, "ai_denoise": 0}
+
+
 def is_empty(edit: dict[str, Any] | None) -> bool:
     """True when `edit` holds nothing worth keeping: it leaves the pixels alone
     and has no masks either.
@@ -1132,12 +1143,13 @@ def _wb_gains(e: dict[str, Any]) -> tuple[float, float, float] | None:
     return (1.0 + 0.25 * kt, 1.0 - 0.20 * ki, 1.0 - 0.25 * kt)
 
 
-def _wb_tone_lut(e: dict[str, Any]) -> np.ndarray | None:
-    """White balance and tone folded into one 256-entry per-channel LUT.
+def _wb_tone_lut(e: dict[str, Any], dtype: Any = np.uint8) -> np.ndarray | None:
+    """White balance and tone folded into one per-channel table over the values
+    a frame of `dtype` holds (`srgb.values`), for `srgb.look_up`.
 
     Both stages are pointwise and per-channel — a gain followed by a monotone
     map — so their composition is just another per-channel function of the
-    original 8-bit value. Evaluating it as a lookup turns the single most
+    original value. Evaluating it as a lookup turns the single most
     expensive step in the pipeline (an interpolation over every float in the
     frame) into a table read: ~340 ms becomes ~1 ms at 2048 px, and the result
     is identical to float precision.
@@ -1150,7 +1162,7 @@ def _wb_tone_lut(e: dict[str, Any]) -> np.ndarray | None:
                for k in _CHANNEL_CURVES]
     if gains is None and tone_flat and not any(c is not None for c in channel):
         return None
-    x = np.linspace(0.0, 1.0, 256, dtype=np.float32)
+    x = np.minimum(srgb_mod.values(dtype), 1.0)
     cols = []
     for c in range(3):
         v = np.clip(x * gains[c], 0.0, 1.0) if gains is not None else x
@@ -1159,7 +1171,7 @@ def _wb_tone_lut(e: dict[str, Any]) -> np.ndarray | None:
         if channel[c] is not None:
             v = np.interp(v, np.linspace(0.0, 1.0, 256), channel[c])
         cols.append(np.clip(v, 0.0, 1.0).astype(np.float32))
-    return np.stack(cols, axis=-1).reshape(256, 1, 3)
+    return np.stack(cols, axis=-1)[:, None]
 
 
 def _tone_is_neutral(e: dict[str, Any]) -> bool:
@@ -2550,20 +2562,19 @@ def optics_key(edit: dict[str, Any] | None) -> str:
 
 def apply_optics(rgb: np.ndarray, edit: dict[str, Any] | None,
                  ca: tuple[float, float] | None = None) -> np.ndarray:
-    """The lens corrections, then the perspective, on a WHOLE uint8 frame.
+    """The lens corrections, then the perspective, on a WHOLE frame.
 
     `ca` is a precomputed automatic chromatic-aberration estimate; see
     `lens.apply_lens`.
 
-    Back to 8 bits after each, which keeps `_grade` on its lookup path. It also
-    clips a lens-vignetting lift that pushes a bright corner past white, which
-    an 8-bit pipeline cannot hold.
+    Back to the kind of frame it was after each, which keeps `_grade` on its
+    lookup path. In 8 bits that also clips a lens-vignetting lift that pushes a
+    bright corner past white; codes hold it.
     """
-    assert rgb.dtype == np.uint8, "optics are applied to the 8-bit decode"
     e = normalize(edit)
     out = rgb
     if e["lens"] is not None:
-        out = _to_u8(lens_mod.apply_lens(out.astype(np.float32) / 255.0, e["lens"], ca=ca))
+        out = srgb_mod.from_float(lens_mod.apply_lens(srgb_mod.to_float(out), e["lens"], ca=ca), rgb.dtype)
     if e["transform"] is not None:
         out = transform_mod.apply_transform(out, e["transform"])
     return out
@@ -2606,18 +2617,17 @@ def normalize_lut_ref(raw: Any) -> dict[str, Any] | None:
 
 def _apply_look(rgb: np.ndarray, ref: dict[str, Any],
                 luts: dict[str, dict[str, Any]] | None) -> np.ndarray:
-    """The look an edit names, on uint8 RGB, back to uint8.
+    """The look an edit names, on a frame, back to the same kind of frame.
 
-    Back to 8 bits for the reason `_repair` gives: `_grade`'s white balance and
-    tone then stay one `cv2.LUT` lookup. The source is 8-bit already, so what
-    the round trip costs is the look's own rounding, half a level.
+    Back from floats for the reason `_repair` gives: `_grade`'s white balance and
+    tone then stay one lookup. What the round trip costs is the look's own
+    rounding, half a step.
     """
-    assert rgb.dtype == np.uint8, "a look is applied to the 8-bit source"
     assert luts is not None and ref["key"] in luts, (
         f"the edit names look {ref['key']} ({ref['name'] or 'unnamed'}) "
         "but the caller did not pass its table")
     params = {**luts[ref["key"]], "amount": ref["amount"]}
-    return _to_u8(lut_mod.apply_lut(rgb.astype(np.float32) / 255.0, params))
+    return srgb_mod.from_float(lut_mod.apply_lut(srgb_mod.to_float(rgb), params), rgb.dtype)
 
 
 def _repair(rgb: np.ndarray, e: dict[str, Any],
@@ -2633,8 +2643,8 @@ def _repair(rgb: np.ndarray, e: dict[str, Any],
     repair so that changing the curve afterwards leaves a patch that no longer
     matches its surroundings.
 
-    Both modules want float32, and the round trip back to 8 bits is on purpose:
-    it lets `_grade`'s white-balance-and-tone step stay a `cv2.LUT` lookup rather
+    Both modules want float32, and the round trip back to the frame's own kind is
+    on purpose: it lets `_grade`'s white-balance-and-tone step stay a lookup rather
     than an interpolation over every float in the frame, which is the difference
     between about 1 ms and 340 ms on a 2048 px frame. The cost is at most a level
     out of 255 — the same tolerance the module already documents for a mask
@@ -2642,14 +2652,14 @@ def _repair(rgb: np.ndarray, e: dict[str, Any],
     """
     if e["redeye"] is None and e["healing"] is None:
         return rgb
-    work = rgb.astype(np.float32) / 255.0 if rgb.dtype == np.uint8 else rgb.copy()
+    work = srgb_mod.to_float(rgb)
     # Fixed order so a render is reproducible. The two are independent in
     # practice: a heal over a corrected pupil would simply replace it.
     if e["redeye"] is not None:
         work = redeye_mod.apply_redeye(work, e["redeye"], roi)
     if e["healing"] is not None:
         work = healing_mod.apply_healing(work, e["healing"], roi, fills=fills)
-    return _to_u8(work)
+    return srgb_mod.from_float(work, rgb.dtype)
 
 
 # The frame as it enters the grade: repaired, retouched and with its look.
@@ -2674,7 +2684,7 @@ def _pregrade(rgb: np.ndarray, e: dict[str, Any], roi: tuple[float, float, float
               luts: dict[str, dict[str, Any]] | None,
               cache_key: str | None, given: np.ndarray,
               fills: dict[str, np.ndarray] | None = None) -> np.ndarray:
-    """Repairs, then skin smoothing, then the look, on the uint8 frame.
+    """Repairs, then skin smoothing, then the look, on the frame.
 
     `given` is the array the caller handed `render`, before the optics made
     `rgb` out of it: the one a cached result is checked against. The optics
@@ -2701,8 +2711,8 @@ def _pregrade(rgb: np.ndarray, e: dict[str, Any], roi: tuple[float, float, float
     # not smoothed into its surroundings before it has gone.
     if not portrait_mod.tone_is_neutral(e["portrait"]):
         assert faces is not None, "smoothing skin needs the caller's portrait.analyze faces"
-        img = _to_u8(portrait_mod.apply_portrait(img.astype(np.float32) / 255.0,
-                                                 e["portrait"], faces, roi))
+        img = srgb_mod.from_float(portrait_mod.apply_portrait(srgb_mod.to_float(img), e["portrait"],
+                                                              faces, roi), rgb.dtype)
     if e["lut"] is not None:
         img = _apply_look(img, e["lut"], luts)
     if key is not None:
@@ -2735,11 +2745,12 @@ def _grade(img: np.ndarray, e: dict[str, Any],
     frame_long = max(frame_w, frame_h)
     origin = (roi[0] * frame_w, roi[1] * frame_h)
 
-    # White balance + tone. An 8-bit input takes the lookup path; a float one
-    # (a mask grading an already-graded crop) falls back to interpolation.
-    lut = _wb_tone_lut(e)
-    if img.dtype == np.uint8:
-        img = cv2.LUT(img, lut) if lut is not None else img.astype(np.float32) / 255.0
+    # White balance + tone. A frame takes the lookup path; floats (a mask
+    # grading an already-graded crop) fall back to interpolation.
+    if img.dtype != np.float32:
+        lut = _wb_tone_lut(e, img.dtype)
+        img = srgb_mod.look_up(img, lut) if lut is not None \
+            else np.minimum(srgb_mod.to_float(img), 1.0)
     else:
         gains = _wb_gains(e)
         if gains is not None:
@@ -2934,8 +2945,11 @@ def render(rgb: np.ndarray, edit: dict[str, Any] | None,
            ca: tuple[float, float] | None = None,
            frame_size: tuple[int, int] | None = None,
            fills: dict[str, np.ndarray] | None = None) -> np.ndarray:
-    """Apply `edit` to an RGB uint8 image and return a new RGB uint8 image.
-    A neutral edit returns the input array unchanged (no copy).
+    """Apply `edit` to an RGB frame, of either kind `srgb` describes, and return
+    a new uint8 one. A neutral edit returns a uint8 frame unchanged (no copy).
+
+    AI denoise is not done here: `rgb` is the frame it has been done to already
+    (see `DEFAULT_EDIT`).
 
     `roi` is (x0, y0, w, h) in normalized coordinates saying where `rgb` sits
     inside the whole photo — pass it when grading a crop (the 1:1 editor view)
@@ -3010,7 +3024,7 @@ def render(rgb: np.ndarray, edit: dict[str, Any] | None,
     """
     e = normalize(edit)
     if is_neutral(e):
-        return rgb
+        return srgb_mod.to_u8(rgb)
     given = rgb
     if optics and not optics_is_neutral(e):
         assert roi == FULL_ROI, \
@@ -3027,15 +3041,14 @@ def render(rgb: np.ndarray, edit: dict[str, Any] | None,
         "a window cannot be stamped here: only its caller knows where it sits " \
         "in the cropped frame. Stamp it yourself with watermark.render()."
     # Geometry excluded: on its own it leaves nothing for the tonal stages to do.
-    tone_neutral = is_neutral({**e, "watermark": None, "crop": None, "tilt": 0.0,
-                               "lens": None, "transform": None})
+    tone_neutral = is_neutral({**e, **_NOT_TONE})
     if tone_neutral and stamp is None and not do_geom:
-        return rgb
+        return srgb_mod.to_u8(rgb)
 
     if tone_neutral:
-        out = rgb
+        out = srgb_mod.to_u8(rgb)
     else:
-        # Hand `_grade` the uint8 original so it can take the lookup path.
+        # Hand `_grade` the frame itself so it can take the lookup path.
         # Grain must be the same grain every time this photo is rendered, so it
         # is seeded from the photo rather than from chance.
         seed = film_mod.seed_for(str((meta or {}).get("file") or ""))
@@ -3046,7 +3059,8 @@ def render(rgb: np.ndarray, edit: dict[str, Any] | None,
                 "process 3 grain keeps off skin: pass the caller's portrait.analyze faces"
             hold = portrait_mod.skin_alpha(faces, rgb.shape, roi)
         img = _pregrade(rgb, e, roi, faces, luts, pkey, given, fills)
-        img = _grade(img, e, roi, seed, sel=rgb, hold=hold)
+        shot = srgb_mod.to_u8(rgb)
+        img = _grade(img, e, roi, seed, sel=shot, hold=hold)
         if e["burn"]:
             frame_long = max(img.shape[1] / roi[2], img.shape[0] / roi[3])
             img = _apply_burn(img, _burn_leak(img.shape[:2], roi, seed, e), e["burn"],
@@ -3058,7 +3072,7 @@ def render(rgb: np.ndarray, edit: dict[str, Any] | None,
             img = _hold_skin(img, rgb, e, roi, faces, auto, pkey, given, fills, seed)
         if e["masks"]:
             img = _apply_masks(img, e["masks"], roi, auto, src, frame_size, process_version(e),
-                               luts, seed, sel=rgb, hold=hold)
+                               luts, seed, sel=shot, hold=hold)
         # The face's shape last, so that everything placed on the face (its
         # retouching, heals and masks) moves with it; see the reshape module.
         if reshape_mod.is_active(e["portrait"]):
@@ -3095,8 +3109,7 @@ def _band_count(e: dict[str, Any], h: int, pad: int, workers: int) -> int:
         strong glow or clarity on a small frame): the band count is cut until
         the padding adds at most `_BAND_PAD_SHARE` of the rows.
     """
-    tone_neutral = is_neutral({**e, "watermark": None, "crop": None, "tilt": 0.0,
-                               "lens": None, "transform": None})
+    tone_neutral = is_neutral({**e, **_NOT_TONE})
     active = [m for m in e["masks"] if mask_is_active(m)]
     if tone_neutral or workers < 2 or e["dehaze"] or e["denoise"] \
             or any(m["adj"]["dehaze"] or m["adj"]["denoise"]
@@ -3141,7 +3154,7 @@ def render_bands(rgb: np.ndarray, edit: dict[str, Any] | None,
     """
     e = normalize(edit)
     if is_neutral(e):
-        return rgb
+        return srgb_mod.to_u8(rgb)
     h, w = rgb.shape[:2]
     kw = dict(meta=meta, auto=auto, src=src, luts=luts, faces=faces, fills=fills)
     if not optics_is_neutral(e):

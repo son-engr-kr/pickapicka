@@ -323,8 +323,9 @@ the opt-in path for large regions only.
 - Super resolution / `AI Photo Enhancer` / Lightroom Enhance — Real-ESRGAN is
   BSD-3, so this one is clean
 - AI Photo Sharpener / Unblur beyond unsharp masking
-- **AI Denoise** on raw data, the way Lightroom does it — this needs a model
-  trained on Bayer input and is the honest version of Batch 1's slider
+- **AI Denoise** on raw data, the way Lightroom does it: `done`. The honest
+  version of Batch 1's slider, `denoise.py`: UtNet2 from RawNIND (CC BY 4.0),
+  which takes the Bayer mosaic and demosaics as it denoises
 - AI B&W Photo Colorization — DDColor or similar, weights need checking
 - AI Old Photo Restoration — **licence-blocked** (GFPGAN, CodeFormer)
 

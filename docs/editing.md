@@ -664,15 +664,38 @@ Two stages that fix the captured image rather than interpret it, and they run
     when the file does. Scaling the radius with the frame would not be a bigger
     version of the same look, it would be local contrast — which this pipeline
     already has two of, in Clarity and Texture, both correctly frame-relative.
-- **Denoise** splits the job, because luma and chroma noise look nothing alike.
+- **AI denoise** (RAW only) takes the noise out of the sensor's own data, before
+  anything else is done to the photo, and demosaics it in the same step. By the
+  time a picture is finished its noise has turned into coloured blotches several
+  pixels wide that look like detail; in the RAW it is still one independent
+  error a pixel, and a network trained on pairs of noisy and clean RAWs can tell
+  the two apart. **100** leaves none; around **80** keeps a little grain, so skin
+  at ISO 12800 still looks like skin. Judge it at 1:1.
+  - The first look at a photo makes its clean frame: two to three seconds for
+    33 megapixels on an M5 Pro's GPU, some fifteen seconds and up without one.
+    After that the slider answers at once, since it only mixes the clean frame
+    with the plain one. Clean frames are kept in the app's cache folder, up to
+    4 GB, the least recently used going first; one that is gone is made again.
+  - It says which frame an edit starts from, so it is the whole photo's and not
+    a layer's, and masks, faces and tone ranges do not move with it. Presets
+    carry it as a part of its own, and a photo that is not a RAW leaves it out.
+  - The grid's tiles are made without it: at that size a pixel is already the
+    mean of a few hundred.
+  - The model is 58 MB, downloaded the first time it is used: UtNet2 from
+    [RawNIND](https://github.com/trougnouf/rawnind_jddc) by Benoit Brummer and
+    Christophe De Vleeschouwer ([paper](https://arxiv.org/abs/2501.08924)),
+    [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), in the ONNX form
+    [darktable](https://github.com/darktable-org/darktable-ai) publishes.
+- **Denoise** works on the finished picture, for a JPEG or for one layer. It
+  splits the job, because luma and chroma noise look nothing alike.
   Chroma noise is coloured blotches several pixels across and the eye carries
   almost no chroma detail, so it is blurred away. Luma noise goes via non-local
   means, which averages a pixel only with the pixels whose neighbourhoods
   resemble its own — so an edge is only ever averaged with other copies of that
   edge, and it survives. See *Pipeline order* for why this one is judged at 1:1.
 
-All three carry onto masks, so denoise can be held back to the shadows where
-noise actually lives, and negative texture can be brushed onto skin alone.
+All but AI denoise carry onto masks, so Denoise can be held back to the shadows
+where noise actually lives, and negative texture can be brushed onto skin alone.
 
 ## Local adjustments
 
@@ -777,15 +800,15 @@ noise actually lives, and negative texture can be brushed onto skin alone.
 
 ## AI models
 
-Preferences, **AI models**, lists every model the app downloads (AI fill,
-Generative fill, the automatic masks, subject detection) with its size, its
-licence and whether it is here.
+Preferences, **AI models**, lists every model the app downloads (AI denoise, AI
+fill, Generative fill, the automatic masks, subject detection) with its size,
+its licence and whether it is here.
 
 - **Download** and **Delete** are there for each. A download runs in the
   background with its progress; one that stops (a dropped connection, a server
   error) says why, and **Try again** picks up where it stopped. Every file is
   checked against its pinned SHA-256 and thrown away if it does not match.
-- AI fill and Generative fill can be switched **off**. A feature that is off,
+- AI denoise, AI fill and Generative fill can be switched **off**. A feature that is off,
   or whose model is not here, stays where it is in the editor; using it opens
   the download, or asks to switch it back on. Deleting a model leaves what it
   already made in your photos as it is.
@@ -1049,7 +1072,8 @@ dimming the photo.
 ## Pipeline order
 
 The order the stages run in is not arbitrary, and two parts of it are worth
-knowing because they decide what a slider means:
+knowing because they decide what a slider means. AI denoise is before all of
+them: it is which frame of the RAW they start from.
 
 1. **Grade** — white balance, then tone, then dehaze, denoise and texture, then
    clarity, then the colour mixer, then Clean, then the picked colours in

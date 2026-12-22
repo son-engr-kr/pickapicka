@@ -920,6 +920,7 @@ body.resizing-edit, body.resizing-edit * { cursor: col-resize !important; user-s
   gap: 10px; align-items: center; }
 .edit-controls .look-row.hidden { display: none; }
 .edit-controls .look-row.leak-off { display: none; }
+.edit-controls .look-row.off { opacity: .45; }   /* does not apply to this photo */
 .edit-controls .leak-shuffle { display: flex; justify-content: flex-end; }
 .edit-controls .leak-shuffle button { font-size: var(--fs-xs); padding: 3px 10px; }
 .edit-controls .look-row input[type=range] { width: 100%; accent-color: var(--accent); }

@@ -52,6 +52,9 @@ PARTS: dict[str, tuple[str, ...]] = {
     "color": ("temp", "tint", "vibrance", "saturation", "clean"),
     "detail": ("texture", "clarity", "dehaze", "denoise", "sharpen", "sharpen_radius",
                "sharpen_detail", "sharpen_masking", "vignette"),
+    # Apart from the rest of Detail: how much of it a photo wants goes by its
+    # ISO, so a preset that sharpens must not be what switches it off.
+    "ai_denoise": ("ai_denoise",),
     "creative": ("blur", "motion", "motion_angle", "glow", "burn", "burn_color", "burn_x",
                  "burn_y", "burn_size", "burn_length", "burn_angle", "burn_soft", "burn_ragged",
                  "burn_shape", "pixelate"),
@@ -79,7 +82,7 @@ PHOTO_OWN: tuple[str, ...] = ("crop", "lens", "watermark")
 AMOUNT_RANGE = (0, 200)
 AUTO_KEYS: tuple[str, ...] = ("exposure", "contrast", "whites", "blacks")
 
-_SLIDER_PARTS = ("light", "color", "detail", "creative")
+_SLIDER_PARTS = ("light", "color", "detail", "ai_denoise", "creative")
 _SLIDER_KEYS = frozenset(k for p in _SLIDER_PARTS for k in PARTS[p])
 assert _SLIDER_KEYS == set(editing._RANGES) - {"tilt"}, \
     "every slider belongs to exactly one preset part"
