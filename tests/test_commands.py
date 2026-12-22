@@ -106,6 +106,32 @@ def test_apply_a_look_by_name(proj: Path) -> None:
     assert "edit" not in _photo(proj, "a3.jpg")
 
 
+def test_a_series_is_matched_to_a_finished_photo(proj: Path) -> None:
+    on = ("-p", str(proj))
+    _run("edit", "a0.jpg", *on, "--set",
+         '{"pv": 4, "exposure": 0.5, "contrast": 20, "vignette": -30, "crop": {"x": 0, "y": 0, "w": 0.5, "h": 0.5}}')
+    # Named among them or not, the finished photo is not one of those that change.
+    out = _run("match", "a0.jpg", "a0.jpg", "a1.jpg", "a2.jpg", *on)
+    assert out["parts"] == ["light", "detail"] and [p["rel_path"] for p in out["photos"]] == ["a1.jpg", "a2.jpg"]
+    got = _photo(proj, "a1.jpg")["edit"]
+    assert got["contrast"] == 20 and got["vignette"] == -30 and not got.get("crop")
+    assert out["photos"][0]["exposure"] == got["exposure"]
+    # Only the light, on a photo that has none of the edit; then both taken back.
+    assert _run("match", "a0.jpg", "a3.jpg", *on, "--light-only")["parts"] == []
+    light = _photo(proj, "a3.jpg")["edit"]
+    assert light["exposure"] and not light.get("contrast")
+    _run("undo", *on)
+    _run("undo", *on)
+    assert not any(_photo(proj, r).get("edit") for r in ("a1.jpg", "a2.jpg", "a3.jpg"))
+    # One part that was asked for, as a version.
+    out = _run("match", "a0.jpg", "a1.jpg", *on, "--part", "detail", "--slot", "2", "--name", "vig")
+    held = _photo(proj, "a1.jpg")["edit_slots"][2]
+    assert out["parts"] == ["detail"] and not _photo(proj, "a1.jpg").get("edit")
+    assert held["name"] == "vig" and held["edit"]["vignette"] == -30 and not held["edit"].get("contrast")
+    assert out["photos"][0]["exposure"] == held["edit"]["exposure"]
+    assert "bad parts" in json.dumps(_run("match", "a0.jpg", "a1.jpg", *on, "--part", "nothing", ok=False))
+
+
 def test_images_to_look_at(proj: Path, tmp_path: Path) -> None:
     out = _run("thumb", "a0.jpg", "-p", str(proj), "--out", str(tmp_path / "t"))
     assert Image.open(out["files"][0]["file"]).size[0] > 0

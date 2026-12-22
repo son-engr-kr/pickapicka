@@ -1269,6 +1269,7 @@
         <div class="preset-bar">
           <button type="button" id="preset-open" data-icon="look" aria-haspopup="dialog"
                   aria-expanded="false">Presets</button>
+          <button type="button" id="edit-like-last" data-icon="look" disabled>Like last photo</button>
           <div class="preset-live hidden" id="preset-live">
             <span class="preset-live-name" id="preset-live-name"></span>
             <input type="range" id="preset-amount" min="0" max="200" step="1" value="100"
@@ -1893,7 +1894,7 @@
       <kbd>P</kbd> <kbd>R</kbd> <kbd>V</kbd> <kbd>U</kbd> decide them all</span>
     <button id="selection-all" type="button">Select all</button>
     <button id="selection-download" data-icon="download">download</button>
-    <button id="selection-apply" class="primary">Apply edit / preset…</button>
+    <button id="selection-apply" class="primary">Apply an edit…</button>
     <button id="selection-delete" type="button" class="danger" data-icon="trash">Delete originals…</button>
     <button id="selection-clear" type="button">Clear</button>
   </div>
@@ -1996,59 +1997,76 @@
   <div id="bulk-modal" class="hidden">
     <div class="bulk-box">
       <header>
-        <h2>Apply adjustments to many</h2>
+        <h2>Apply to more photos</h2>
         <button id="bulk-modal-close" title="Esc" data-icon="close" aria-label="Close"></button>
       </header>
       <div class="bulk-body" id="bulk-options">
-        <p class="bulk-hint">
-          Apply an edit to several photos at once. Non-destructive — the
-          originals are never modified.
-        </p>
-        <div class="bulk-row" style="align-items:flex-start;">
-          <label>Apply to</label>
-          <div class="option-cards" id="bulk-scope-cards">
-            <button class="option-card" type="button" data-value="selected">
-              <span class="option-title">Selected</span>
-              <span class="option-sub" id="bulk-n-selected">—</span>
-            </button>
-            <button class="option-card" type="button" data-value="scene">
-              <span class="option-title">Whole scene</span>
-              <span class="option-sub" id="bulk-n-scene">—</span>
-            </button>
-            <button class="option-card" type="button" data-value="picks">
-              <span class="option-title">All picks</span>
-              <span class="option-sub" id="bulk-n-picks">—</span>
-            </button>
-          </div>
-        </div>
-        <div class="bulk-row" style="align-items:flex-start;">
-          <label>Adjustment</label>
-          <div class="option-cards" id="bulk-source-cards">
-            <button class="option-card" type="button" data-value="current">
-              <span class="option-title">Current editor edit</span>
-              <span class="option-sub">The adjustments open in the editor now.</span>
+        <div class="bulk-row top">
+          <span class="bulk-label">Apply</span>
+          <div class="option-cards three" id="bulk-source-cards">
+            <button class="option-card" type="button" data-value="photo">
+              <span class="option-title">A finished photo's edit</span>
+              <span class="option-sub" id="bulk-photo-sub"></span>
             </button>
             <button class="option-card" type="button" data-value="preset">
               <span class="option-title">A preset</span>
-              <span class="option-sub">One of your presets or the looks, chosen below.</span>
+              <span class="option-sub">One of yours, or a look.</span>
             </button>
             <button class="option-card" type="button" data-value="clear">
-              <span class="option-title">Clear edits</span>
-              <span class="option-sub">Remove all adjustments from the targets.</span>
+              <span class="option-title">Nothing</span>
+              <span class="option-sub">Clears the edits they have.</span>
             </button>
           </div>
         </div>
+        <!-- From a finished photo: which one, what of its edit, and whether each
+             photo's light is matched to it. -->
+        <div class="bulk-row top" id="bulk-finished-row">
+          <span class="bulk-label">Finished photo</span>
+          <div class="bulk-stack">
+            <div class="bulk-strip" id="bulk-finished" role="listbox" aria-label="Finished photo"></div>
+            <span class="bulk-note" id="bulk-finished-name"></span>
+          </div>
+        </div>
+        <div class="bulk-row top" id="bulk-match-row">
+          <span class="bulk-label">Light</span>
+          <div class="bulk-stack">
+            <label class="cb"><input type="checkbox" id="bulk-match" /> Match each photo's light to it</label>
+            <span class="bulk-note">Sets exposure and white balance photo by photo, so they all come out
+              lit like the finished one. Off, its own numbers are copied.</span>
+          </div>
+        </div>
+        <div class="bulk-row top" id="bulk-parts-row">
+          <span class="bulk-label">Copy</span>
+          <div class="bulk-parts" id="bulk-parts"></div>
+        </div>
+        <div class="bulk-row" id="bulk-rest-row">
+          <span class="bulk-label">Other settings</span>
+          <span class="seg" id="bulk-rest">
+            <button data-bulk-rest="keep" type="button" class="active">Keep</button><button
+                    data-bulk-rest="clear" type="button">Clear</button>
+          </span>
+          <span class="bulk-note" id="bulk-rest-note"></span>
+        </div>
         <div class="bulk-row" id="bulk-preset-row">
-          <label>Preset</label>
+          <label for="bulk-preset-select">Preset</label>
           <select id="bulk-preset-select"><option value="">Choose a preset…</option></select>
         </div>
-        <div class="bulk-row" id="bulk-mode-row">
-          <label>Apply as</label>
-          <span id="bulk-mode">
-            <button data-bulk-mode="add" type="button" class="active">add on top</button><button
-                    data-bulk-mode="replace" type="button">replace</button>
-          </span>
-          <span class="bulk-mode-note" id="bulk-mode-note"></span>
+        <div class="bulk-row top">
+          <span class="bulk-label">To</span>
+          <div class="option-cards three" id="bulk-scope-cards">
+            <button class="option-card" type="button" data-value="selected">
+              <span class="option-title">The selection</span>
+              <span class="option-sub" id="bulk-n-selected"></span>
+            </button>
+            <button class="option-card" type="button" data-value="scene">
+              <span class="option-title">The whole scene</span>
+              <span class="option-sub" id="bulk-n-scene"></span>
+            </button>
+            <button class="option-card" type="button" data-value="picks">
+              <span class="option-title">All picks</span>
+              <span class="option-sub" id="bulk-n-picks"></span>
+            </button>
+          </div>
         </div>
         <div class="bulk-row">
           <label for="bulk-into">Save as</label>

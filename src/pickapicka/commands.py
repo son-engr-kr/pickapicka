@@ -23,7 +23,7 @@ from urllib.parse import quote
 
 import click
 
-from . import editing, exporting, fsutil, metadata, userstate
+from . import editing, exporting, fsutil, metadata, presets as presets_mod, userstate
 from .link import Link, LinkError, connect, find_running
 
 DECISIONS = ("pick", "review", "reject")
@@ -652,6 +652,50 @@ def edit(rel_paths: tuple[str, ...], project: str | None, set_json: str | None,
         emit({"photos": _photos_back(r), "skipped": r["skipped"], **_where(link)})
 
 
+@click.command()
+@click.argument("finished", metavar="FINISHED")
+@click.argument("rel_paths", nargs=-1)
+@project_option
+@click.option("--part", "parts", multiple=True, metavar="PART",
+              help="Copy only these parts of its edit: " + ", ".join(presets_mod.BRINGABLE)
+                   + ". Repeatable, or comma-separated. Default: every part it sets but "
+                   + ", ".join(presets_mod.PHOTO_OWN) + " and healing, which are usually a photo's own.")
+@click.option("--light-only", is_flag=True, help="Copy no part: only match exposure and white balance.")
+@click.option("--clear-rest", is_flag=True,
+              help="Also clear what each photo has that is not copied, but for its crop, lens and repairs.")
+@click.option("--slot", type=click.IntRange(0, 5),
+              help="Save the result as a version in this slot (0-5) instead.")
+@click.option("--name", default="", help="With --slot: the version's name.")
+@agent_command
+def match(finished: str, rel_paths: tuple[str, ...], project: str | None, parts: tuple[str, ...],
+          light_only: bool, clear_rest: bool, slot: int | None, name: str) -> None:
+    """Give photos the edit of a FINISHED one, each at its own exposure and white
+    balance, so that a series comes out lit alike. The light is compared on the
+    face of a person who is in both, else over the middle of the frame. A JPEG's
+    white balance is copied, as the file does not say what the camera set. The
+    answer gives the exposure, temp and tint each photo got."""
+    rels = [r for r in _rels(rel_paths) if r != finished]
+    if light_only and parts:
+        raise click.UsageError("--light-only copies no part, so give no --part with it")
+    with connect(project) as link:
+        db = _db(link)
+        edit = _known(db, [finished])[0].get("edit") or {}
+        _known(db, rels)
+        said = link.post("/api/presets/inspect", {"edit": edit})
+        chosen = [p.strip() for given in parts for p in given.split(",")] if parts else \
+            [] if light_only else [p for p in said["modified"] if p not in said["photo_own"]]
+        r = link.post("/api/edit/bulk", {"rel_paths": rels, "edit": edit, "parts": chosen,
+                                         "rest": "clear" if clear_rest else "keep", "match_to": finished,
+                                         "slot": slot, "slot_name": name}, change=True)
+        remember(link, f"match to {finished}", "edits", r["before"])
+        photos = _photos_back(r)
+        for photo in photos:
+            now = r["photos"][photo["rel_path"]]
+            got = (now.get("edit") if slot is None else now["edit_slots"][slot]["edit"]) or {}
+            photo.update({k: got.get(k, 0) for k in ("exposure", "temp", "tint")})
+        emit({"finished": finished, "parts": chosen, "photos": photos, "skipped": r["skipped"], **_where(link)})
+
+
 def _all_presets(link: Link) -> list[dict[str, Any]]:
     return link.get("/api/presets")["presets"]
 
@@ -804,4 +848,4 @@ def undo(project: str | None) -> None:
 
 
 ALL = [status, projects, scenes, photos, photo, people, thumb, view, sheet,
-       decide, mark, quick, edit, presets, apply, sliders, export, undo]
+       decide, mark, quick, edit, presets, apply, match, sliders, export, undo]

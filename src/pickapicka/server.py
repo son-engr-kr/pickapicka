@@ -32,7 +32,7 @@ from . import (
     aifill as aifill_mod, cameras, db, denoise as denoise_mod, editing, genfill as genfill_mod,
     healing as healing_mod,
     modelstore, exifinfo, exporting, film as film_mod, folderinfo, fsutil, hdr, imfile,
-    launch, link, looks as looks_mod, lut as lut_mod, metadata as metadata_mod, originals as originals_mod,
+    launch, link, looks as looks_mod, lut as lut_mod, matching, metadata as metadata_mod, originals as originals_mod,
     portrait as portrait_mod,
     presets as presets_mod, projects as projects_mod,
     redeye as redeye_mod, transform as transform_mod, raw, relink, scenes, segment as segment_mod,
@@ -40,7 +40,7 @@ from . import (
     updater as updater_mod, userstate, watermark as watermark_mod,
 )
 from .scoring import objects as objects_mod
-from . import lens as lens_mod, lensdata as lensdata_mod
+from . import cluster, lens as lens_mod, lensdata as lensdata_mod
 from .scorer import (
     SUPPORTED_EXTS,
     _is_supported,
@@ -84,6 +84,7 @@ EDIT_VARIANTS_PER_PHOTO = 10  # the decodes, the denoised copy, those corrected,
 PORTRAIT_CACHE_MAX = 64    # photos whose faces are kept analysed
 FILL_CACHE_MAX = 64        # AI fill patches kept decoded
 MEASURE_CACHE_MAX = 48     # small copies Keep brightness measures, kept decoded
+MATCH_WORKERS = 4          # photos read at once when a series is matched, about 50 ms each
 PREFETCH_MAX = 2           # neighbours decoded ahead: under EDIT_BASE_CACHE_MAX with the current one
 FULL_BASE_CACHE_MAX = 2    # full-res decode LRU: big arrays, so keep very few
 FULL_BASE_ARRAYS_MAX = 3   # ...in all: a photo's decode, the corrected one, and that denoised
@@ -196,8 +197,17 @@ class EditBulkPayload(BaseModel):
     # "add" lays the edit over whatever each photo already has (masks append);
     # "replace" overwrites, which is what this endpoint has always done.
     mode: Literal["replace", "add"] = "replace"
+    # Instead of the whole edit in either mode, these parts of it (presets.BRINGABLE,
+    # and none of them is a choice too): `presets.bring`, which reads `rest` and not
+    # `mode`.
+    parts: list[str] | None = None
+    rest: Literal["keep", "clear"] = "keep"
+    # The finished photo `edit` was made on. Every other photo's exposure and white
+    # balance are then set from its own light, so it comes out lit like that one
+    # (`matching`), whatever else of the edit it is given.
+    match_to: str | None = None
     # A preset instead of an edit: laid on each photo's own by presets.apply,
-    # which has no modes; `edit` and `mode` are then not read.
+    # which has no modes; everything above is then not read.
     preset_id: str | None = None
     amount: float = Field(default=100, ge=0, le=200)
     # Into this edit slot (0-based) instead: the result is saved as a version
@@ -205,6 +215,17 @@ class EditBulkPayload(BaseModel):
     # in "replace" mode, the slot is cleared.
     slot: int | None = None
     slot_name: str = ""
+
+
+class EditBringPayload(BaseModel):
+    """The look of the finished photo `source` on another, whose edit in the editor is
+    `edit`: worked out and handed back, not saved."""
+    rel_path: str
+    edit: dict[str, Any] = {}
+    source: str
+    parts: list[str] | None = None      # as in EditBulkPayload; None for all that belong to a look
+    rest: Literal["keep", "clear"] = "keep"
+    match: bool = True
 
 
 class EditEntry(BaseModel):
@@ -733,6 +754,8 @@ class AppContext:
         # that applying a preset to a few hundred photos pushes none of those out.
         self.measure_cache: "OrderedDict[str, np.ndarray]" = OrderedDict()
         self.measure_lock = threading.Lock()
+        # Each photo's light as read for matching a series: a few numbers each.
+        self.lights: dict[str, matching.Light] = {}
         # Per photo: the automatic chromatic-aberration estimate made on its
         # preview decode, and the optics of its last settled editor render,
         # whose analysis (faces, segmentation, range source) a drag reuses.
@@ -816,6 +839,7 @@ class AppContext:
         self.ca_cache.clear()
         self.settled_optics.clear()
         self.measure_cache.clear()
+        self.lights.clear()
         self.lens_asked.clear()
         self.opening_state = self._fresh_opening_state()
 
@@ -896,6 +920,7 @@ class AppContext:
         self.ca_cache.clear()
         self.settled_optics.clear()
         self.measure_cache.clear()
+        self.lights.clear()
         self.lens_asked.clear()
 
     def _rebuild_index(self) -> None:
@@ -993,6 +1018,60 @@ class AppContext:
             while len(self.measure_cache) > MEASURE_CACHE_MAX:
                 self.measure_cache.popitem(last=False)
         return arr
+
+    # ----- a series matched to one finished photo -----
+
+    def light_of(self, rel_path: str) -> matching.Light:
+        """What a photo shows of the light it was taken in, read once: from the file its
+        thumbnail comes from, as `measure_base` does. A RAW on a drive that is away has
+        its cached preview, and only its white balance goes unread."""
+        found = self.lights.get(rel_path)
+        if found is not None:
+            return found
+        photo = self.photo_index[rel_path]
+        src, original = _thumb_source(self, rel_path, photo), self.source_path(rel_path)
+        if not src.is_file():
+            raise OriginalMissing(str(src))
+        with Image.open(src) as im:
+            im.draft("RGB", (matching.EDGE, matching.EDGE))   # a no-op for anything but JPEG
+            im = ImageOps.exif_transpose(im).convert("RGB")
+            im.thumbnail((matching.EDGE, matching.EDGE), Image.Resampling.LANCZOS)
+            small = np.asarray(im)
+        w, h = photo["width"], photo["height"]
+        found = matching.measure(
+            small, [(x / w, y / h, bw / w, bh / h) for x, y, bw, bh in
+                    (f["bbox_xywh"] for f in photo.get("faces") or [])],
+            when=datetime.fromisoformat(photo["captured_at"]) if photo.get("captured_at") else None,
+            camera=str(self.photo_meta(rel_path).get("model") or ""),
+            white=raw.white_balance(original) if photo.get("type") == "raw" and original.is_file() else None)
+        self.lights[rel_path] = found
+        return found
+
+    def matched(self, finished: str, edit: dict[str, Any] | None,
+                rel_paths: list[str]) -> dict[str, dict[str, float]]:
+        """`matching.fit` of `edit`, made on `finished`, for each of the others."""
+        rels = [r for r in dict.fromkeys(rel_paths) if r != finished]
+        with ThreadPoolExecutor(MATCH_WORKERS) as pool:
+            lights = dict(zip([finished, *rels], pool.map(self.light_of, [finished, *rels])))
+        # Faces in no group are told apart by themselves, for which the rows are read.
+        loose = any(not f.get("person_id") and f.get("embedding_idx") is not None
+                    for r in (finished, *rels) for f in self.photo_index[r].get("faces") or [])
+        rows = np.load(embeddings_path(self.db_path)) if loose else None
+        return {r: matching.fit(edit, lights[finished], lights[r], self._in_both(finished, r, rows))
+                for r in rels}
+
+    def _in_both(self, a: str, b: str, rows: np.ndarray | None) -> list[tuple[int, int]]:
+        """The faces of two photos that are one person's, as pairs of their indexes: by
+        the people they were grouped into, and by the faces themselves (`rows`, the
+        embeddings) for one that is in no group."""
+        def one_person(x: dict[str, Any], y: dict[str, Any]) -> bool:
+            if x.get("person_id") and y.get("person_id"):
+                return x["person_id"] == y["person_id"]
+            at = [f.get("embedding_idx") for f in (x, y)]
+            return rows is not None and all(i is not None and i < len(rows) for i in at) \
+                and cluster.alike(rows[at[0]], rows[at[1]])
+        faces = [self.photo_index[r].get("faces") or [] for r in (a, b)]
+        return [(i, j) for i, x in enumerate(faces[0]) for j, y in enumerate(faces[1]) if one_person(x, y)]
 
     # ----- the lens a photo was taken through -----
     #
@@ -4358,6 +4437,12 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
             raise HTTPException(
                 status_code=400,
                 detail=f"slot must be 0..{EDIT_SLOTS - 1}, got {payload.slot}")
+        _bringable(payload.parts or [])
+        if payload.match_to is not None:
+            if payload.preset_id is not None:
+                raise HTTPException(status_code=400, detail="a preset has no photo to match to")
+            if ctx.photo_index.get(payload.match_to) is None:
+                raise HTTPException(status_code=404, detail=f"photo not found: {payload.match_to}")
         return [ctx.photo_index[rp] for rp in payload.rel_paths]
 
     def _edit_entry(photo: dict[str, Any]) -> dict[str, Any]:
@@ -4390,20 +4475,30 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
                 continue
             if preset is not None:
                 replaces = presets_mod.replaced_by(own, preset, payload.amount)
+            elif payload.parts is not None:
+                replaces = presets_mod.replaced_parts(
+                    own, presets_mod.bring(own, payload.edit, payload.parts, payload.rest))
             elif payload.mode == "add":
                 replaces = presets_mod.replaced_parts(own, editing.merge_additive(own, payload.edit))
             else:
                 replaces = presets_mod.replaced_parts(
                     own, _keep_own(editing.normalize(payload.edit), own))
+            if payload.match_to not in (None, photo["rel_path"]):
+                # Taken as changed without being worked out: that reads the photo.
+                e = editing.normalize(own)
+                moved = {part for part, keys in (("light", ("exposure",)), ("color", ("temp", "tint")))
+                         if any(e[k] for k in keys)}
+                replaces = [p for p in (*presets_mod.PARTS, *presets_mod.REPAIRS) if p in moved or p in replaces]
             landed.append({"rel_path": photo["rel_path"], "replaces": replaces})
         return {"edited": landed}
 
     @app.post("/api/edit/bulk")
     def bulk_edit(payload: EditBulkPayload) -> dict[str, Any]:
         photos = _bulk_photos(payload)
-        clear_slot = (payload.slot is not None and payload.preset_id is None
+        clear_slot = (payload.slot is not None and payload.preset_id is None and payload.parts is None
                       and payload.mode == "replace" and not payload.edit)
         preset = _preset(payload.preset_id) if payload.preset_id else None
+        matched = ctx.matched(payload.match_to, payload.edit, payload.rel_paths) if payload.match_to else {}
         # Each photo as it was, for the Undo that follows.
         before = [_edit_entry(photo) for photo in photos]
         skipped: dict[str, list[str]] = {}
@@ -4416,12 +4511,18 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
                 edit, left_out = _apply_preset(rp, photo.get("edit"), preset, payload.amount)
                 if left_out:
                     skipped[rp] = left_out
+            elif payload.parts is not None:
+                edit, left_out = _bring(rp, photo.get("edit"), payload.edit, payload.parts, payload.rest)
+                if left_out:
+                    skipped[rp] = left_out
             elif payload.mode == "add":
                 edit = ctx.lens_held(rp, photo.get("edit"),
                                      editing.merge_additive(photo.get("edit"), payload.edit),
                                      None if lens_mod.is_neutral((payload.edit or {}).get("lens")) else payload.edit)
             else:
                 edit = ctx.fitted(rp, _keep_own(editing.normalize(payload.edit), photo.get("edit")))
+            if rp in matched:
+                edit = matching.with_fit(edit, matched[rp])
             _keep_lut(ctx, edit)
             if payload.slot is None:
                 _apply_edit_to_photo(photo, edit)
@@ -4439,6 +4540,23 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
         # than left to work it out.
         return {"updated": len(payload.rel_paths), "skipped": skipped, "before": before,
                 "photos": {rp: _photo_wire(ctx.photo_index[rp]) for rp in payload.rel_paths}}
+
+    @app.post("/api/edit/bring")
+    def bring_edit(payload: EditBringPayload) -> dict[str, Any]:
+        """The look of a finished photo on the one in the editor, matched to its light:
+        what "Apply to more" does to each photo, for one, and nothing saved."""
+        _require_loaded()
+        for rp in (payload.rel_path, payload.source):
+            if ctx.photo_index.get(rp) is None:
+                raise HTTPException(status_code=404, detail=f"photo not found: {rp}")
+        finished = ctx.photo_index[payload.source].get("edit")
+        parts = _bringable(payload.parts) if payload.parts is not None else \
+            [p for p in presets_mod.modified_parts(finished) if p not in presets_mod.PHOTO_OWN]
+        edit, skipped = _bring(payload.rel_path, payload.edit, finished or {}, parts, payload.rest)
+        if payload.match and payload.source != payload.rel_path:
+            fit = ctx.matched(payload.source, finished, [payload.rel_path])[payload.rel_path]
+            edit = matching.with_fit(edit, fit)
+        return {"edit": edit, "skipped": skipped, "parts": parts}
 
     @app.post("/api/edit/restore")
     def restore_edits(payload: RestoreEditsPayload) -> dict[str, Any]:
@@ -4701,16 +4819,7 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
             return ctx.lens_held(rel_path, base, presets_mod.apply(base, what, amount, auto=auto),
                                  what["edit"] if sets_lens else None)
         out = lay(preset)
-        skipped: list[str] = []
-        brought = [m for m in out["masks"] if m.get("preset") == preset["id"]
-                   and all(s["type"] == "auto" for s in editing.mask_shapes(m))]
-        if brought:
-            fields = ctx.auto_fields(rel_path, {**out, "masks": [
-                {**m, "adj": {**m["adj"], "exposure": 1.0}} for m in brought]})
-            for m in brought:
-                if all(float(fields[g].max()) <= 0.5 for g in editing.mask_groups(m)):
-                    skipped.append(m["name"] or ", ".join(sorted(editing.mask_groups(m))))
-                    out["masks"].remove(m)
+        skipped = _leave_out_empty(rel_path, out, [m for m in out["masks"] if m.get("preset") == preset["id"]])
         if presets_mod.KEEP_LIGHT in preset["parts"]:
             # The brightness kept is the photo's before this preset, with
             # Auto light when the preset brings that too.
@@ -4718,6 +4827,34 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
                 lay({**preset, "parts": [presets_mod.AUTO_LIGHT]})
             out = presets_mod.keep_light(reference, out, lambda e: _measure_render(rel_path, e))
         return editing.normalize(out), skipped
+
+    def _leave_out_empty(rel_path: str, edit: dict[str, Any], brought: list[dict[str, Any]]) -> list[str]:
+        """Take the automatic layers this photo has nothing for out of `edit`, of those
+        just brought to it, and name them (see `_apply_preset`)."""
+        automatic = [m for m in brought if all(s["type"] == "auto" for s in editing.mask_shapes(m))]
+        if not automatic:
+            return []
+        fields = ctx.auto_fields(rel_path, {**edit, "masks": [
+            {**m, "adj": {**m["adj"], "exposure": 1.0}} for m in automatic]})
+        empty = [m for m in automatic
+                 if all(float(fields[g].max()) <= 0.5 for g in editing.mask_groups(m))]
+        for m in empty:
+            edit["masks"].remove(m)
+        return [m["name"] or ", ".join(sorted(editing.mask_groups(m))) for m in empty]
+
+    def _bring(rel_path: str, own: dict[str, Any] | None, edit: dict[str, Any], parts: list[str],
+               rest: str) -> tuple[dict[str, Any], list[str]]:
+        """`presets.bring` for this photo, and the layers left out as `_apply_preset` does."""
+        out = ctx.lens_held(rel_path, own, presets_mod.bring(own, edit, parts, rest),
+                            edit if "lens" in parts else None)
+        before = editing.normalize(own)["masks"]
+        return out, _leave_out_empty(rel_path, out, [m for m in out["masks"] if m not in before])
+
+    def _bringable(parts: list[str]) -> list[str]:
+        unknown = set(parts) - set(presets_mod.BRINGABLE)
+        if unknown:
+            raise HTTPException(status_code=400, detail=f"bad parts: {sorted(unknown)}")
+        return parts
 
     def _measure_render(rel_path: str, edit: dict[str, Any] | None) -> np.ndarray:
         """The photo small, under its global grade: what Keep brightness

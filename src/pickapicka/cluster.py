@@ -289,6 +289,12 @@ def _unit(rows: np.ndarray) -> np.ndarray:
     return rows / (np.linalg.norm(rows, axis=-1, keepdims=True) + 1e-9)
 
 
+def alike(a: np.ndarray, b: np.ndarray) -> bool:
+    """Whether two faces' embeddings are close enough to be one person's, by the
+    distance the grouping goes by."""
+    return float(1.0 - _unit(a) @ _unit(b)) <= DEFAULT_EPS
+
+
 def _next_group(groups: list[dict[str, Any]]) -> tuple[int, int]:
     """The number for the next group's id, and its priority, after those there."""
     ids = [int(g["id"][1:]) for g in groups if g["id"][1:].isdigit()]

@@ -17,6 +17,8 @@ const state = {
   filter: "all",
   // Photos whose original is gone from disk, by rel_path (checkChanges).
   missing: new Set(),
+  // The photo whose edit was saved last in the editor, this session (rel_path).
+  lastSaved: null,
   // Within a scene: "time" is shooting order; "people" puts photos of
   // higher-priority people first, which pulls a burst apart wherever its
   // frames see different people.
@@ -692,7 +694,7 @@ const SHORTCUT_TIPS = {
   "#people-manage-btn": ["Rename people, set priority, exclude clusters", null],
   "#reject-undecided-btn": ["Mark every undecided photo in this scene as reject", null],
   "#export-picks-btn": ["Copy all PICK photos to a folder", null],
-  "#selection-apply": ["Apply an edit or preset to the selection", null],
+  "#selection-apply": ["Apply a finished photo's edit or a preset to the selection", null],
   "#selection-download": ["Save the selected photos to your Downloads folder", "D"],
   "#selection-all": ["Select every photo shown", `${MOD_KEY}A`],
   "#select-all-btn": ["Select every photo shown", `${MOD_KEY}A`],
@@ -714,6 +716,7 @@ const SHORTCUT_TIPS = {
   "#edit-apply-more": ["Apply this edit to more photos", null],
   "#guide-open": ["Step-by-step editing guides", null],
   "#preset-open": ["Presets: apply one, or save this edit as one", null],
+  "#edit-like-last": ["The edit of the last photo you saved, matched to this one's light", "L"],
   "#wb-pick": ["White balance — click something that should be grey", null],
   "#point-pick": ["Pick a colour off the photo to move it, and only it", null],
   "#wb-reset": ["Zero Temperature and Tint", null],
@@ -1014,6 +1017,7 @@ async function loadDb() {
   const res = await fetch("/api/db");
   if (!res.ok) throw new Error(`db load failed: ${res.status}`);
   const data = await res.json();
+  if (state.projectDir !== data.project_dir) state.lastSaved = null;
   state.projectDir = data.project_dir;
   $("#project-name").textContent = data.project_name || "";
   $("#project-name").title = data.project_name || "";
@@ -3620,6 +3624,7 @@ function openEditModal(absIdx) {
   $("#edit-compare").classList.remove("holding");
   $("#edit-status").textContent = "";
   editSession.livePreset = null;     // a preset is live on the photo it was applied to
+  syncLikeLast();
   // Every photo opens fitted; the zoom is a per-photo inspection, not a mode.
   editSession.view = { zoom: 0, cx: 0.5, cy: 0.5 };
   // Until the first render says (X-Frame-Size), the scored frame stands in for
@@ -4704,7 +4709,7 @@ async function persistEdit() {
   const updated = await res.json();
   const photo = state.photos.find((p) => p.rel_path === rel);
   if (photo) {
-    if (updated.edit) { photo.edit = updated.edit; photo.edited_at = updated.edited_at; }
+    if (updated.edit) { photo.edit = updated.edit; photo.edited_at = updated.edited_at; state.lastSaved = rel; }
     else { delete photo.edit; delete photo.edited_at; }
   }
   // What the server kept is what was saved. Layers it dropped (a layer with no
@@ -9007,8 +9012,10 @@ function renderLivePreset() {
   $("#preset-note").classList.toggle("hidden", !(l && l.skipped.length));
   if (!l) return;
   $("#preset-live-name").textContent = l.name;
-  $("#preset-amount").value = l.amount;
-  $("#preset-amount-val").textContent = l.amount;
+  // Another photo's edit has no strength to set: its light is worked out for this one.
+  for (const id of ["#preset-amount", "#preset-amount-val"]) $(id).classList.toggle("hidden", l.amount === null);
+  $("#preset-amount").value = l.amount ?? 100;
+  $("#preset-amount-val").textContent = l.amount ?? "";
   $("#preset-note").textContent = l.skipped.length
     ? `Nothing in this photo for ${l.skipped.join(", ")}, so ${l.skipped.length === 1 ? "that layer was" : "those layers were"} left out.`
     : "";
@@ -9062,6 +9069,41 @@ async function setPresetAmount(v) {
     previewDuringDrag();
   }
   presetAmount.busy = false;
+}
+
+// ----- the look of the last photo -----
+// What a series needs on every photo after the first: the edit of the one saved
+// last, matched to this photo's light (the server's `bring`, as "Apply to more"
+// does it). It takes the place of the look this photo had and is live as a
+// preset is, so Remove, another preset or Undo takes it back.
+function lastSavedPhoto() {
+  const others = state.photos.filter((p) => p.edit && p.rel_path !== editSession.relPath);
+  return others.find((p) => p.rel_path === state.lastSaved)
+    || others.reduce((a, b) => (!a || (b.edited_at || "") > (a.edited_at || "") ? b : a), null);
+}
+
+async function likeLastPhoto() {
+  const from = lastSavedPhoto();
+  const rel = editSession.relPath;
+  if (!from || !rel) return;
+  if (presetHasAuto(from) && !(await ensureSegmentModel())) return;
+  $("#edit-status").textContent = `matching to ${basename(from.rel_path)}…`;
+  const live = livePreset();
+  const before = mergeNeutralEdit(live ? live.before : editSession.edit);
+  const res = await fetch("/api/edit/bring", {
+    ...JSON_POST, body: JSON.stringify({ rel_path: rel, edit: editBody(before), source: from.rel_path, rest: "clear" }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (editSession.relPath !== rel) return;          // on to another photo meanwhile
+  if (!res.ok) { $("#edit-status").textContent = "could not match: " + errText(data, res); return; }
+  setLivePreset({ id: null, name: `Like ${basename(from.rel_path)}` }, before, data, null);
+}
+
+function syncLikeLast() {
+  const from = lastSavedPhoto(), btn = $("#edit-like-last");
+  btn.disabled = !from;
+  btn.dataset.tip = from ? `The edit of ${basename(from.rel_path)}, the last you saved, matched to this photo's light`
+    : "The edit of the last photo you saved, matched to this one's light. No other photo has one yet";
 }
 
 function removeLivePreset() {
@@ -9297,6 +9339,7 @@ function bindPresets() {
   $("#preset-new").addEventListener("click", () => { openPresetPanel(false); openPresetSave(); });
   $("#preset-amount").addEventListener("input", (e) => setPresetAmount(Number(e.target.value)));
   $("#preset-remove").addEventListener("click", removeLivePreset);
+  $("#edit-like-last").addEventListener("click", likeLastPhoto);
   $("#preset-save-cancel").addEventListener("click", () => $("#preset-save-modal").classList.add("hidden"));
   $("#preset-save-close").addEventListener("click", () => $("#preset-save-modal").classList.add("hidden"));
   $("#preset-save-confirm").addEventListener("click", confirmPresetSave);
@@ -9650,30 +9693,74 @@ function renderSelectionBar() {
   renderQuickEdit();
 }
 
-// `pending`: what Apply sends and to which photos, from the check until it is
-// sent; `running` while it is.
-const bulkState = { currentEdit: null, pending: null, running: false };
+// Where an edit can be taken from (`finished`: a photo's path and its edit), and of
+// the one chosen (`from`) the parts its edit sets, those usually a photo's own, and
+// the ones ticked. `scene`: the one "The whole scene" means. `pending`: what Apply
+// sends and to which photos, from the check until it is sent; `running` while it is.
+const bulkState = { finished: [], from: null, sets: [], own: [], parts: new Set(), scene: null,
+                    pending: null, running: false };
+const BULK_FINISHED_MAX = 40;       // photos to choose the finished one from
 
 function openBulkModal(opts) {
   opts = opts || {};
-  bulkState.currentEdit = (opts.fromEditor && editSession.edit)
-    ? mergeNeutralEdit(editSession.edit) : null;
-  $("#bulk-n-selected").textContent = `${state.selection.size} photo(s)`;
-  $("#bulk-n-scene").textContent =
-    `${(state.byScene.get(state.selectedScene) || []).length} photo(s)`;
-  $("#bulk-n-picks").textContent =
-    `${state.photos.filter((p) => p.decision === "pick").length} photo(s)`;
+  const open = opts.fromEditor ? state.photos.find((p) => p.rel_path === editSession.relPath) : null;
+  bulkState.scene = open ? open.scene : state.selectedScene;
+  bulkState.finished = open
+    ? [{ rel: open.rel_path, edit: mergeNeutralEdit(editSession.edit), src: editSession.objUrl }]
+    : editedPhotos().map((p) => ({ rel: p.rel_path, edit: mergeNeutralEdit(p.edit), src: thumbUrl(p) }));
+  $("#bulk-photo-sub").textContent = open ? "This one, as it is in the editor."
+    : bulkState.finished.length ? "Taken from a photo you have edited." : "No photo has been edited yet.";
+  $('#bulk-source-cards [data-value="photo"]').disabled = !bulkState.finished.length;
   setOptionCardValue("#bulk-scope-cards", opts.scope || (state.selection.size ? "selected" : "scene"));
-  const curCard = document.querySelector('#bulk-source-cards .option-card[data-value="current"]');
-  curCard.classList.toggle("disabled", !bulkState.currentEdit);
-  setOptionCardValue("#bulk-source-cards", bulkState.currentEdit ? "current" : "preset");
+  setOptionCardValue("#bulk-source-cards", bulkState.finished.length ? "photo" : "preset");
   renderPresetOptions();
+  setBulkRest("keep");
   $("#bulk-into").value = "";
   $("#bulk-slot-name").value = "";
   $("#bulk-status").textContent = "";
+  $("#bulk-finished").innerHTML = bulkState.finished.map(({ rel, src }) =>
+    `<button type="button" role="option" data-finished="${escapeAttr(rel)}" title="${escapeAttr(rel)}">`
+    + `<img data-src="${escapeAttr(src || "")}" alt="${escapeAttr(basename(rel))}" /></button>`).join("");
+  $$("#bulk-finished img").forEach((img) => bulkPictures.observe(img));
   hideBulkWarning();
+  if (bulkState.finished.length) chooseFinished(bulkState.finished[0].rel);
   updateBulkUi();
   $("#bulk-modal").classList.remove("hidden");
+}
+
+// The strip's pictures are asked for as they come into view: a RAW's can take a second
+// to make, and forty at once would keep Apply waiting behind them (see `confirmBulkApply`).
+const bulkPictures = new IntersectionObserver((seen) => {
+  for (const { target, isIntersecting } of seen) {
+    if (!isIntersecting) continue;
+    bulkPictures.unobserve(target);
+    if (target.dataset.src) target.src = target.dataset.src;
+  }
+});
+
+// The photos an edit can be taken from: those selected, then those of the scene on
+// screen, then the rest, each the last edited first.
+function editedPhotos() {
+  const rank = (p) => (state.selection.has(p.rel_path) ? 0 : p.scene === state.selectedScene ? 1 : 2);
+  return state.photos.filter((p) => p.edit)
+    .sort((a, b) => rank(a) - rank(b) || (b.edited_at || "").localeCompare(a.edited_at || ""))
+    .slice(0, BULK_FINISHED_MAX);
+}
+
+// The finished photo: every part of its edit is ticked but those usually a photo's
+// own and its heals, and the light is matched when it sets any.
+async function chooseFinished(rel) {
+  const { edit } = bulkState.finished.find((f) => f.rel === rel);
+  Object.assign(bulkState, { from: rel, sets: [], own: [], parts: new Set() });
+  const res = await fetch("/api/presets/inspect", { ...JSON_POST, body: JSON.stringify({ edit: editBody(edit) }) });
+  if (!res.ok) throw new Error(`edit inspect failed: ${res.status}`);
+  const info = await res.json();
+  if (bulkState.from !== rel) return;               // another was chosen meanwhile
+  bulkState.sets = [...info.modified, ...(edit.healing ? ["healing"] : [])];
+  bulkState.own = [...info.photo_own, "healing"];
+  bulkState.parts = new Set(info.modified.filter((k) => !info.photo_own.includes(k)));
+  $("#bulk-match").checked = !!(edit.exposure || edit.temp || edit.tint || !bulkState.sets.length);
+  updateBulkUi();
 }
 
 function closeBulkModal() {
@@ -9681,30 +9768,57 @@ function closeBulkModal() {
   $("#bulk-modal").classList.add("hidden");
 }
 
+function bulkRest() { return $("#bulk-rest .active").dataset.bulkRest; }
+
+function setBulkRest(rest) {
+  $$("#bulk-rest [data-bulk-rest]").forEach((b) => b.classList.toggle("active", b.dataset.bulkRest === rest));
+}
+
 function updateBulkUi() {
   const source = getOptionCardValue("#bulk-source-cards");
-  $("#bulk-preset-row").style.display = source === "preset" ? "" : "none";
-  // Clearing edits can only mean replace, and a preset has no modes: it sets
-  // the parts it carries and leaves each photo's others alone.
-  $("#bulk-mode-row").style.display = source === "clear" || source === "preset" ? "none" : "";
-  $("#bulk-mode-note").textContent = bulkMode() === "add"
-    ? "keeps each photo's own adjustments; masks are added to them"
-    : "discards each photo's current adjustments";
-  const rels = bulkScopeRelPaths(getOptionCardValue("#bulk-scope-cards"));
+  const show = (id, on) => $(id).classList.toggle("hidden", !on);
+  for (const id of ["#bulk-finished-row", "#bulk-match-row", "#bulk-parts-row", "#bulk-rest-row"]) show(id, source === "photo");
+  show("#bulk-preset-row", source === "preset");
+  if (source === "photo") renderBulkFinished();
+  for (const [id, scope] of [["#bulk-n-selected", "selected"], ["#bulk-n-scene", "scene"], ["#bulk-n-picks", "picks"]]) {
+    $(id).textContent = plural(bulkTargets(scope).length, "photo");
+  }
+  const rels = bulkTargets(getOptionCardValue("#bulk-scope-cards"));
   const n = rels.length, slot = bulkSlot();
   $("#bulk-slot-name").classList.toggle("hidden", slot === null || source === "clear");
-  let summary = n ? `${n} photo(s) will change` : "no target photos";
-  if (n && slot !== null) {
+  // With no part ticked and nothing matched there is nothing to give a photo.
+  const nothing = source === "photo" && !bulkState.parts.size && !$("#bulk-match").checked && bulkRest() === "keep";
+  let summary = !n ? "No photos to apply it to." : nothing ? "Tick a part to copy, or match the light."
+    : `${pluralPhrase(n, "photo changes", "photos change")}. The originals are never touched.`;
+  if (n && !nothing && slot !== null) {
     // Their own edits stay as they are; what a slot held before is the one
     // thing this replaces, so say how many hold something there.
     const held = rels.filter((r) => state.photos.find((p) => p.rel_path === r)?.edit_slots?.[slot]).length;
     summary = source === "clear"
-      ? `slot ${slot + 1} cleared on ${plural(held, "photo")} that have one`
-      : `a version in slot ${slot + 1} of ${plural(n, "photo")}; their own edits stay`
-        + (held ? `. ${held} already have one there, which this replaces` : "");
+      ? `Slot ${slot + 1} is cleared on the ${plural(held, "photo")} that ${held === 1 ? "has" : "have"} one.`
+      : `A version in slot ${slot + 1} of ${plural(n, "photo")}; their own edits stay.`
+        + (held ? ` ${pluralPhrase(held, "photo has", "photos have")} one there already, which this replaces.` : "");
   }
   $("#bulk-summary").textContent = summary;
-  $("#bulk-confirm").disabled = n === 0;
+  $("#bulk-confirm").disabled = n === 0 || nothing;
+}
+
+function renderBulkFinished() {
+  $$("#bulk-finished [data-finished]").forEach((b) => {
+    const on = b.dataset.finished === bulkState.from;
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-selected", String(on));
+  });
+  $("#bulk-finished-name").textContent = basename(bulkState.from);
+  const hints = { healing: "at the same place on every photo, as for dust on the sensor" };
+  $("#bulk-parts").innerHTML = bulkState.sets.length
+    ? bulkState.sets.map((k) =>
+      `<label class="cb"><input type="checkbox" data-part="${k}"${bulkState.parts.has(k) ? " checked" : ""} /> `
+      + `${BULK_TAKES[k]}${bulkState.own.includes(k) ? ` <span class="bulk-note">${hints[k] || "often this photo's own"}</span>` : ""}</label>`).join("")
+    : `<span class="bulk-note">This photo has no edit, so there is nothing to copy but its light.</span>`;
+  $("#bulk-rest-note").textContent = bulkRest() === "keep"
+    ? "What is not ticked stays as each photo has it."
+    : "What is not ticked goes back to nothing, but for each photo's crop, lens and heals.";
 }
 
 // The slot "Save as" puts the result in, or null for each photo's own edit.
@@ -9713,28 +9827,17 @@ function bulkSlot() {
   return v === "" ? null : Number(v);
 }
 
-function bulkScopeRelPaths(scope) {
-  if (scope === "selected") return [...state.selection];
-  if (scope === "scene") return (state.byScene.get(state.selectedScene) || []).map((p) => p.rel_path);
-  if (scope === "picks") return state.photos.filter((p) => p.decision === "pick").map((p) => p.rel_path);
-  return [];
+// The photos a scope means, but for the finished one: its edit is where it is from.
+function bulkTargets(scope) {
+  const rels = scope === "selected" ? [...state.selection]
+    : scope === "scene" ? (state.byScene.get(bulkState.scene) || []).map((p) => p.rel_path)
+    : state.photos.filter((p) => p.decision === "pick").map((p) => p.rel_path);
+  const from = getOptionCardValue("#bulk-source-cards") === "photo" ? bulkState.from : null;
+  return rels.filter((r) => r !== from);
 }
 
-function bulkSourceEdit(source) {
-  if (source === "current") return bulkState.currentEdit || {};
-  if (source === "clear") return {};
-  throw new Error(`no edit for bulk source ${source}`);
-}
-
-// "Clear edits" is inherently a replace; anything else respects the toggle.
-function bulkMode() {
-  if (getOptionCardValue("#bulk-source-cards") === "clear") return "replace";
-  const active = $("#bulk-mode .active");
-  return active ? active.dataset.bulkMode : "add";
-}
-
-// The request Apply sends, without the photos; null when it cannot be sent
-// yet, with the reason in the status line.
+// The request Apply sends, without the photos, and what to say it did (`done`, of
+// how many photos); null when it cannot be sent yet, with the reason in the status line.
 async function bulkRequest() {
   const source = getOptionCardValue("#bulk-source-cards");
   let body, done;
@@ -9743,15 +9846,23 @@ async function bulkRequest() {
     if (!preset) { $("#bulk-status").textContent = "Pick a preset first."; return null; }
     if (presetHasAuto(preset) && !(await ensureSegmentModel())) return null;
     body = { preset_id: preset.id, amount: 100 };
-    done = `Applied “${preset.name}” to`;
+    done = (photos) => `Applied “${preset.name}” to ${photos}`;
+  } else if (source === "photo") {
+    const { rel, edit } = bulkState.finished.find((f) => f.rel === bulkState.from);
+    const parts = [...bulkState.parts], match = $("#bulk-match").checked;
+    if (parts.includes("layers") && presetHasAuto({ edit }) && !(await ensureSegmentModel())) return null;
+    body = { edit: editBody(edit), parts, rest: bulkRest(), match_to: match ? rel : null };
+    done = (photos) => (parts.length ? `Gave ${photos} the edit of ${basename(rel)}${match ? ", matched to its light" : ""}`
+      : match ? `Matched the light of ${photos} to ${basename(rel)}` : `Cleared the look of ${photos}`);
   } else {
-    body = { edit: bulkSourceEdit(source), mode: bulkMode() };
-    done = source === "clear" ? "Cleared the edits of" : "Applied the edit to";
+    body = { edit: {}, mode: "replace" };
+    done = (photos) => `Cleared the edits of ${photos}`;
   }
   const slot = bulkSlot();
   if (slot !== null) {
     Object.assign(body, { slot, slot_name: $("#bulk-slot-name").value.trim() });
-    done = source === "clear" ? `Cleared slot ${slot + 1} of` : `Saved a version in slot ${slot + 1} of`;
+    done = (photos) => (source === "clear" ? `Cleared slot ${slot + 1} of ${photos}`
+      : `Saved a version in slot ${slot + 1} of ${photos}`);
   }
   return { body, source, slot, done };
 }
@@ -9767,12 +9878,14 @@ async function bulkPost(url, body) {
 // and can be left out; when none has, it goes straight ahead.
 async function confirmBulkApply() {
   if (bulkState.pending) { runBulkApply(bulkState.pending.rels); return; }
-  const rels = bulkScopeRelPaths(getOptionCardValue("#bulk-scope-cards"));
+  const rels = bulkTargets(getOptionCardValue("#bulk-scope-cards"));
   if (!rels.length) return;
   const req = await bulkRequest();
   if (!req) return;
   $("#bulk-confirm").disabled = true;
   $("#bulk-status").textContent = "Checking…";
+  // A browser holds six connections to a server: pictures still on their way give theirs up.
+  for (const img of $$("#bulk-finished img")) if (img.src && !img.complete) img.src = "";
   const { data, error } = await bulkPost("/api/edit/bulk/check", { ...req.body, rel_paths: rels });
   if (error) {
     $("#bulk-status").textContent = "Failed: " + error;
@@ -9801,7 +9914,8 @@ function showBulkWarning(edited) {
     msg = `This clears the edits of ${plural(k, "photo")}:`;
   } else {
     msg = `${k === n ? (k === 1 ? "It already has" : `All ${n} already have`) : `${k} of ${n} already have`} `
-      + "an edit. The settings listed are replaced; the rest of each edit stays.";
+      + "an edit. The settings listed are replaced"
+      + (bulkState.pending.body.rest === "clear" ? " or cleared; crop, lens and heals stay." : "; the rest of each edit stays.");
   }
   $("#bulk-warn-msg").textContent = msg;
   $("#bulk-warn-list").innerHTML = edited.map(({ rel_path, replaces }) => {
@@ -9851,7 +9965,7 @@ function bulkSkipEdited() {
 const BULK_BATCH = 8;
 
 async function runBulkApply(rels) {
-  const { body, done: verb } = bulkState.pending;
+  const { body, done } = bulkState.pending;
   bulkState.running = true;
   for (const id of ["#bulk-confirm", "#bulk-skip", "#bulk-cancel", "#bulk-modal-close"]) $(id).disabled = true;
   const before = [], skipped = {};
@@ -9871,19 +9985,19 @@ async function runBulkApply(rels) {
     // What did go through stays, and Undo can take it back.
     $("#bulk-status").textContent = `Failed after ${n} of ${rels.length}: ${error}`;
     $("#bulk-confirm").disabled = true;
-    if (n) showUndoToast(`${verb} ${n} of ${plural(rels.length, "photo")} before it failed.`,
+    if (n) showUndoToast(`${done(`${n} of ${plural(rels.length, "photo")}`)} before it failed.`,
                          () => restoreEdits(before));
     renderMain();
     return;
   }
   const left = Object.keys(skipped).length;
-  if (left) alert(`${left} photo${left === 1 ? " had" : "s had"} nothing for some of the preset's `
+  if (left) alert(`${pluralPhrase(left, "photo has", "photos have")} nothing for some of the `
                   + "automatic layers, so those layers were left out there.");
   closeBulkModal();
   clearSelection();
   recomputeFilter();
   renderMain();
-  showUndoToast(`${verb} ${plural(n, "photo")}.`, () => restoreEdits(before));
+  showUndoToast(`${done(plural(n, "photo"))}.`, () => restoreEdits(before));
 }
 
 // Photos as the server now has them, into the grid's copy (`edited_at` moves
@@ -10462,6 +10576,7 @@ function bindKeys() {
       // Layers: R, G and B add a shape to the selected one, as the buttons do
       // (and to a new layer while the whole photo is selected).
       if (k === "n" || k === "N") { addLayer(); e.preventDefault(); return; }
+      if (k === "l" || k === "L") { likeLastPhoto(); e.preventDefault(); return; }
       const kind = { r: "radial", g: "linear", b: "brush" }[k.toLowerCase()];
       if (kind) {
         if (editSession.tab !== "adjust") setEditTab("adjust");
@@ -11854,17 +11969,27 @@ function bindUi() {
   $("#bulk-cancel").addEventListener("click", bulkBack);
   $("#bulk-skip").addEventListener("click", bulkSkipEdited);
   $("#bulk-confirm").addEventListener("click", confirmBulkApply);
-  $("#bulk-mode").addEventListener("click", (e) => {
-    const b = e.target.closest("[data-bulk-mode]");
+  $("#bulk-rest").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-bulk-rest]");
     if (!b) return;
-    $$("#bulk-mode [data-bulk-mode]").forEach((x) => x.classList.toggle("active", x === b));
+    setBulkRest(b.dataset.bulkRest);
     updateBulkUi();
   });
+  $("#bulk-finished").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-finished]");
+    if (b) chooseFinished(b.dataset.finished);
+  });
+  $("#bulk-parts").addEventListener("change", (e) => {
+    const cb = e.target.closest("[data-part]");
+    if (!cb) return;
+    if (cb.checked) bulkState.parts.add(cb.dataset.part); else bulkState.parts.delete(cb.dataset.part);
+    updateBulkUi();
+  });
+  $("#bulk-match").addEventListener("change", updateBulkUi);
   $$("#bulk-scope-cards .option-card").forEach((c) =>
     c.addEventListener("click", () => { setOptionCardValue("#bulk-scope-cards", c.dataset.value); updateBulkUi(); }));
   $$("#bulk-source-cards .option-card").forEach((c) =>
     c.addEventListener("click", () => {
-      if (c.classList.contains("disabled")) return;
       setOptionCardValue("#bulk-source-cards", c.dataset.value);
       updateBulkUi();
     }));
@@ -14095,6 +14220,7 @@ const KEYMAP = {
       { k: ["←", "→"], label: "Previous / next photo", bar: "Photo" },
       { k: ["C"], label: "Hold to see the original", bar: "Original" },
       { k: ["F"], label: "Fit or 100%", bar: "Zoom" },
+      { k: ["L"], label: "The edit of the last photo you saved, matched to this one's light", bar: "Like last" },
       { k: ["Enter"], label: "Save", bar: "Save" },
       { k: ["Esc"], label: "Back out: tool, then shape, then mask, then the editor", bar: "Close" },
     ]},
@@ -14240,7 +14366,7 @@ const TOURS = {
     { target: "#edit-tabbtn-output", title: "Output",
       body: "The watermark, and saved versions of this photo's edit. A dot on a tab says it holds something; Adjust counts its layers." },
     { target: "#edit-save", title: "Save",
-      body: "Keeps the edit on this photo. <b>Cancel</b> throws the changes away. <b>Apply to more…</b> copies this edit to other photos." },
+      body: "Keeps the edit on this photo. <b>Cancel</b> throws the changes away. <b>Apply to more…</b> gives other photos this edit, each matched to this one's light." },
   ],
 };
 const tourState = { name: null, steps: [], i: 0 };

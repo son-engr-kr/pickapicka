@@ -1175,6 +1175,11 @@ def _tone_lut(e: dict[str, Any]) -> np.ndarray:
     return np.clip(_levels_and_curve(t, e), 0.0, 1.0).astype(np.float32)
 
 
+def wb_gains(e: dict[str, Any]) -> tuple[float, float, float]:
+    """What Temp and Tint multiply each channel's encoded value by."""
+    return _wb_gains(e) or (1.0, 1.0, 1.0)
+
+
 def _wb_gains(e: dict[str, Any]) -> tuple[float, float, float] | None:
     kt, ki = e["temp"] / 100.0, e["tint"] / 100.0
     if not kt and not ki:
@@ -3402,13 +3407,32 @@ def _exposure_in_stops(old: float) -> float:
     return round(min(hi, max(lo, stops)), 2)
 
 
+def exposure_stops(edit: dict[str, Any] | None) -> float:
+    """An edit's exposure in stops, whichever process it was made at."""
+    e = normalize(edit)
+    return _exposure_in_stops(e["exposure"]) if process_version(e) < 2 else float(e["exposure"])
+
+
+def with_exposure(edit: dict[str, Any] | None, stops: float) -> dict[str, Any]:
+    """`edit`, normalized, with its exposure at `stops`, said as its process says it:
+    for process 1 as the value that takes mid grey to the same place."""
+    e = normalize(edit)
+    if process_version(e) < 2:
+        grey = float(_linear_to_srgb(np.float32(0.18)))
+        stops = float(np.log2(float(_linear_to_srgb(np.float32(min(0.18 * 2.0 ** stops, 1.0)))) / grey))
+    lo, hi = _RANGES["exposure"]
+    e["exposure"] = round(min(hi, max(lo, stops)), 2)
+    return e
+
+
 _TONE_KEYS = ("contrast", "highlights", "shadows", "whites", "blacks")   # what process 4 changed
 
 
-def _at(e: dict[str, Any], pv: int) -> dict[str, Any]:
-    """A normalized edit said to be of process `pv`, its lens treated as it was: what
-    was cropped, masked and healed on a frame stays where it was put. One with
-    nothing in it has nothing to keep in place."""
+def made_at(edit: dict[str, Any] | None, pv: int) -> dict[str, Any]:
+    """An edit said to be of process `pv`, its values as they are and its lens treated
+    as it was: what was cropped, masked and healed on a frame stays where it was put.
+    One with nothing in it has nothing to keep in place."""
+    e = normalize(edit)
     used = uses_lens_data(e)
     empty = is_empty(e)
     e["pv"] = pv
@@ -3425,7 +3449,7 @@ def moved_up(edit: dict[str, Any] | None) -> dict[str, Any]:
     if process_version(e) == 2 and all(a["film"] is None for a in parts):
         e["pv"] = 3
     if process_version(e) == 3 and not any(a[k] for a in parts for k in _TONE_KEYS):
-        e = _at(e, 4)
+        e = made_at(e, 4)
     return e
 
 
@@ -3446,7 +3470,7 @@ def upgrade(edit: dict[str, Any] | None) -> dict[str, Any]:
     # PROCESS_VERSION), so its film keeps its settings and takes the new ones
     # at their defaults, which `normalize` already filled in. Process 4's tone
     # sliders keep their numbers too: none of the old curves has an equivalent.
-    return _at(e, PROCESS_VERSION)
+    return made_at(e, PROCESS_VERSION)
 
 
 # ----- white-balance picker -----------------------------------------------

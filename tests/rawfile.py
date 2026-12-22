@@ -107,12 +107,13 @@ def _tiff(entries: list[tuple[int, str, list | bytes]], pixels: bytes, path: Pat
     return path
 
 
-def _common(h: int, w: int, orientation: int, stops: float) -> list[tuple[int, str, list | bytes]]:
+def _common(h: int, w: int, orientation: int, stops: float,
+            gains: np.ndarray = GAINS) -> list[tuple[int, str, list | bytes]]:
     out = [(254, "I", [0]), (256, "I", [w]), (257, "I", [h]), (259, "H", [1]),
            (271, "A", b"Pickapicka"), (272, "A", b"Test sensor"), (273, "I", [0]),
            (274, "H", [orientation]), (278, "I", [h]), (284, "H", [1]),
            (50706, "B", [1, 4, 0, 0]), (50707, "B", [1, 1, 0, 0]), (50708, "A", b"Pickapicka Test sensor"),
-           (50721, "S", list(CAM_FROM_XYZ.ravel())), (50728, "R", list(1.0 / GAINS)), (50778, "H", [21])]
+           (50721, "S", list(CAM_FROM_XYZ.ravel())), (50728, "R", list(1.0 / gains)), (50778, "H", [21])]
     if stops:
         out.append((50730, "S", [stops]))
     return out
@@ -120,10 +121,11 @@ def _common(h: int, w: int, orientation: int, stops: float) -> list[tuple[int, s
 
 def bayer(path: Path, scene: np.ndarray, orientation: int = 1, pattern: tuple = RGGB,
           noise: float = 0.0, stops: float = 0.0, margins: tuple[int, int] = (0, 0),
-          extra: list[tuple[int, str, list | bytes]] = []) -> Path:
+          extra: list[tuple[int, str, list | bytes]] = [], gains: np.ndarray = GAINS) -> Path:
     """A DNG of `scene`, (h, w, 3) linear sRGB as the sensor lies, through a colour
     mosaic. `margins` is how many rows and columns at the top and left of it the
-    file says are not picture; `extra` is more tags for it."""
+    file says are not picture; `extra` is more tags for it. `gains` is the white
+    balance it says it was taken at, where that is not the one of the scene's light."""
     read = sensor(scene, noise)
     h, w = read.shape[:2]
     n = len(pattern)
@@ -134,7 +136,7 @@ def bayer(path: Path, scene: np.ndarray, orientation: int = 1, pattern: tuple = 
     numbers = np.rint(BLACK + mosaic * (WHITE - BLACK)).astype("<u2")
     if any(margins):
         extra = [*extra, (50829, "I", [*margins, h, w])]
-    return _tiff(_common(h, w, orientation, stops) + [
+    return _tiff(_common(h, w, orientation, stops, gains) + [
         (258, "H", [16]), (262, "H", [32803]), (277, "H", [1]), (279, "I", [numbers.nbytes]),
         (33421, "H", [n, n]), (33422, "B", [c for row in pattern for c in row]),
         (50714, "I", [BLACK]), (50717, "I", [WHITE]), *extra], numbers.tobytes(), path)

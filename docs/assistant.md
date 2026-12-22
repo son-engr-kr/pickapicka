@@ -46,6 +46,7 @@ it is kept in.
 | `sheet`, `view`, `thumb` | image files to look at: numbered contact sheets, one photo (as shot, edited, a 100% crop, or with a look tried on), thumbnails |
 | `decide`, `mark` | pick, review, reject; stars and colour labels |
 | `presets`, `apply` | the presets and the twenty looks; laying one on photos |
+| `match` | a finished photo's edit on the rest of its series, each matched to its light |
 | `quick`, `sliders` | sliders moved on many photos at once, auto tone, level |
 | `edit` | a whole edit written onto photos, or saved as a version |
 | `export` | the picks (or more) written out, edits applied |

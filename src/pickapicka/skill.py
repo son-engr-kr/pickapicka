@@ -87,6 +87,10 @@ picks you are leaving them with. Ask before rejecting whole scenes.
   `PK apply NAME REL...`. Looks keep each photo's brightness.
 - `PK quick REL... --by exposure=0.33 --auto --level`: sliders moved on each photo
   from where it is (`PK sliders` lists them), auto tone, horizon levelled.
+- `PK match FINISHED REL...`: once one photo looks right, give the rest of the series
+  its edit. Each photo's exposure and white balance are set from its own light, so
+  they come out alike where copied numbers would not. `--light-only` changes nothing
+  else. Look at a `PK sheet` of them afterwards.
 - `PK edit REL... --set JSON` writes a whole edit (`PK photo REL` shows one under
   "edit"); try it with `PK view REL --edit JSON` first.
 - `--slot 0..5` on `apply` and `edit` saves the result as a version beside the

@@ -95,7 +95,9 @@ from shapes that add, subtract and intersect, crop and straighten, defocus and
 motion and bloom and mosaic, film emulation built as a chain rather than a
 filter, watermarks from EXIF templates, presets that carry only the parts you
 tick, and twenty looks to start from (pastel, cinematic, film, black and white,
-comic and more) that leave each photo's brightness as it was.
+comic and more) that leave each photo's brightness as it was. Finish one photo of
+a series and the rest take its edit, each with its exposure and white balance
+matched to it.
 → [docs/editing.md](docs/editing.md)
 
 **With an AI assistant**: Claude Code or another assistant that runs commands

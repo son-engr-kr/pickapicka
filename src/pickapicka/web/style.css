@@ -1110,7 +1110,23 @@ body.resizing-edit, body.resizing-edit * { cursor: col-resize !important; user-s
 .bulk-body { padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; }
 .bulk-hint { margin: 0; font-size: 12px; color: var(--fg-dim); line-height: 1.55; }
 .bulk-row { display: flex; align-items: center; gap: 10px; }
-.bulk-row > label { width: 84px; font-size: 12px; color: var(--fg-dim); flex-shrink: 0; }
+.bulk-row.top { align-items: flex-start; }
+.bulk-row.hidden { display: none; }
+.bulk-row > label:first-child, .bulk-label { width: 92px; font-size: 12px; color: var(--fg-dim); flex-shrink: 0; }
+.bulk-row.top > .bulk-label { padding-top: 2px; }
+.bulk-row > .option-cards { flex: 1; }
+.option-cards.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.bulk-stack { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.bulk-note { font-size: 11px; line-height: 1.5; color: var(--fg-dim); }
+.bulk-row .cb { display: inline-flex; align-items: baseline; gap: 6px; font-size: 12px; cursor: pointer; }
+/* The finished photo is chosen by its picture. */
+.bulk-strip { display: flex; gap: 6px; overflow-x: auto; padding: 2px; margin: -2px; scrollbar-width: thin; }
+.bulk-strip button { flex: none; height: 76px; padding: 0; border: 2px solid transparent; border-radius: 5px;
+  background: var(--sunken); overflow: hidden; }
+.bulk-strip button img { height: 100%; min-width: 48px; display: block; }
+.bulk-strip button.active { border-color: var(--accent); }
+.bulk-parts { flex: 1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px 14px; }
+.bulk-parts > .bulk-note { grid-column: 1 / -1; }
 .bulk-row select { background: var(--bg-3); color: var(--fg); border: 1px solid var(--border);
   border-radius: 4px; padding: 6px 8px; font: inherit; font-size: 12px; flex: 1; }
 #bulk-status { font-size: 12px; color: var(--fg-dim); padding: 0 18px 12px; }
@@ -1130,7 +1146,7 @@ body.resizing-edit, body.resizing-edit * { cursor: col-resize !important; user-s
 .bulk-box footer button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 .bulk-box footer button.primary:hover { background: #5aa0f0; }
 .bulk-box footer button.primary:disabled { background: var(--bg-3); border-color: var(--border); color: var(--fg-dim); }
-.option-card.disabled { opacity: 0.4; pointer-events: none; }
+.option-card:disabled { opacity: 0.4; pointer-events: none; }
 
 /* ---------- deleting originals ---------- */
 #originals-modal { position: fixed; inset: 0; background: rgba(0,0,0,0.6);
@@ -1389,14 +1405,11 @@ body.resizing-edit, body.resizing-edit * { cursor: col-resize !important; user-s
 #preset-mode button.active { background: var(--accent); border-color: var(--accent);
   color: #fff; }
 
-#bulk-mode { display: inline-flex; }
-#bulk-mode button { font-size: 11px; padding: 3px 9px; border-radius: 0;
-  margin-left: -1px; }
-#bulk-mode button:first-child { border-radius: 4px 0 0 4px; margin-left: 0; }
-#bulk-mode button:last-child { border-radius: 0 4px 4px 0; }
-#bulk-mode button.active { background: var(--accent); border-color: var(--accent);
-  color: #fff; }
-.bulk-mode-note { font-size: 11px; color: var(--fg-dim); margin-left: 8px; }
+.seg { display: inline-flex; flex: none; }
+.seg button { font-size: 11px; padding: 3px 9px; border-radius: 0; margin-left: -1px; }
+.seg button:first-child { border-radius: 4px 0 0 4px; margin-left: 0; }
+.seg button:last-child { border-radius: 0 4px 4px 0; }
+.seg button.active { background: var(--accent); border-color: var(--accent); color: #fff; }
 
 /* ---------- Download toast ---------- */
 #download-toast { position: fixed; left: 50%; bottom: 76px; transform: translateX(-50%);
@@ -2607,16 +2620,17 @@ button.primary:disabled { background: var(--raised); border-color: var(--line); 
 /* ----- presets -----
    A button that opens the list over the panel, and beside it, while the
    preset just applied is as it landed, a chip with its Amount and a Remove. */
-.preset-bar { position: relative; flex: none; display: flex; gap: 6px; align-items: center;
+.preset-bar { position: relative; flex: none; display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
   margin-bottom: var(--s2); }
 #preset-open.active { background: var(--raised); border-color: var(--accent); }
-.preset-live { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px;
+.preset-live { flex: 1 1 100%; min-width: 0; display: flex; align-items: center; gap: 6px;
   padding: 2px 4px 2px 8px; border: 1px solid var(--accent); border-radius: var(--r2);
   background: var(--accent-quiet); font-size: var(--fs-sm); }
 .preset-live.hidden { display: none; }
-.preset-live-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+.preset-live-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
   white-space: nowrap; font-weight: 600; }
 .preset-live input[type=range] { flex: 1 1 60px; min-width: 40px; }
+.preset-live .hidden { display: none; }
 .preset-live .look-val { width: 26px; text-align: right; }
 .preset-note { flex: none; margin: -4px 0 var(--s2); font-size: var(--fs-xs); color: var(--review); }
 .preset-note.hidden { display: none; }

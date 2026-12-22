@@ -284,14 +284,42 @@ def camera_colour(r: Any, path: Path) -> CameraColour:
     top = max(float(r.raw_image_visible[y::len(pattern), x::len(pattern)].max()) - float(black[c])
               for (y, x), c in np.ndenumerate(pattern))
     white = top if 0.75 * full < top < full else full
+    matrix = _matrix_of(r, path)
+    assert matrix is not None, f"libraw has no colour matrix for {path}"
+    return CameraColour(black=black, full=full, white=white, gains=gains, matrix=matrix)
+
+
+def _matrix_of(r: Any, path: Path) -> np.ndarray | None:
+    """The matrix libraw renders an open RAW with (see `camera_colour`), None when it
+    has none for the camera."""
     own = np.asarray(r.color_matrix, dtype=np.float64)[:, :3]
     if path.suffix.lower() == ".dng" and own[0, 0] > 0.125:
-        matrix = own
-    else:
-        cam_from_srgb = np.asarray(r.rgb_xyz_matrix, dtype=np.float64)[:3] @ _XYZ_FROM_SRGB
-        assert np.abs(cam_from_srgb).sum() > 0, f"libraw has no colour matrix for {path}"
-        matrix = np.linalg.inv(cam_from_srgb / cam_from_srgb.sum(axis=1, keepdims=True))
-    return CameraColour(black=black, full=full, white=white, gains=gains, matrix=matrix)
+        return own
+    cam_from_srgb = np.asarray(r.rgb_xyz_matrix, dtype=np.float64)[:3] @ _XYZ_FROM_SRGB
+    if not np.abs(cam_from_srgb).sum() > 0:
+        return None
+    return np.linalg.inv(cam_from_srgb / cam_from_srgb.sum(axis=1, keepdims=True))
+
+
+@dataclass(frozen=True)
+class WhiteBalance:
+    """What a camera took for white when it took a photo, and what its colours are."""
+    gains: np.ndarray      # each channel's over green's, in the camera's own RGB
+    daylight: np.ndarray   # those that make daylight white, by the matrix
+    matrix: np.ndarray     # camera RGB balanced for daylight to linear sRGB, 3 x 3
+
+
+def white_balance(path: Path) -> WhiteBalance | None:
+    """The white balance a RAW was taken at, read without decoding it. None when the
+    file does not say, or libraw does not know the camera's colours."""
+    import rawpy
+    with rawpy.imread(str(path)) as r:
+        gains, daylight = (np.asarray(w[:3], dtype=np.float64)
+                           for w in (r.camera_whitebalance, r.daylight_whitebalance))
+        matrix = _matrix_of(r, path)
+    if matrix is None or not (gains > 0).all() or not (daylight > 0).all():
+        return None
+    return WhiteBalance(gains / gains[1], daylight / daylight[1], matrix)
 
 
 _SAT_FROM, _SAT_FULL = 0.94, 0.99     # of saturation: where a photosite starts to be doubted

@@ -984,7 +984,7 @@ and black and white say, with each look in a slot:
   own edit as usual, and the result goes into the slot, so the photos render
   as before. The dialog says how many already hold something in that slot,
   which this replaces, and lists them before applying (see *Presets*).
-  **Clear edits** with a slot chosen empties that slot instead.
+  **Nothing** with a slot chosen empties that slot instead.
 
 ## Presets
 
@@ -1064,20 +1064,64 @@ what it is for.
   the same rules (each with its own auto tone and its own automatic layers), and
   can save the result as a version in a slot instead (see *Slots*). It is also
   how a preset goes onto many photos from the grid: tick them (or `X`), then
-  **Apply edit / preset…** in the bar that appears.
+  **Apply an edit…** in the bar that appears.
 - **Before it is applied**, when any of the photos already has an edit, the
   dialog lists them, each with what this would take from it ("replaces Tone
   curve, Color mixer") or "on top of its edit" when it takes nothing. **Only
   the other N** leaves them out; **Apply to all** goes ahead. The check works
-  out a preset without the photo, so Keep brightness is not counted (it only
-  bends the curve under what it lands on), and Auto light counts as replacing
-  Light wherever the photo has Exposure, Contrast, Whites or Blacks set.
+  this out without reading the photos, so Keep brightness is not counted (it only
+  bends the curve under what it lands on), Auto light counts as replacing Light
+  wherever the photo has Exposure, Contrast, Whites or Blacks set, and matching
+  a series as replacing Light and Color wherever it has Exposure or Temperature
+  and Tint.
 - **While it runs** the dialog counts the photos, a few to a request; a look
   that keeps the brightness takes about half a second a photo (275 picks of a
   hiking shoot took 136 s). **Undo** (or `⌘Z`) in the message after it puts
   every photo back exactly as it was: its edit, when it was edited, and its
   slots. If it fails part way, what went through stays and Undo takes that
   back.
+
+## A series like one finished photo
+
+Finish one photo of a series, then give the others its edit. The look is the same
+for all of them, but the numbers for exposure and white balance are not: between
+two frames a few seconds apart the light on a face can differ by a stop, and a
+camera on auto white balance settles somewhere else. So those two are set from
+each photo's own light, and the rest is copied.
+
+- **From the editor**: **Apply to more…** takes the edit as it is on screen, saved or
+  not. **From the grid**: select the photos, **Apply an edit…**, and pick the
+  finished one by its picture; those in the selection come first, then the
+  scene's, the last edited first.
+- **One photo at a time**: **Like last photo** (`L`) in the editor gives the open
+  photo the edit of the one you saved last, matched to its light. It takes the
+  place of the look the photo had, keeps its crop, lens and repairs, and shows
+  a chip with **Remove**, as a preset does.
+- **Copy** lists the parts the finished edit sets. All are ticked but the crop, the
+  lens and the watermark, which are usually a photo's own, and the heals, which
+  are worth ticking when they are dust on the sensor: that is at the same place in
+  every frame. With none ticked only the light is matched.
+- **Other settings** says what becomes of the parts not copied: **Keep** leaves
+  them as each photo has them, **Clear** takes them away, but for its crop, lens,
+  repairs and its faces' own settings.
+- **Exposure** moves by half of the difference in light, read on the face of a
+  person who is in both photos (or towards the middle of the frame, when nobody
+  is) and in the bright parts. Half, because a frame facing the sun and one
+  facing away are both right a little apart: against exposures set by hand in
+  several shoots, setting all of the difference was further off (0.66 stops on
+  average) than copying the number (0.59), and half of it nearer (0.49). A
+  photo is not raised so far that its brightest parts blow out.
+- **White balance** takes back only what the camera changed between the two RAWs.
+  A sunset is warm and stays warm. Within a minute on one camera the light is
+  taken to be the same and all of the change is taken back; otherwise as much
+  of it as brings the same person's skin, or with nobody in both the frame as a
+  whole, nearest to the finished photo's. A JPEG does not say what its camera
+  did, so its Temperature and Tint are copied.
+- Skin is only compared between photos of **the same person**, never between two
+  people: it is not meant to look alike, and evening it out would lighten or
+  darken someone.
+- Two very different white balances (daylight against a tungsten lamp) are further
+  apart than Temperature and Tint reach; those photos come as near as they can.
 
 ## Guides
 

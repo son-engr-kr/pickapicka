@@ -42,7 +42,7 @@ from typing import Any
 
 import numpy as np
 
-from . import editing, grading as grading_mod, lens as lens_mod, portrait as portrait_mod
+from . import editing, grading as grading_mod, healing as healing_mod, lens as lens_mod, portrait as portrait_mod
 
 # The parts of an edit a preset can carry, and the edit keys each one holds.
 # The slider parts follow the editor's sections (EDIT_SCHEMA in app.js).
@@ -143,7 +143,9 @@ def replaced_parts(before: dict[str, Any] | None, after: dict[str, Any] | None) 
             changed = any(b[k] != a[k] for k in PARTS[part])
         if changed:
             out.append(part)
-    return out + [k for k in REPAIRS if b[k] is not None and b[k] != a[k]]
+    # A repair is taken when it is gone: heals brought from another photo are added.
+    gone = lambda k, ops: any(op not in ((a[k] or {}).get(ops) or []) for op in (b[k] or {}).get(ops) or [])
+    return out + [k for k, ops in (("healing", "ops"), ("redeye", "corrections")) if gone(k, ops)]
 
 
 def replaced_by(base: dict[str, Any] | None, preset: dict[str, Any],
@@ -183,6 +185,66 @@ def make(edit: dict[str, Any] | None, parts: list[str]) -> dict[str, Any]:
     for q in stored.get("points") or []:
         q.pop("preset", None)
     return {"parts": [p for p in PART_NAMES if p in parts], "edit": stored}
+
+
+# ----- a finished photo's edit, on others -----
+#
+# What a layer or a picked colour from a finished photo is tagged with, unless it has
+# a preset's tag already. Bringing the edit again, after more work on the photo it
+# comes from, then replaces them instead of adding a second set.
+FINISHED_ID = "finished"
+BRINGABLE: tuple[str, ...] = (*PARTS, "healing")
+
+
+def _beside(own: list[dict[str, Any]] | None, new: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """`new`, layers or picked colours, after a photo's `own`, in place of those that
+    came from the same preset or from a finished photo before."""
+    new = [{**copy.deepcopy(m), "preset": m.get("preset", FINISHED_ID)} for m in new or []]
+    tags = {FINISHED_ID, *(m["preset"] for m in new)}
+    return [m for m in own or [] if m.get("preset") not in tags] + new
+
+
+def bring(base: dict[str, Any] | None, edit: dict[str, Any] | None, parts: list[str],
+          rest: str = "keep") -> dict[str, Any]:
+    """`base`, a photo's edit, with `parts` of a finished photo's `edit` on it. Each is
+    set as it is there, a zero included; layers, picked colours and heals are added to
+    the photo's own. Heals are a part here, as dust on the sensor is in the same place
+    on every frame.
+
+    `rest` says what becomes of the parts not brought: "keep" leaves them, and "clear"
+    takes them away, so that the photo has the finished one's look and no other. What
+    is the photo's own whatever it looks like stays: its framing, its lens, its
+    repairs and its faces' own settings."""
+    unknown = set(parts) - set(BRINGABLE)
+    assert not unknown, f"unknown parts: {sorted(unknown)}"
+    assert rest in ("keep", "clear"), f"what becomes of the rest: {rest!r}"
+    e, own = editing.normalize(edit), editing.normalize(base)
+    faces = (own["portrait"] or {}).get("faces")
+    if rest == "clear":
+        kept = {k: own[k] for k in (*PARTS["crop"], *PARTS["lens"], *REPAIRS)}
+        own = editing.normalize({"pv": editing.process_version(own), **kept,
+                                 "portrait": {"faces": faces} if faces else None})
+    # The maths is the photo's, unless none of its look is left: then the edit's.
+    out = editing.made_at(own, editing.process_version(e)) if rest == "clear" or editing.is_empty(own) \
+        else editing.moved_up(own)
+    for part in parts:
+        if part == "healing":
+            ops = (out["healing"] or {}).get("ops", [])
+            new = (healing_mod.without_fills(e["healing"]) or {}).get("ops", [])
+            out["healing"] = {"ops": ops + [op for op in new if op not in ops]}
+            continue
+        mine = out
+        out = {**out, **{k: copy.deepcopy(e[k]) for k in PARTS[part]}}
+        if part == "light":
+            out = editing.with_exposure(out, editing.exposure_stops(e))
+        elif part == "layers":
+            out["masks"] = _beside(mine["masks"], e["masks"])[:editing.MASK_MAX]
+        elif part == "mixer":
+            out["points"] = _beside(mine["points"], e["points"])[:editing.POINTS_MAX]
+        elif part == "portrait":
+            out["portrait"] = {**(portrait_mod.without_faces(e["portrait"]) or {}),
+                               **({"faces": faces} if faces else {})}
+    return editing.normalize(out)
 
 
 def upgrade(stored: dict[str, Any]) -> dict[str, Any]:
