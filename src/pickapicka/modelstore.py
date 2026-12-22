@@ -12,8 +12,9 @@ Downloads run in the background, one file after another, each into a .part
 file that a later attempt resumes with an HTTP range request, and each file
 is checked against its pinned SHA-256 before it is moved into place, so an
 interrupted, truncated or tampered download never leaves a file the app would
-trust. A failure is kept as a message on the pack, for the page to show next
-to a retry.
+trust. Files published only inside a zip are taken out of it by name, checked
+the same way, and the zip is deleted. A failure is kept as a message on the
+pack, for the page to show next to a retry.
 """
 from __future__ import annotations
 
@@ -23,6 +24,7 @@ import threading
 import traceback
 import urllib.error
 import urllib.request
+import zipfile
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -58,14 +60,32 @@ class Pack:
     default_on: bool = True
     # Resident memory while the model works, measured; 0 for the small ones.
     memory: int = 0
+    # The zip `files` come in, for a model published only as one: each file's
+    # `url` is then its name inside.
+    archive: ModelFile | None = None
 
     @property
     def size(self) -> int:
-        return sum(f.size for f in self.files)
+        """What there is to download."""
+        return self.archive.size if self.archive is not None else sum(f.size for f in self.files)
 
 
 _SD = "sd15-inpaint-lcm"
 PACKS: dict[str, Pack] = {p.id: p for p in (
+    Pack(
+        id="denoise", title="AI denoise",
+        detail="Takes the noise out of a RAW before anything else is done to it, and keeps the detail "
+               "under it. UtNet2, trained on the RawNIND dataset (Benoit Brummer and Christophe De "
+               "Vleeschouwer, 2025), in darktable's export.",
+        licence="CC BY 4.0", folder=paths.MODEL_DIR / "rawnind",
+        files=(ModelFile("model_bayer.onnx", "rawdenoise-nind/model_bayer.onnx",
+                         "da27509dab6a2915da67e988acd86cf71f9d5bbc8d1aa0ed32933578a887b901", 31056425),
+               ModelFile("model_linear.onnx", "rawdenoise-nind/model_linear.onnx",
+                         "df957efadcc152c007d5d3b0917bdff9e41c0d4a0efe56584ef30b36393cd181", 31053823)),
+        archive=ModelFile("rawdenoise-nind.zip",
+                          "https://github.com/darktable-org/darktable-ai/releases/download/release-5.8.0/"
+                          "rawdenoise-nind.dtmodel",
+                          "53161dc2ecde1e89228b9a3d58b89141862d0654843cadb46690127fadd357e7", 57700134)),
     Pack(
         id="aifill", title="AI fill",
         detail="Draws what belongs in a heal: skin with its pores, an edge carried through. "
@@ -206,11 +226,17 @@ class Downloads:
         pack = PACKS[pack_id]
         try:
             pack.folder.mkdir(parents=True, exist_ok=True)
-            job.done = sum(f.size for f in pack.files if file_ready(pack, f))
-            for f in pack.files:
-                if file_ready(pack, f):
-                    continue
-                self._fetch(pack, f, job)
+            if pack.archive is not None:
+                if not is_ready(pack_id):
+                    # Whole already, if the app was closed before it was unpacked.
+                    if not file_ready(pack, pack.archive):
+                        self._fetch(pack, pack.archive, job)
+                    _unpack(pack)
+            else:
+                job.done = sum(f.size for f in pack.files if file_ready(pack, f))
+                for f in pack.files:
+                    if not file_ready(pack, f):
+                        self._fetch(pack, f, job)
             with self._lock:
                 job.state = "idle"
         except Exception as exc:     # shown to the person, next to a retry
@@ -248,6 +274,26 @@ class Downloads:
             part.unlink(missing_ok=True)
             raise RuntimeError(f"{f.name} did not match its checksum; it was thrown away")
         shutil.move(str(part), str(dest))
+
+
+def _unpack(pack: Pack) -> None:
+    """Take a pack's files out of its zip, already checked as a whole, and
+    delete it. Read by name into places of our own naming, so nothing else the
+    zip holds, and no path in it, is acted on."""
+    assert pack.archive is not None
+    path = pack.folder / pack.archive.name
+    try:
+        with zipfile.ZipFile(path) as z:
+            for f in pack.files:
+                part = pack.folder / (f.name + ".part")
+                with z.open(f.url) as src, part.open("wb") as out:
+                    shutil.copyfileobj(src, out, _CHUNK)
+                if part.stat().st_size != f.size or _digest(part) != f.sha256:
+                    part.unlink()
+                    raise RuntimeError(f"{f.name} did not match its checksum; it was thrown away")
+                shutil.move(str(part), str(pack.folder / f.name))
+    finally:
+        path.unlink()
 
 
 def _describe(exc: Exception) -> str:
@@ -310,7 +356,7 @@ def delete(pack_id: str) -> None:
     """Remove a pack's files, finished or partial. A pack in its own folder
     takes the folder; one sharing the models folder only its own files."""
     pack = PACKS[pack_id]
-    for f in pack.files:
+    for f in (*pack.files, *((pack.archive,) if pack.archive is not None else ())):
         for p in (pack.folder / f.name, pack.folder / (f.name + ".part")):
             p.unlink(missing_ok=True)
     if pack.folder != paths.MODEL_DIR and pack.folder.is_dir() and not any(pack.folder.iterdir()):

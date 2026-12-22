@@ -8,11 +8,13 @@ requests the way GitHub's and Hugging Face's do.
 """
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import io
 import threading
 import time
 import urllib.error
+import zipfile
 
 import pytest
 
@@ -167,6 +169,60 @@ def test_switching_off_and_on_is_remembered(pack) -> None:
     assert modelstore.is_ready("test") and not modelstore.usable("test")
 
 
+# ----- a pack published as a zip --------------------------------------------
+
+def _zip(files: dict[str, bytes]) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        for name, data in files.items():
+            z.writestr(name, data)
+    return buf.getvalue()
+
+
+@pytest.fixture
+def zipped(tmp_path, monkeypatch):
+    data = _zip({"model/a.bin": A, "model/b.bin": B, "../outside.txt": b"never written"})
+    p = modelstore.Pack(id="zipped", title="Zipped", detail="d", licence="MIT", folder=tmp_path / "models" / "zipped",
+                        files=(dataclasses.replace(_file("a.bin", A), url="model/a.bin"),
+                               dataclasses.replace(_file("b.bin", B), url="model/b.bin")),
+                        archive=_file("pack.zip", data))
+    monkeypatch.setitem(modelstore.PACKS, "zipped", p)
+    return p, data
+
+
+def test_a_zipped_pack_is_unpacked_and_the_zip_thrown_away(zipped, tmp_path) -> None:
+    pack, data = zipped
+    dl = modelstore.Downloads(FakeServer({"pack.zip": data}))
+    assert dl.status("zipped")["size"] == len(data)          # what there is to download
+    dl.run_now("zipped")
+    assert modelstore.is_ready("zipped")
+    assert sorted(p.name for p in pack.folder.iterdir()) == ["a.bin", "b.bin"]
+    assert (pack.folder / "a.bin").read_bytes() == A and (pack.folder / "b.bin").read_bytes() == B
+    assert not list(tmp_path.rglob("outside.txt"))           # only the files it names are taken out
+    assert dl.status("zipped")["done"] == len(data)
+
+
+def test_a_zip_is_not_fetched_again_if_it_only_had_to_be_unpacked(zipped) -> None:
+    pack, data = zipped
+    pack.folder.mkdir(parents=True)
+    (pack.folder / "pack.zip").write_bytes(data)
+    srv = FakeServer({})
+    modelstore.Downloads(srv).run_now("zipped")
+    assert modelstore.is_ready("zipped") and srv.ranges == []
+
+
+def test_a_zip_with_another_file_in_it_is_thrown_away(zipped, monkeypatch) -> None:
+    pack, _ = zipped
+    wrong = _zip({"model/a.bin": A, "model/b.bin": B[:-1] + b"\0"})
+    monkeypatch.setitem(modelstore.PACKS, "zipped", dataclasses.replace(pack, archive=_file("pack.zip", wrong)))
+    with pytest.raises(RuntimeError, match="b.bin did not match"):
+        modelstore.Downloads(FakeServer({"pack.zip": wrong})).run_now("zipped")
+    assert not modelstore.is_ready("zipped")
+    assert [p.name for p in pack.folder.iterdir()] == ["a.bin"]
+    modelstore.delete("zipped")
+    assert not pack.folder.exists()
+
+
 def _route(app, path: str, method: str):
     for r in app.routes:
         if getattr(r, "path", None) == path and method in r.methods:
@@ -203,6 +259,10 @@ def test_a_fill_with_a_model_that_is_off_is_refused(pack, tmp_path) -> None:
 
 def test_every_pack_has_pinned_files() -> None:
     for p in modelstore.PACKS.values():
-        assert p.files and all(len(f.sha256) == 64 and f.size > 0 and f.url.startswith("https://") for f in p.files)
+        # A pack published as one zip names its files inside it, and pins the zip as well.
+        fetched = p.files if p.archive is None else (p.archive,)
+        assert p.files and all(len(f.sha256) == 64 and f.size > 0 for f in p.files + fetched)
+        assert all(f.url.startswith("https://") for f in fetched)
+        assert p.archive is None or not any("://" in f.url for f in p.files)
         for t in p.terms:
             assert (modelstore.paths.Path(server.__file__).parent / "web" / t).is_file(), t
