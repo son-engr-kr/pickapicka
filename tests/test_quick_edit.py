@@ -96,9 +96,9 @@ def test_the_viewer_decodes_a_photo_once(tmp_path, monkeypatch) -> None:
     calls = []
     real = server.AppContext._decode_scaled
 
-    def counted(self, rel, edge, quick=False):
+    def counted(self, rel, edge, **how):
         calls.append((rel, edge))
-        return real(self, rel, edge, quick)
+        return real(self, rel, edge, **how)
     monkeypatch.setattr(server.AppContext, "_decode_scaled", counted)
     first = ctx.decode_view("a.jpg", 64)
     assert ctx.decode_view("a.jpg", 64) is first and calls == [("a.jpg", 64)]

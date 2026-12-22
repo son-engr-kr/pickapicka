@@ -29,9 +29,9 @@ def _route(app, path: str, method: str):
 
 
 def _fake_libraw(monkeypatch, reads: list[Path] | None = None) -> None:
-    def preview(path: Path, max_edge: int) -> np.ndarray:
+    def preview(path: Path, max_edge: int, whole: bool = False) -> np.ndarray:
         w = max_edge
-        return np.full((round(w * FULL[1] / FULL[0]), w, 3), 120, np.uint8)
+        return np.full((round(w * FULL[1] / FULL[0]), w, 3), 480 if whole else 120, np.uint16 if whole else np.uint8)
 
     def size(path: Path) -> tuple[int, int]:
         if reads is not None:

@@ -304,7 +304,7 @@ def apply(base: dict[str, Any] | None, preset: dict[str, Any], amount: float = 1
     assert (AUTO_LIGHT in parts) == (auto is not None), \
         "auto light needs the photo's auto tone, and only it does"
     a = amount / 100.0
-    b = editing.normalize(base)
+    b = editing.moved_up(base) if a > 0 else editing.normalize(base)
     p = editing.normalize(preset["edit"])
     out = copy.deepcopy(b)
     on = a > 0

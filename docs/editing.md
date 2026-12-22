@@ -16,6 +16,22 @@ adjustments bake in only on export or download.
   non-destructive — originals are never modified; adjustments bake in only on
   export. Save **global presets** and **apply an edit/preset to many photos at
   once** (a whole scene, all picks, or a hand-picked selection).
+- **Highlights and Shadows by area.** Both change the light of whole areas
+  rather than of single tones: how bright an area is comes from an edge-keeping
+  blur of the photo (a guided filter), and every pixel in it is multiplied by the
+  same amount. A sky comes down with its clouds as contrasty as they were, a dark
+  coat opens up without turning grey, white stays white, black stays black and no
+  colour shifts. Whites and Blacks move the white and black points, and Contrast
+  bends towards both ends instead of cutting them off.
+- **What a RAW holds past white.** A camera's sensor goes on recording red and
+  blue for up to a stop and a half after green has reached white, so a sky or a
+  lamp that looks blown often still has its colour and shape in the file.
+  **Highlights**, a lower **Exposure** and a lower **Whites** bring it back, on
+  the photo and on a mask, and what is still past white is cut off as the camera
+  would. Where one or two colours ran out they are rebuilt from the others and
+  from the colour of the light's own edge, so string lights come back yellow;
+  where all three did, the light stays white. A JPEG has none of this: its
+  Highlights darkens the light tones and leaves white where it is.
 - **Fast on large files.** A photo opens in the editor in about a fifth of a
   second (a RAW in under half), a slider drag re-renders in a few milliseconds
   and the settled preview in tens, sized to the canvas you are looking at; the
@@ -484,7 +500,7 @@ Two stages that fix the captured image rather than interpret it, and they run
   only the channel you are looking at.
 - All four cost **nothing at render time**. White balance, exposure, the tone
   regions, contrast and every curve are pointwise and per-channel, so they
-  collapse into the one 256-entry per-channel lookup the pipeline already
+  collapse into the one per-channel lookup the pipeline already
   applies with `cv2.LUT` — adding a red curve adds a table to bake, not a pass
   over the frame.
 - **Levels** in the Light panel, as Photoshop's: **Black point** and **White
@@ -856,10 +872,13 @@ its licence and whether it is here.
   Process 3 changed only the film: the grain in three sizes, with colour, tone
   and Protect skin, and a halation driven by red light and added in linear
   light, with colour, threshold, a ring and a stronger top end; the datasheet
-  stocks come with it, their grain in the negative. An edit at process 2 with film keeps the old film and shows the
-  badge; one without film looks the same at either, so it shows none, and film
-  put on it starts at process 3. New edits, Auto and a reset are made at the
-  current process.
+  stocks come with it, their grain in the negative. Process 4 changed Contrast,
+  Highlights, Shadows, Whites and Blacks, and renders a RAW from everything its
+  file holds; before it Highlights at -100 turned white to mid grey and Shadows at
+  +100 did the same to black. An edit that uses what a later process changed keeps
+  the old maths and shows the badge. One that does not looks the same at either,
+  so it shows none, and moves up by itself when film, a tone slider or a preset is
+  put on it. New edits, Auto and a reset are made at the current process.
 - **Four tabs, one open at a time**: **Adjust**, then what is done to the
   photo itself, **Retouch** (heal and red eye, portrait) and **Geometry** (crop
   and straighten, lens and perspective), and **Output** (watermark, slots).

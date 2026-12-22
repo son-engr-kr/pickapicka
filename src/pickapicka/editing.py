@@ -53,6 +53,7 @@ from . import sharpening as sharpening_mod
 from . import skintone as skintone_mod
 from . import sliders as sliders_mod
 from . import srgb as srgb_mod
+from . import tones as tones_mod
 from . import transform as transform_mod
 from . import watermark as watermark_mod
 
@@ -191,7 +192,14 @@ _tenth = sliders_mod.tenth   # see the sliders module
 #     off a face's skin by `grain_skin` (the render needs the faces for that);
 #   - halation takes a colour and a threshold, and its strength goes on past
 #     the old ceiling to a burnt-in bleed.
-PROCESS_VERSION = 3
+# What version 4 changed, all in the basic tone sliders (see the tones module):
+#   - a RAW is rendered from everything its file holds, not from an 8-bit decode
+#     cut off at white, and what is past white is cut off after the tone, as a
+#     camera would;
+#   - Highlights and Shadows work on areas, where they were a curve;
+#   - Contrast, Whites and Blacks end at white and black, where Contrast cut both
+#     off, and Whites at -100 and Blacks at +100 turned the tones there over.
+PROCESS_VERSION = 4
 
 
 def process_version(e: dict[str, Any]) -> int:
@@ -845,7 +853,7 @@ def normalize(edit: dict[str, Any] | None) -> dict[str, Any]:
     if not edit:
         return out
     pv = edit.get("pv", 1)
-    assert pv in (1, 2, PROCESS_VERSION), f"unknown process version: {pv!r}"
+    assert pv in range(1, PROCESS_VERSION + 1), f"unknown process version: {pv!r}"
     if pv != 1:
         out["pv"] = pv   # absent means 1, so an old edit hashes as it always did
     if edit.get("portrait") is not None:
@@ -1089,11 +1097,49 @@ def _curve_lut(curve: list[list[float]], n: int = 256) -> np.ndarray:
 
 # ----- tone LUT (exposure + regions + contrast + curve) -------------------
 
+def _levels_and_curve(t: np.ndarray, e: dict[str, Any]) -> np.ndarray:
+    """The Levels and the master curve on encoded values from 0 to 1.
+
+    Levels as Photoshop's: the input range between the two points is stretched to
+    the full range (what lay outside clips), then the midtones are raised to a
+    power with both ends held. Before the curve, so a curve drawn on top shapes
+    the levelled tones."""
+    bp, wp = e["black_point"] / 255.0, e["white_point"] / 255.0
+    if bp or wp:
+        t = np.clip((t - bp) / (1.0 - wp - bp), 0.0, 1.0)
+    if e["gamma"]:
+        t = t ** (2.0 ** (-e["gamma"] / 100.0))
+    if not _curve_is_identity(e["curve"]):
+        t = np.interp(t, np.linspace(0.0, 1.0, 256), _curve_lut(e["curve"], 256))
+    return t
+
+
+def _after_white(e: dict[str, Any]) -> Callable[[np.ndarray], np.ndarray]:
+    """Process 4's curves on what is left once white is settled (`tones.apply`),
+    a column a channel."""
+    channel = [None if _curve_is_identity(e[k]) else _curve_lut(e[k], 256) for k in _CHANNEL_CURVES]
+
+    def run(v: np.ndarray) -> np.ndarray:
+        v = _levels_and_curve(tones_mod.shape(v, e["contrast"] / 100.0, e["blacks"] / 100.0), e)
+        if all(c is None for c in channel):
+            return v
+        xs = np.linspace(0.0, 1.0, 256)
+        return np.stack([v[:, i] if c is None else np.interp(v[:, i], xs, c)
+                         for i, c in enumerate(channel)], axis=-1)
+    return run
+
+
 def _tone_lut(e: dict[str, Any]) -> np.ndarray:
     """Fold exposure, the four tone regions, contrast and the master curve into a
     single float LUT sampled on [0,1]. Returns None-equivalent identity when all
-    of them are neutral (caller can skip)."""
+    of them are neutral (caller can skip).
+
+    From process 4 without Highlights and Shadows, which are no curve there."""
     x = np.linspace(0.0, 1.0, _LUT_N)
+    if process_version(e) >= 4:
+        v = tones_mod.white_curve(x, float(e["exposure"]), e["whites"] / 100.0)
+        v = tones_mod.shape(v, e["contrast"] / 100.0, e["blacks"] / 100.0)
+        return _levels_and_curve(v, e).astype(np.float32)
     if process_version(e) >= 2:
         # Stops of light: +1 doubles it, as the label says.
         t = _linear_to_srgb(_srgb_to_linear(x) * (2.0 ** float(e["exposure"]))).astype(np.float64)
@@ -1119,21 +1165,7 @@ def _tone_lut(e: dict[str, Any]) -> np.ndarray:
 
     t = np.clip(t, 0.0, 1.0)
 
-    # Levels, as Photoshop's: the input range between the two points is
-    # stretched to the full range (what lay outside clips), then the midtones
-    # are raised to a power with both ends held. Before the curve, so a curve
-    # drawn on top shapes the levelled tones.
-    bp, wp = e["black_point"] / 255.0, e["white_point"] / 255.0
-    if bp or wp:
-        t = np.clip((t - bp) / (1.0 - wp - bp), 0.0, 1.0)
-    if e["gamma"]:
-        t = t ** (2.0 ** (-e["gamma"] / 100.0))
-
-    if not _curve_is_identity(e["curve"]):
-        clut = _curve_lut(e["curve"], 256)
-        t = np.interp(t, np.linspace(0.0, 1.0, 256), clut)
-
-    return np.clip(t, 0.0, 1.0).astype(np.float32)
+    return np.clip(_levels_and_curve(t, e), 0.0, 1.0).astype(np.float32)
 
 
 def _wb_gains(e: dict[str, Any]) -> tuple[float, float, float] | None:
@@ -1162,7 +1194,7 @@ def _wb_tone_lut(e: dict[str, Any], dtype: Any = np.uint8) -> np.ndarray | None:
                for k in _CHANNEL_CURVES]
     if gains is None and tone_flat and not any(c is not None for c in channel):
         return None
-    x = np.minimum(srgb_mod.values(dtype), 1.0)
+    x = np.minimum(srgb_mod.values(dtype), 1.0)     # `render` has cut a frame off there
     cols = []
     for c in range(3):
         v = np.clip(x * gains[c], 0.0, 1.0) if gains is not None else x
@@ -1172,6 +1204,65 @@ def _wb_tone_lut(e: dict[str, Any], dtype: Any = np.uint8) -> np.ndarray | None:
             v = np.interp(v, np.linspace(0.0, 1.0, 256), channel[c])
         cols.append(np.clip(v, 0.0, 1.0).astype(np.float32))
     return np.stack(cols, axis=-1)[:, None]
+
+
+def _reaches_past_white(e: dict[str, Any]) -> bool:
+    """Whether these sliders can bring light past white into the picture."""
+    return e["exposure"] < 0 or e["highlights"] < 0 or e["whites"] < 0
+
+
+def _layers_reach_past_white(e: dict[str, Any]) -> bool:
+    return any(mask_is_active(m) and _reaches_past_white(m["adj"]) for m in e["masks"])
+
+
+def reaches_past_white(edit: dict[str, Any] | None) -> bool:
+    """Whether an edit shows any of what a RAW holds past white. One that does not
+    looks the same made from a decode that ends there."""
+    e = normalize(edit)
+    return process_version(e) >= 4 and (_reaches_past_white(e) or _layers_reach_past_white(e))
+
+
+def _sets_tone(e: dict[str, Any]) -> bool:
+    """Whether anything is set that `_tone_stage` does."""
+    return not (_wb_gains(e) is None and _tone_is_neutral(e)
+                and all(_curve_is_identity(e[k]) for k in _CHANNEL_CURVES))
+
+
+def _tone_stage(img: np.ndarray, e: dict[str, Any], roi: tuple[float, float, float, float],
+                headroom: bool, keep_over: bool = False) -> tuple[np.ndarray, np.ndarray | None]:
+    """White balance and tone over a frame, or over floats (a layer's crop with
+    nothing for process 4 to do, or an older process's). `headroom` and the second
+    thing returned are as in `tones.apply`."""
+    gains = _wb_gains(e)
+    if process_version(e) >= 4:
+        plain = not _sets_tone(e)
+        if img.dtype == np.float32:
+            if plain:
+                return img, None
+            img = srgb_mod.from_float(img, np.uint16)
+        if plain and not srgb_mod.is_codes(img.dtype):
+            return srgb_mod.to_float(img), None
+        h, w = img.shape[:2]
+        frame_w, frame_h = w / roi[2], h / roi[3]
+        return tones_mod.apply(
+            img, gains, float(e["exposure"]), e["highlights"] / 100.0, e["shadows"] / 100.0,
+            e["whites"] / 100.0, _after_white(e), max(frame_w, frame_h),
+            (roi[0] * frame_w, roi[1] * frame_h), headroom, keep_over)
+    if img.dtype != np.float32:
+        lut = _wb_tone_lut(e, img.dtype)
+        return (srgb_mod.look_up(img, lut) if lut is not None else srgb_mod.to_float(img)), None
+    if gains is not None:
+        img = np.clip(img * np.array(gains, dtype=np.float32), 0.0, 1.0)
+    if not _tone_is_neutral(e):
+        xs = np.linspace(0.0, 1.0, _LUT_N).astype(np.float32)
+        img = np.interp(np.clip(img, 0.0, 1.0), xs, _tone_lut(e)).astype(np.float32)
+    # Same order as the lookup path: master tone, then the channel curves.
+    cxs = np.linspace(0.0, 1.0, 256).astype(np.float32)
+    for c, key in enumerate(_CHANNEL_CURVES):
+        if not _curve_is_identity(e[key]):
+            img[..., c] = np.interp(np.clip(img[..., c], 0.0, 1.0), cxs,
+                                    _curve_lut(e[key], 256)).astype(np.float32)
+    return img, None
 
 
 def _tone_is_neutral(e: dict[str, Any]) -> bool:
@@ -2444,9 +2535,12 @@ def _apply_masks(img: np.ndarray, masks: list[dict[str, Any]],
                  pv: int = 1,
                  luts: dict[str, dict[str, Any]] | None = None,
                  seed: int = 0, sel: np.ndarray | None = None,
-                 hold: np.ndarray | None = None) -> np.ndarray:
+                 hold: np.ndarray | None = None, over: np.ndarray | None = None,
+                 headroom: bool = False) -> np.ndarray:
     """Blend a locally graded copy through each mask, in order. `img` is float32
-    RGB clipped to [0,1] and is modified in place. A layer's look goes on its
+    RGB clipped to [0,1] and is modified in place, as is `over`: the light past
+    white that the photo's own tone stage left out of `img` (`tones.join`), which
+    a layer that darkens brings back. A layer's look goes on its
     crop before the rest of its grade, as the photo's look does before the
     photo's (`luts` holds its table); its film grain is the photo's `seed`.
     `sel` is the photo as shot, where `img` is, for a layer's picked colours.
@@ -2489,22 +2583,28 @@ def _apply_masks(img: np.ndarray, masks: list[dict[str, Any]],
         sub_roi = (roi[0] + x0 / w * roi[2], roi[1] + y0 / h * roi[3],
                    (x1 - x0) / w * roi[2], (y1 - y0) / h * roi[3])
         adj = _full_edit_from_adj(m["adj"], pv)
-        # Hand the grade 8-bit pixels so its white-balance/tone step can be a
-        # lookup instead of an interpolation over every float in the crop —
-        # about five times faster, and the crop is on its way to an 8-bit
-        # result anyway. Only worth the conversion when there is a tone stage
-        # to accelerate. Not named `src`: that is the whole ungraded frame every
-        # later mask's range refinement selects from.
-        if adj["lut"] is not None:
-            crop = _apply_look(cv2.convertScaleAbs(sub, alpha=255.0), adj["lut"], luts)
-        elif _wb_tone_lut(adj) is not None:
-            crop = cv2.convertScaleAbs(sub, alpha=255.0)
-        else:
+        # Hand the tone stage a frame, so that its white balance and curves are a
+        # lookup instead of an interpolation over every float in the crop, about
+        # five times faster: 8 bits up to process 3, codes with the light past
+        # white put back from process 4. Only worth the conversion when that
+        # stage has something to do. Not named `src`: that is the whole ungraded
+        # frame every later mask's range refinement selects from.
+        past = None if over is None else over[y0:y1, x0:x1]
+        if adj["lut"] is None and not _sets_tone(adj):
             crop = sub.copy()
-        graded = np.clip(_grade(crop, adj, sub_roi, seed,
-                                None if sel is None else sel[y0:y1, x0:x1],
-                                None if hold is None else hold[y0:y1, x0:x1]), 0.0, 1.0)
+        elif pv >= 4:
+            crop = tones_mod.join(sub, past)
+        else:
+            crop = cv2.convertScaleAbs(sub, alpha=255.0)
+        if adj["lut"] is not None:
+            crop = _apply_look(crop, adj["lut"], luts)
+        crop, left = _tone_stage(crop, adj, sub_roi, headroom, keep_over=past is not None)
+        graded = np.clip(_after_tone(crop, adj, sub_roi, seed,
+                                     None if sel is None else sel[y0:y1, x0:x1],
+                                     None if hold is None else hold[y0:y1, x0:x1]), 0.0, 1.0)
         img[y0:y1, x0:x1] = sub + (graded - sub) * alpha[..., None]
+        if past is not None and _sets_tone(adj):
+            past += ((1.0 if left is None else left) - past) * alpha[..., None]
         if adj["burn"]:
             # The haze reaches past the layer's box, so the leak is laid over
             # the whole array from the layer's whole alpha.
@@ -2627,7 +2727,10 @@ def _apply_look(rgb: np.ndarray, ref: dict[str, Any],
         f"the edit names look {ref['key']} ({ref['name'] or 'unnamed'}) "
         "but the caller did not pass its table")
     params = {**luts[ref["key"]], "amount": ref["amount"]}
-    return srgb_mod.from_float(lut_mod.apply_lut(srgb_mod.to_float(rgb), params), rgb.dtype)
+    # A table ends at white. What is past it is put back on what white became.
+    rgb, over = tones_mod.split(rgb)
+    out = lut_mod.apply_lut(srgb_mod.to_float(rgb), params)
+    return srgb_mod.from_float(out, rgb.dtype) if over is None else tones_mod.join(out, over)
 
 
 def _repair(rgb: np.ndarray, e: dict[str, Any],
@@ -2737,6 +2840,15 @@ def _grade(img: np.ndarray, e: dict[str, Any],
     select on (see `_apply_points`); needed only when the edit has some.
     `hold` is where `img` is a face's skin (see `skin_hold`), for process 3
     grain that keeps off it."""
+    img, _ = _tone_stage(img, e, roi, img.dtype == np.uint16)
+    return _after_tone(img, e, roi, seed, sel, hold)
+
+
+def _after_tone(img: np.ndarray, e: dict[str, Any],
+                roi: tuple[float, float, float, float] = FULL_ROI,
+                seed: int = 0, sel: np.ndarray | None = None,
+                hold: np.ndarray | None = None) -> np.ndarray:
+    """`_grade` from its colour and detail stages on."""
     h, w = img.shape[:2]
     # The whole photo's size in this array's pixels. Effects size themselves off
     # it so they look the same at any render resolution, and `origin` is where
@@ -2744,26 +2856,6 @@ def _grade(img: np.ndarray, e: dict[str, Any],
     frame_w, frame_h = w / roi[2], h / roi[3]
     frame_long = max(frame_w, frame_h)
     origin = (roi[0] * frame_w, roi[1] * frame_h)
-
-    # White balance + tone. A frame takes the lookup path; floats (a mask
-    # grading an already-graded crop) fall back to interpolation.
-    if img.dtype != np.float32:
-        lut = _wb_tone_lut(e, img.dtype)
-        img = srgb_mod.look_up(img, lut) if lut is not None \
-            else np.minimum(srgb_mod.to_float(img), 1.0)
-    else:
-        gains = _wb_gains(e)
-        if gains is not None:
-            img = np.clip(img * np.array(gains, dtype=np.float32), 0.0, 1.0)
-        if not _tone_is_neutral(e):
-            xs = np.linspace(0.0, 1.0, _LUT_N).astype(np.float32)
-            img = np.interp(np.clip(img, 0.0, 1.0), xs, _tone_lut(e)).astype(np.float32)
-        # Same order as the lookup path: master tone, then the channel curves.
-        cxs = np.linspace(0.0, 1.0, 256).astype(np.float32)
-        for c, key in enumerate(_CHANNEL_CURVES):
-            if not _curve_is_identity(e[key]):
-                img[..., c] = np.interp(np.clip(img[..., c], 0.0, 1.0), cxs,
-                                        _curve_lut(e[key], 256)).astype(np.float32)
 
     if e["dehaze"]:
         img = _apply_dehaze(img, e["dehaze"], frame_long)
@@ -2873,9 +2965,12 @@ def effect_padding(edit: dict[str, Any] | None, frame_long: float,
     e = normalize(edit)
 
     film_need = film_mod.padding(e.get("film"), frame_long)
+    by_area = process_version(e) >= 4
 
     def for_adj(a: dict[str, Any]) -> float:
         need = 0.0
+        if by_area and (a["highlights"] or a["shadows"]):
+            need = max(need, tones_mod.padding(frame_long))
         if a.get("blur"):
             need = max(need, a["blur"] / 100.0 * _BLUR_MAX_FRAC * frame_long)
         if a.get("motion"):
@@ -3024,13 +3119,17 @@ def render(rgb: np.ndarray, edit: dict[str, Any] | None,
     """
     e = normalize(edit)
     if is_neutral(e):
-        return srgb_mod.to_u8(rgb)
+        return tones_mod.to_levels(rgb)
     given = rgb
     if optics and not optics_is_neutral(e):
         assert roi == FULL_ROI, \
             "lens and perspective corrections need the whole frame; apply_optics " \
             "to it first and pass optics=False for a window"
         rgb = apply_optics(rgb, e, ca)
+
+    if process_version(e) < 4:
+        rgb = tones_mod.split(rgb)[0]     # those know nothing past white
+    headroom = srgb_mod.is_codes(rgb.dtype)
 
     do_geom = geometry and not geometry_is_neutral(e)
     if do_geom:
@@ -3043,10 +3142,10 @@ def render(rgb: np.ndarray, edit: dict[str, Any] | None,
     # Geometry excluded: on its own it leaves nothing for the tonal stages to do.
     tone_neutral = is_neutral({**e, **_NOT_TONE})
     if tone_neutral and stamp is None and not do_geom:
-        return srgb_mod.to_u8(rgb)
+        return tones_mod.to_levels(rgb)
 
     if tone_neutral:
-        out = srgb_mod.to_u8(rgb)
+        out = tones_mod.to_levels(rgb)
     else:
         # Hand `_grade` the frame itself so it can take the lookup path.
         # Grain must be the same grain every time this photo is rendered, so it
@@ -3059,8 +3158,10 @@ def render(rgb: np.ndarray, edit: dict[str, Any] | None,
                 "process 3 grain keeps off skin: pass the caller's portrait.analyze faces"
             hold = portrait_mod.skin_alpha(faces, rgb.shape, roi)
         img = _pregrade(rgb, e, roi, faces, luts, pkey, given, fills)
-        shot = srgb_mod.to_u8(rgb)
-        img = _grade(img, e, roi, seed, sel=shot, hold=hold)
+        picks = points_active(e["points"]) or any(points_active(m["adj"]["points"]) for m in e["masks"])
+        shot = tones_mod.to_levels(rgb) if picks else None
+        img, over = _tone_stage(img, e, roi, headroom, keep_over=_layers_reach_past_white(e))
+        img = _after_tone(img, e, roi, seed, sel=shot, hold=hold)
         if e["burn"]:
             frame_long = max(img.shape[1] / roi[2], img.shape[0] / roi[3])
             img = _apply_burn(img, _burn_leak(img.shape[:2], roi, seed, e), e["burn"],
@@ -3072,7 +3173,7 @@ def render(rgb: np.ndarray, edit: dict[str, Any] | None,
             img = _hold_skin(img, rgb, e, roi, faces, auto, pkey, given, fills, seed)
         if e["masks"]:
             img = _apply_masks(img, e["masks"], roi, auto, src, frame_size, process_version(e),
-                               luts, seed, sel=shot, hold=hold)
+                               luts, seed, sel=shot, hold=hold, over=over, headroom=headroom)
         # The face's shape last, so that everything placed on the face (its
         # retouching, heals and masks) moves with it; see the reshape module.
         if reshape_mod.is_active(e["portrait"]):
@@ -3154,7 +3255,7 @@ def render_bands(rgb: np.ndarray, edit: dict[str, Any] | None,
     """
     e = normalize(edit)
     if is_neutral(e):
-        return srgb_mod.to_u8(rgb)
+        return tones_mod.to_levels(rgb)
     h, w = rgb.shape[:2]
     kw = dict(meta=meta, auto=auto, src=src, luts=luts, faces=faces, fills=fills)
     if not optics_is_neutral(e):
@@ -3241,6 +3342,23 @@ def _exposure_in_stops(old: float) -> float:
     return round(min(hi, max(lo, stops)), 2)
 
 
+_TONE_KEYS = ("contrast", "highlights", "shadows", "whites", "blacks")   # what process 4 changed
+
+
+def moved_up(edit: dict[str, Any] | None) -> dict[str, Any]:
+    """An edit at the newest process that changes nothing set in it: from 2 when
+    it has no film, from 3 when it has none of the tone sliders. For before
+    something is put on it, so that it starts at today's maths. A process 1 edit
+    is left alone, as its exposure would have to be converted (`upgrade`)."""
+    e = normalize(edit)
+    parts = [e, *(m["adj"] for m in e["masks"])]
+    if process_version(e) == 2 and all(a["film"] is None for a in parts):
+        e["pv"] = 3
+    if process_version(e) == 3 and not any(a[k] for a in parts for k in _TONE_KEYS):
+        e["pv"] = 4
+    return e
+
+
 def upgrade(edit: dict[str, Any] | None) -> dict[str, Any]:
     """An edit at the current process version. Exposure is converted, for the
     whole frame and every mask, so mid grey stays where it was; the colour
@@ -3256,7 +3374,8 @@ def upgrade(edit: dict[str, Any] | None) -> dict[str, Any]:
             m["adj"]["exposure"] = _exposure_in_stops(m["adj"]["exposure"])
     # Process 3 changes only what the film's numbers draw (see the note on
     # PROCESS_VERSION), so its film keeps its settings and takes the new ones
-    # at their defaults, which `normalize` already filled in.
+    # at their defaults, which `normalize` already filled in. Process 4's tone
+    # sliders keep their numbers too: none of the old curves has an equivalent.
     e["pv"] = PROCESS_VERSION
     return normalize(e)
 

@@ -38,6 +38,7 @@ from PIL import Image
 
 from . import fsutil
 from . import srgb as srgb_mod
+from . import tones as tones_mod
 
 RAW_EXTS = {
     ".cr2", ".cr3", ".crw", ".nef", ".nrw", ".arw", ".sr2", ".srf",
@@ -281,31 +282,86 @@ def camera_colour(r: Any, path: Path) -> CameraColour:
 
 
 _SAT_FROM, _SAT_FULL = 0.94, 0.99     # of saturation: where a photosite starts to be doubted
-_BLOCK, _MARGIN = 480, 12             # both whole periods of a 2 x 2 and of a 6 x 6 mosaic
+_RIM_FROM, _RIM_FULL = 0.30, 0.80     # of saturation: how bright one is that speaks for the light beside it
+_RIM_LEAST = 0.03                     # what the wider surroundings weigh against a cell full of such
+_CELL = 8                             # photosites to a side of a cell of the map of those
+_BLOCK, _MARGIN = 480, 12             # both whole periods of a 2 x 2 and of a 6 x 6 mosaic, and _BLOCK of cells
 
 
-def _rebuilt(light: np.ndarray, colours: np.ndarray, gains: np.ndarray) -> np.ndarray:
+def _ramp(x: np.ndarray) -> np.ndarray:
+    x = np.clip(x, 0.0, 1.0)
+    return x * x * (3.0 - 2.0 * x)
+
+
+class _Piece:
     """A piece of mosaic, `light` as shares of saturation and `colours` which of
-    R, G and B each photosite sees, with its saturated ones raised to what the
-    others round them say. Good but for the outermost nine photosites."""
-    gain = gains.astype(np.float32)[colours]
-    given = light * gain
-    t = np.clip((light - _SAT_FROM) / (_SAT_FULL - _SAT_FROM), 0.0, 1.0)
-    t = t * t * (3.0 - 2.0 * t)
-    masks = [(colours == c).astype(np.float32) for c in range(3)]
-    shares = [cv2.blur(m, (3, 3)) for m in masks]
-    out = given.copy()
+    R, G and B each photosite sees, and what is worked out from both."""
 
-    def root(c: int) -> np.ndarray:
-        return cv2.pow(cv2.blur(np.maximum(out, 0.0) * masks[c], (3, 3)) / shares[c], 1.0 / 3.0)
-    roots = [root(c) for c in range(3)]
+    def __init__(self, light: np.ndarray, colours: np.ndarray, gains: np.ndarray) -> None:
+        self.gains = gains.astype(np.float32)
+        self.gain = self.gains[colours]
+        self.given = light * self.gain
+        self.doubt = _ramp((light - _SAT_FROM) / (_SAT_FULL - _SAT_FROM))
+        self.masks = [(colours == c).astype(np.float32) for c in range(3)]
+        self.shares = [cv2.blur(m, (3, 3)) for m in self.masks]
+
+    def mean(self, v: np.ndarray, c: int) -> np.ndarray:
+        """The mean of colour `c` in the 3 x 3 round every photosite."""
+        return cv2.blur(v * self.masks[c], (3, 3)) / self.shares[c]
+
+    def root(self, v: np.ndarray, c: int) -> np.ndarray:
+        return cv2.pow(cv2.max(self.mean(v, c), 0.0), 1.0 / 3.0)
+
+
+def _rims(piece: _Piece, inner: tuple[slice, slice]) -> tuple[np.ndarray, np.ndarray]:
+    """What the light beside a saturated one says of its colour: how far each
+    colour is from the mean of the other two, as a log, weighted, and the
+    weights, by cells of the part of the piece that is `inner`. Bright photosites with nothing cut off round them count.
+    Two away, not one: right at a hard edge the 3 x 3 means of the three colours
+    are of slightly different places, and a grey patch came out 0.03 stops warm.
+    """
+    means = [np.maximum(piece.mean(piece.given, c), 1e-4) for c in range(3)]
+    doubt = np.maximum.reduce([piece.mean(piece.doubt, c) for c in range(3)])
+    sure = cv2.dilate(doubt, np.ones((3, 3), np.uint8)) < 1e-3
+    near = np.maximum.reduce([m / g for m, g in zip(means, piece.gains)])
+    weight = _ramp((near - _RIM_FROM) / (_RIM_FULL - _RIM_FROM)) * sure
+    roots = [cv2.pow(m, 1.0 / 3.0) for m in means]
+    total = roots[0] + roots[1] + roots[2]
+    lean = [3.0 * cv2.log(2.0 * v / (total - v)) * weight for v in roots]
+    cells = cv2.merge([*lean, weight]).astype(np.float32)[inner]
+    h, w = cells.shape[:2]
+    cells = cv2.copyMakeBorder(cells, 0, -h % _CELL, 0, -w % _CELL, cv2.BORDER_CONSTANT)
+    cells = cv2.resize(cells, (cells.shape[1] // _CELL, cells.shape[0] // _CELL), interpolation=cv2.INTER_AREA)
+    return cells[..., :3], cells[..., 3]
+
+
+def _spread(lean: np.ndarray, weight: np.ndarray) -> np.ndarray:
+    """Weighted cells with the gaps filled from ever wider surroundings, and from
+    no lean at all where there is nothing to go by."""
+    up = 0.0
+    if min(weight.shape) > 3:
+        up = cv2.resize(_spread(cv2.pyrDown(lean), cv2.pyrDown(weight)), weight.shape[::-1],
+                        interpolation=cv2.INTER_LINEAR)
+    return (lean + _RIM_LEAST * up) / (weight + _RIM_LEAST)[..., None]
+
+
+def _rebuilt(piece: _Piece, lean: np.ndarray) -> np.ndarray:
+    """The piece's shares of saturation with its saturated photosites raised to
+    what the others round them say; `lean` is `_spread`'s at each photosite. Good
+    but for the outermost nine photosites."""
+    out = piece.given.copy()
+    # A light that saturates all three colours has a white core, whatever its rim.
+    whole = np.minimum.reduce([piece.mean(piece.doubt, c) for c in range(3)])
+    ratio = np.exp(lean * (1.0 - whole)[..., None])
+    roots = [piece.root(out, c) for c in range(3)]
     # The colour that saturates first goes first, and each is judged by what the
     # other two have already been put to.
-    for c in (*np.argsort(gains),) * 3:
+    for c in (*np.argsort(piece.gains),) * 3:
         mean = (roots[0] + roots[1] + roots[2] - roots[c]) / 2.0
-        out = np.maximum(out, given + t * masks[c] * (mean * mean * mean - given))
-        roots[c] = root(c)
-    return out / gain
+        out = np.maximum(out, piece.given + piece.doubt * piece.masks[c]
+                         * (mean * mean * mean * ratio[..., c] - piece.given))
+        roots[c] = piece.root(out, c)
+    return out / piece.gain
 
 
 def rebuild_highlights(r: Any, colour: CameraColour) -> CameraColour:
@@ -323,10 +379,13 @@ def rebuild_highlights(r: Any, colour: CameraColour) -> CameraColour:
     since each is judged by the others: with one pass a light that saturates all
     three came out 0.15 stops magenta, with three 0.02.
 
-    darktable also adds the colour difference it finds just outside the clipped
-    parts. That is left out: next to a red roof it turned a white skylight pink,
-    and over 21 photos clipped on purpose it came no closer (0.11 stops from the
-    truth either way, against 0.32 with nothing rebuilt).
+    That takes green for the middle of red and blue, which holds for a white wall
+    and turns a yellow lamp orange. darktable corrects it by one colour difference
+    for the whole photo, taken just outside the clipped parts; next to a red roof
+    that turned a white skylight pink. Here each light goes by its own rim (see
+    `_rims`). Checked on photos cut off on purpose, where the truth is known: with
+    coloured lights 0.069 stops from it, against 0.106 without the rim, and 0.082
+    against 0.083 on ordinary ones.
     """
     mosaic, pattern = r.raw_image_visible, r.raw_pattern
     h, w = mosaic.shape
@@ -335,22 +394,46 @@ def rebuild_highlights(r: Any, colour: CameraColour) -> CameraColour:
     rgb = np.array([0, 1, 2, 1])
     doubted = float(colour.black.min()) + _SAT_FROM * colour.full
 
-    def block(y: int, x: int) -> tuple[tuple[slice, slice], np.ndarray]:
+    def piece(y: int, x: int) -> tuple[int, int, tuple[slice, slice], np.ndarray, _Piece]:
+        """The block at (y, x) with what is round it: where that starts, where in
+        it the block is, which colours it sees, and the piece."""
         y0, x0 = max(y - _MARGIN, 0), max(x - _MARGIN, 0)
         part = mosaic[y0:y + _BLOCK + _MARGIN, x0:x + _BLOCK + _MARGIN]
         sees = tiled[:part.shape[0], :part.shape[1]]
         light = (part.astype(np.float32) - colour.black[sees]) / np.float32(colour.full)
-        out = _rebuilt(light, rgb[sees], colour.gains)
-        at = (slice(y, min(y + _BLOCK, h)), slice(x, min(x + _BLOCK, w)))
-        inner = (slice(y - y0, y - y0 + at[0].stop - y), slice(x - x0, x - x0 + at[1].stop - x))
-        return at, out[inner] * np.float32(colour.full) + colour.black[sees][inner]
+        inner = (slice(y - y0, min(y + _BLOCK, h) - y0), slice(x - x0, min(x + _BLOCK, w) - x0))
+        return y0, x0, inner, sees, _Piece(light, rgb[sees], colour.gains)
+
+    lean = np.zeros((-(-h // _CELL), -(-w // _CELL), 3), np.float32)
+    weight = np.zeros(lean.shape[:2], np.float32)
+
+    def look(at: tuple[int, int]) -> None:
+        y, x = at[0] // _CELL, at[1] // _CELL
+        _, _, inner, _, part = piece(*at)
+        a, b = _rims(part, inner)
+        lean[y:y + a.shape[0], x:x + a.shape[1]] = a
+        weight[y:y + b.shape[0], x:x + b.shape[1]] = b
+
+    def block(at: tuple[int, int]) -> tuple[tuple[slice, slice], np.ndarray]:
+        y, x = at
+        y0, x0, inner, sees, part = piece(y, x)
+        # The cells' centres are where their values are; between them, a blend.
+        place = np.float32([[1, 0, x0 + 0.5], [0, 1, y0 + 0.5]]) / _CELL - np.float32([[0, 0, 0.5], [0, 0, 0.5]])
+        here = cv2.warpAffine(spread, place, sees.shape[::-1], flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
+                              borderMode=cv2.BORDER_REPLICATE)
+        out = _rebuilt(part, here)
+        to = (slice(y, min(y + _BLOCK, h)), slice(x, min(x + _BLOCK, w)))
+        return to, out[inner] * np.float32(colour.full) + colour.black[sees][inner]
 
     todo = [(y, x) for y in range(0, h, _BLOCK) for x in range(0, w, _BLOCK)
             if mosaic[y:y + _BLOCK, x:x + _BLOCK].max() > doubted]
     if not todo:
         return colour
     with ThreadPoolExecutor(max_workers=4, thread_name_prefix="highlights") as pool:
-        done = list(pool.map(lambda at: block(*at), todo))
+        for done in pool.map(look, todo):
+            assert done is None
+        spread = _spread(lean, weight)
+        done = list(pool.map(block, todo))
     # A rebuilt photosite is at most as bright as the least amplified colour can
     # be once balanced. Where 16 bits do not reach that far over the sensor's own
     # white, every number is brought down, black to 0, to make the room.
@@ -445,15 +528,16 @@ def sized_output(sizes: Any) -> tuple[int, int]:
     return (h, w) if sizes.flip & 4 else (w, h)
 
 
-def decode_preview(path: Path, max_edge: int) -> np.ndarray:
-    """Preview-sized RGB from the same settings `decode_raw` uses.
+def decode_preview(path: Path, max_edge: int, whole: bool = False) -> np.ndarray:
+    """Preview-sized RGB from the same settings `decode_raw` uses, or, `whole`,
+    from everything the file holds (`decode_extended`).
 
     Half-size, which bins each 2x2 sensor block instead of demosaicing it: a few
     times faster, and tone-for-tone identical, which is all that matters at a
     size no larger than `max_edge`. Half of any RAW worth shooting still clears
     the 1280 px thumbnails and the 1024 px the blur metric measures at.
     """
-    return fit_within(decode_raw(path, half_size=True), max_edge)
+    return fit_within((decode_extended if whole else decode_raw)(path, half_size=True), max_edge)
 
 
 # Bumped when the preview rendering changes, so caches written by an older
@@ -601,3 +685,44 @@ def read_capture_time(path: Path) -> datetime | None:
     import rawpy
     with rawpy.imread(str(path)) as r:
         return capture_time(r)
+
+
+# ----- light past white, for thumbnails -------------------------------------
+#
+# A thumbnail is made from the cached preview, which ends at white. What an edit
+# can bring back from past it is kept beside that, small: how many stops brighter
+# each channel of each pixel was, in 32nds round 128, as a PNG. Nearly all of it
+# is 128 and it packs to a few kilobytes.
+
+PAST_WHITE_EDGE = 1280
+_PAST_STEPS = 32
+_PAST_EPOCH = 1797897600.0      # 2026-12-22; bumped as PREVIEW_EPOCH is
+
+
+def past_white_path(cache_root: Path, ident: str) -> Path:
+    return raw_cache_path(cache_root, ident).with_suffix(".past.png")
+
+
+def ensure_past_white(raw_path: Path, cache_root: Path, ident: str) -> Path:
+    dst = past_white_path(cache_root, ident)
+    if dst.is_file() and dst.stat().st_mtime >= max(raw_path.stat().st_mtime, _PAST_EPOCH):
+        return dst
+    frame = decode_preview(raw_path, PAST_WHITE_EDGE, whole=True)
+    _, over = tones_mod.split(frame)
+    steps = np.full(frame.shape, 128, np.uint8) if over is None else \
+        np.clip(np.rint(np.log2(np.maximum(over, 1e-3)) * _PAST_STEPS) + 128, 0, 255).astype(np.uint8)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_name(f".{dst.name}.{threading.get_ident()}.tmp")
+    Image.fromarray(steps).save(tmp, "PNG")
+    fsutil.replace(tmp, dst)
+    return dst
+
+
+def read_past_white(path: Path, size: tuple[int, int]) -> np.ndarray | None:
+    """What `tones.join` needs, at (width, height); None when nothing is past white."""
+    with Image.open(path) as im:
+        steps = np.asarray(im.convert("RGB"))
+    if (steps == 128).all():
+        return None
+    over = np.exp2((steps.astype(np.float32) - 128.0) / _PAST_STEPS)
+    return cv2.resize(over, size, interpolation=cv2.INTER_AREA)

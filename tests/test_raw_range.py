@@ -158,6 +158,33 @@ def test_only_saturated_photosites_are_touched_and_only_raised(tmp_path) -> None
     assert np.array_equal(after[clear], before[clear])
 
 
+def _lamp(peak, w=240, h=200, sigma=34.0):
+    """A glow of one colour in the dark, `peak` in its middle."""
+    yy, xx = np.mgrid[0:h, 0:w]
+    glow = np.exp(-((yy - h / 2) ** 2 + (xx - w / 2) ** 2) / (2 * sigma ** 2))
+    return 0.02 + glow[..., None] * np.array(peak)
+
+
+def test_a_blown_lamp_takes_the_colour_of_its_own_glow(tmp_path) -> None:
+    """Green stops first. Put half way between red and blue, a yellow lamp's
+    comes out a third of a stop short of what it was: orange."""
+    scene = _lamp([1.7, 1.45, 0.65])
+    path = rawfile.bayer(tmp_path / "lamp.dng", scene)
+    light = srgb.light_of(srgb.to_float(raw.decode_extended(path)))
+    core = np.s_[88:112, 108:132]
+    miss = np.log2(light[core] / scene[core]).mean(axis=(0, 1))
+    assert np.abs(miss).max() < 0.1, miss.round(3)
+    halfway = ((1.7 ** (1 / 3) + 0.65 ** (1 / 3)) / 2) ** 3
+    assert np.log2(halfway / 1.45) < -0.3
+
+
+def test_a_light_that_saturates_all_three_has_a_white_core(tmp_path) -> None:
+    path = rawfile.bayer(tmp_path / "hot.dng", _lamp([9.0, 7.0, 4.0]))
+    light = srgb.light_of(srgb.to_float(raw.decode_extended(path)))
+    core = light[96:104, 116:124].mean(axis=(0, 1))
+    assert core.min() > 1.2 and np.log2(core.max() / core.min()) < 0.35, core
+
+
 def test_a_photo_with_nothing_blown_is_left_as_it_is(tmp_path) -> None:
     before, after, was, now = _rebuild(rawfile.bayer(tmp_path / "a.dng", _ramp()))
     assert now is was and np.array_equal(before, after)
@@ -192,9 +219,9 @@ def test_blocks_leave_no_seam(tmp_path, monkeypatch) -> None:
 
 EDITS = [
     {}, {"exposure": 0.8, "contrast": 20, "saturation": 15}, {"temp": 30, "tint": -10, "gamma": 12},
-    {"curve": [[0, 0.05], [0.5, 0.6], [1, 0.95]], "vibrance": 30}, {"highlights": -60, "shadows": 50, "blacks": 10},
+    {"curve": [[0, 0.05], [0.5, 0.6], [1, 0.95]], "vibrance": 30}, {"shadows": 50, "blacks": 10},
     {"clarity": 30, "texture": 20, "dehaze": 15}, {"sharpen": 40, "vignette": -30},
-    {"film": {"enabled": True, "stock": "portra400"}}, {"lens": {"distortion": 20, "vignette_amount": 30}},
+    {"film": {"enabled": True, "stock": "portra400"}}, {"lens": {"distortion": 20}},
     {"masks": [{"type": "radial", "cx": 0.5, "cy": 0.5, "rx": 0.3, "ry": 0.3, "adj": {"exposure": 1.0}}]},
     {"hsl": {"blue": {"sat": -40}}, "grading": {"shadows": {"hue": 220, "sat": 30, "lum": 0}}},
 ]
@@ -203,7 +230,8 @@ EDITS = [
 @pytest.mark.parametrize("edit", EDITS, ids=lambda e: "+".join(e) or "neutral")
 def test_an_edit_does_the_same_to_levels_and_to_codes(edit) -> None:
     """The same picture held either way comes out the same: a code is only a finer
-    way to write it."""
+    way to write it. Not so for what reaches past white, which levels do not have:
+    Highlights, and a lens correction that brightens the corners."""
     rng = np.random.default_rng(3)
     yy, xx = np.mgrid[0:160, 0:240]
     base = np.stack([xx, yy * 1.4, (xx + yy) * 0.6], axis=2) + rng.normal(0, 6, (160, 240, 3))

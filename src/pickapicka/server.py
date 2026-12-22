@@ -36,7 +36,7 @@ from . import (
     portrait as portrait_mod,
     presets as presets_mod, projects as projects_mod,
     redeye as redeye_mod, transform as transform_mod, raw, relink, scenes, segment as segment_mod,
-    skill as skill_mod, srgb as srgb_mod, tabs as tabs_mod,
+    skill as skill_mod, srgb as srgb_mod, tabs as tabs_mod, tones as tones_mod,
     updater as updater_mod, userstate, watermark as watermark_mod,
 )
 from .scoring import objects as objects_mod
@@ -608,7 +608,9 @@ class PhotoArrays:
     decode it.
     """
 
-    BASE = "base"   # the decode every other variant is derived from; kept longest
+    # What every other variant is derived from, kept longest: the plain decode, a
+    # RAW's with all its light, and its denoised copy.
+    BASE, WHOLE, CLEAN = "base", "whole", "clean"
 
     def __init__(self, photos: int, per_photo: int, max_arrays: int | None = None) -> None:
         assert photos >= 1 and per_photo >= 1 and (max_arrays is None or max_arrays >= 1)
@@ -655,7 +657,7 @@ class PhotoArrays:
         return arr
 
     def _derived(self, entry: "OrderedDict[str, np.ndarray]") -> list[str]:
-        return [v for v in entry if v != self.BASE]
+        return [v for v in entry if v not in (self.BASE, self.WHOLE, self.CLEAN)]
 
     def _trim(self, newest: "OrderedDict[str, np.ndarray]") -> None:
         while len(newest) > self._per_photo and self._derived(newest):
@@ -910,15 +912,16 @@ class AppContext:
         return self.jpeg_root / rel_path
 
     def _decode_scaled(self, rel_path: str, max_edge: int | None,
-                       quick: bool = False) -> np.ndarray:
+                       quick: bool = False, whole: bool = False) -> np.ndarray:
         """Oriented RGB uint8 for a photo, optionally downscaled so its long edge
         is <= max_edge. Handles JPEG/PNG and merged HDR results; RAW is decoded
-        via rawpy (already oriented by libraw — no exif_transpose).
+        via rawpy (already oriented by libraw — no exif_transpose). `whole` gives
+        a RAW as `raw.decode_extended`'s codes, for as long a decode.
 
         `quick` is for the editor's preview base, which is shown at screen size
         and re-graded on every drag: a JPEG is then decoded at the largest DCT
         scale (1/2, 1/4, 1/8) that still covers `max_edge` before it is resized,
-        and a RAW is binned at half size (`raw.decode_preview`) rather than
+        and a RAW is binned at half size, (`raw.decode_preview`) rather than
         demosaiced: 0.1 s instead of 0.2 for a JPEG and 0.37 s instead of 0.95
         for a RAW, on 33 MP Sony files. Against the full decode the preview moves by about
         a level on average and by up to 5 on 99% of pixels; what is left is on
@@ -929,12 +932,11 @@ class AppContext:
             raise OriginalMissing(str(self.source_path(rel_path)))
         photo = self.photo_index.get(rel_path)
         if photo is not None and photo.get("type") == "raw":
-            from . import raw
             if quick and max_edge:
                 # A sensor whose half is shorter than max_edge gives a base that
                 # long; everything reads the base as fractions of the frame.
-                return np.ascontiguousarray(raw.decode_preview(self.source_path(rel_path), max_edge))
-            arr = raw.decode_raw(self.source_path(rel_path))
+                return np.ascontiguousarray(raw.decode_preview(self.source_path(rel_path), max_edge, whole))
+            arr = (raw.decode_extended if whole else raw.decode_raw)(self.source_path(rel_path))
             if max_edge and max(arr.shape[:2]) > max_edge:
                 arr = raw.fit_within(arr, max_edge)
             return np.ascontiguousarray(arr)
@@ -981,14 +983,38 @@ class AppContext:
                 self.measure_cache.popitem(last=False)
         return arr
 
-    # ----- AI denoise -----
+    # ----- the frame an edit is made from -----
     #
-    # The one thing in an edit that says which frame it is rendered from rather
-    # than what is done to it, so it is dealt with here: every getter a render
-    # takes its pixels from is given the edit, and mixes the photo's denoised
-    # frame in. What is only looked at (faces, segmentation, tone ranges) keeps
-    # reading the plain decode, so none of it moves with the slider, and nor do
-    # thumbnails, at whose size a pixel is the mean of a few hundred.
+    # Two things in an edit say which frame it is rendered from rather than what
+    # is done to it, so they are dealt with here, and every getter a render takes
+    # its pixels from is given the edit. From process 4 a RAW's is everything the
+    # file holds instead of the 8-bit decode (see editing.PROCESS_VERSION), and
+    # AI denoise mixes the photo's denoised frame in. What is only looked at
+    # (faces, segmentation, tone ranges) keeps reading the plain decode, so none
+    # of it moves with either. Thumbnails take no denoised frame: at their size a
+    # pixel is the mean of a few hundred.
+
+    def whole_range(self, rel_path: str, edit: dict[str, Any] | None) -> bool:
+        """Whether an edit is made from all that a RAW holds."""
+        photo = self.photo_index.get(rel_path)
+        return photo is not None and photo.get("type") == "raw" \
+            and editing.process_version(edit or {}) >= 4
+
+    def thumb_frame(self, rel_path: str, edit: dict[str, Any] | None, small: np.ndarray) -> np.ndarray:
+        """A photo's cached preview, shrunk to a thumbnail, as the frame its edit
+        is made from: itself, or for a RAW with the light past white that the
+        preview, a JPEG, does not hold. That is kept beside the preview and made
+        once, from the RAW, for an edit that shows any of it."""
+        if not self.whole_range(rel_path, edit):
+            return small
+        src = self.source_path(rel_path)
+        if not editing.reaches_past_white(edit) or self.raw_cache_root is None or not src.is_file():
+            return srgb_mod.to_codes(small)
+        cached = raw.past_white_path(self.raw_cache_root, rel_path)
+        with _cache_lock(cached):
+            raw.ensure_past_white(src, self.raw_cache_root, rel_path)
+        return tones_mod.join(srgb_mod.to_float(small),
+                              raw.read_past_white(cached, (small.shape[1], small.shape[0])))
 
     def denoise_share(self, rel_path: str, edit: dict[str, Any] | None) -> float:
         """How much of the denoised frame an edit asks for, 0 to 1. Always 0 off
@@ -1029,7 +1055,7 @@ class AppContext:
         """The full-resolution oriented frame `edit` is rendered from, for a
         render made once: an export. `keep` as for denoise.frame_for."""
         return self._mixed(self.denoise_share(rel_path, edit),
-                           lambda: self._decode_scaled(rel_path, None),
+                           lambda: self._decode_scaled(rel_path, None, whole=self.whole_range(rel_path, edit)),
                            lambda: self.clean_frame(rel_path, keep))
 
     def decode_view(self, rel_path: str, max_edge: int | None = EDIT_VIEW_EDGE,
@@ -1040,12 +1066,12 @@ class AppContext:
         share = self.denoise_share(rel_path, edit)
         if max_edge is None:
             return self.decode_full(rel_path, edit, keep=True)
+        key = f"view{max_edge}{self._source_key(rel_path, edit)}"
         if not share:
-            return self.view_cache.get(rel_path, f"view{max_edge}",
-                                       lambda: self._decode_scaled(rel_path, max_edge))
+            return self.view_cache.get(rel_path, key, lambda: self._decode_scaled(
+                rel_path, max_edge, whole=self.whole_range(rel_path, edit)))
         return self.view_cache.get(
-            rel_path, f"view{max_edge}~{share:.3f}",
-            lambda: raw.fit_within(self.decode_full(rel_path, edit, keep=True), max_edge))
+            rel_path, key, lambda: raw.fit_within(self.decode_full(rel_path, edit, keep=True), max_edge))
 
     def get_decoded_base(self, rel_path: str) -> np.ndarray:
         """Cached downscaled (~EDIT_PREVIEW_EDGE) original RGB — the array the
@@ -1164,29 +1190,35 @@ class AppContext:
 
     def get_source_base(self, rel_path: str, edit: dict[str, Any] | None) -> np.ndarray:
         """The preview frame an edit is rendered from, before its optics: the
-        decode, or with AI denoise that mixed with its denoised copy."""
+        decode (see "the frame an edit is made from"), with AI denoise mixed with
+        its denoised copy."""
         share = self.denoise_share(rel_path, edit)
+        plain = self.get_decoded_base(rel_path) if not self.whole_range(rel_path, edit) else \
+            self.edit_base_cache.get(rel_path, PhotoArrays.WHOLE, lambda: self._decode_scaled(
+                rel_path, EDIT_PREVIEW_EDGE, quick=True, whole=True))
         if not share:
-            return self.get_decoded_base(rel_path)
-        plain = self.get_decoded_base(rel_path)
+            return plain
 
         def clean() -> np.ndarray:
             h, w = plain.shape[:2]
-            return self.edit_base_cache.get(rel_path, "clean", lambda: cv2.resize(
+            return self.edit_base_cache.get(rel_path, PhotoArrays.CLEAN, lambda: cv2.resize(
                 self.clean_frame(rel_path), (w, h), interpolation=cv2.INTER_AREA))
-        return self.edit_base_cache.get(rel_path, f"source~{share:.3f}",
+        return self.edit_base_cache.get(rel_path, f"source{self._source_key(rel_path, edit)}",
                                         lambda: self._mixed(share, lambda: plain, clean))
 
     def _source_key(self, rel_path: str, edit: dict[str, Any] | None) -> str:
         """What names the frame `get_source_base` gives, in the key of anything
         made from it; '' for the plain decode."""
         share = self.denoise_share(rel_path, edit)
-        return f"~{share:.3f}" if share else ""
+        return ("+" if self.whole_range(rel_path, edit) else "") + (f"~{share:.3f}" if share else "")
 
     def warm(self, rel_path: str) -> None:
-        """Have the frame a photo's saved edit opens on ready in the cache."""
-        edit = self.photo_index[rel_path].get("edit")
-        self.get_source_base(rel_path, edit if self.denoise_ready(rel_path) else None)
+        """Have the frame the editor opens a photo on ready in the cache: its
+        saved edit's, or the one a new edit is made from."""
+        edit = self.photo_index[rel_path].get("edit") or {"pv": editing.PROCESS_VERSION}
+        if not self.denoise_ready(rel_path):
+            edit = {**edit, "ai_denoise": 0}
+        self.get_source_base(rel_path, edit)
 
     def get_draft_base(self, rel_path: str, edit: dict[str, Any] | None, max_edge: int) -> np.ndarray:
         """A downscaled copy of the source frame, cached alongside it. Grading
@@ -1291,17 +1323,21 @@ class AppContext:
         can only be cut from a frame that is already corrected."""
         okey = editing.optics_key(edit)
         if not okey:
-            return self.get_full_base(rel_path)
+            return self.get_full_base(rel_path, edit)
+        whole = "+" if self.whole_range(rel_path, edit) else ""
         return self.full_base_cache.get(
-            rel_path, f"optics:{okey}",
-            lambda: editing.apply_optics(self.get_full_base(rel_path), edit))
+            rel_path, f"optics:{okey}{whole}",
+            lambda: editing.apply_optics(self.get_full_base(rel_path, edit), edit))
 
-    def get_full_base(self, rel_path: str) -> np.ndarray:
-        """LRU-cached *full-resolution* original — what the 1:1 editor view
-        grades. Kept to a couple of entries because a 24 MP frame is ~70 MB, but
-        one entry is what makes panning around at 100% feel instant."""
+    def get_full_base(self, rel_path: str, edit: dict[str, Any] | None = None) -> np.ndarray:
+        """LRU-cached *full-resolution* original, as `edit` is made from it: what
+        the 1:1 editor view grades. Kept to a couple of entries because a 24 MP
+        frame is ~70 MB, and twice that with all of a RAW's light, but one entry
+        is what makes panning around at 100% feel instant."""
+        whole = self.whole_range(rel_path, edit)
         return self.full_base_cache.get(
-            rel_path, PhotoArrays.BASE, lambda: self._decode_scaled(rel_path, None))
+            rel_path, PhotoArrays.WHOLE if whole else PhotoArrays.BASE,
+            lambda: self._decode_scaled(rel_path, None, whole=whole))
 
     def full_layers(self, rel_path: str, edit: dict[str, Any] | None) -> list[tuple[np.ndarray, float]]:
         """The corrected full-resolution frames an edit is rendered from and how
@@ -2121,7 +2157,8 @@ def _ensure_thumb(src: Path, thumbs_root: Path, rel_path: str,
                   range_src: Callable[[], "np.ndarray | None"] | None = None,
                   luts: Callable[[], dict[str, Any] | None] | None = None,
                   faces: Callable[[], list[dict[str, Any]] | None] | None = None,
-                  fills: Callable[[], dict[str, np.ndarray] | None] | None = None
+                  fills: Callable[[], dict[str, np.ndarray] | None] | None = None,
+                  frame: Callable[[np.ndarray], np.ndarray] | None = None
                   ) -> Path:
     # A non-neutral edit gets its own cache file (…​.<hash>.<ver>.jpg) so changing
     # an edit invalidates automatically; unedited photos keep the plain name and
@@ -2134,7 +2171,8 @@ def _ensure_thumb(src: Path, thumbs_root: Path, rel_path: str,
     # `auto_fields` is a callable rather than a dict because most calls here
     # return a cached file without rendering anything, and segmenting a photo to
     # build a thumbnail that already exists would be pure waste. It is invoked
-    # only on the path that actually grades.
+    # only on the path that actually grades. `frame` turns the shrunk source into
+    # what the edit is made from (AppContext.thumb_frame).
     ehash = editing.edit_hash(edit)
     if ehash:
         tag = f"{ehash}.{THUMB_VERSION}" + ("" if watermark else "-nw")
@@ -2174,8 +2212,9 @@ def _ensure_thumb(src: Path, thumbs_root: Path, rel_path: str,
                 # Watermark included: it is part of how the photo will look, and
                 # the grid is where you decide whether it works. It scales with
                 # the frame, so a tile shows it at the proportion it will print.
+                small = np.asarray(img)
                 img = Image.fromarray(
-                    editing.render(np.asarray(img), edit, meta=meta,
+                    editing.render(frame(small) if frame else small, edit, meta=meta,
                                    with_watermark=watermark,
                                    auto=auto_fields() if auto_fields else None,
                                    src=range_src() if range_src else None,
@@ -2205,7 +2244,8 @@ def _build_thumb_for(ctx: "AppContext", rel_path: str, photo: dict[str, Any]) ->
                       ctx.range_src(r, p.get("edit")),
                   luts=lambda p=photo: _lut_tables(ctx, p.get("edit")),
                   faces=lambda r=rel_path, p=photo: ctx.portrait_faces(r, p.get("edit")),
-                  fills=lambda p=photo: ctx.fills_for(p.get("edit")))
+                  fills=lambda p=photo: ctx.fills_for(p.get("edit")),
+                  frame=lambda small, r=rel_path, p=photo: ctx.thumb_frame(r, p.get("edit"), small))
 
 
 def _report(fut: "Future[None]") -> None:
@@ -3797,7 +3837,7 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
             # frame's size, so the decode says which this is without building
             # a corrected frame the draft would not use.
             rel = payload.rel_path
-            edge = max(ctx.get_decoded_base(rel).shape[:2])
+            edge = max(ctx.get_source_base(rel, fit_edit).shape[:2])
             draft = bool(payload.max_edge) and payload.max_edge < edge
             fit = not draft and bool(payload.fit_edge) and payload.fit_edge < edge
             if payload.sharp:
@@ -4347,7 +4387,8 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
         levelled: dict[str, float | None] = {}
         for photo in photos:
             own = photo.get("edit")
-            e = editing.normalize({"pv": editing.PROCESS_VERSION} if editing.is_empty(own) else own)
+            e = {"pv": editing.PROCESS_VERSION} if editing.is_empty(own) else own
+            e = editing.moved_up(e) if keys else editing.normalize(e)
             if payload.auto:
                 e = editing.upgrade(e)
                 auto = editing.auto_tone(ctx.get_decoded_base(photo["rel_path"]))
@@ -4567,7 +4608,10 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
             # Grain is zero-mean, so where it is kept off skin moves no median:
             # measured without, the brightness needs no face model.
             e["film"] = {**e["film"], "grain_skin": 0}
-        return editing.render(ctx.measure_base(rel_path), e,
+        base = ctx.measure_base(rel_path)
+        # A RAW's Highlights reach further than a JPEG's; as codes it is read as one.
+        base = srgb_mod.to_codes(base) if ctx.whole_range(rel_path, e) else base
+        return editing.render(base, e,
                               meta=ctx.photo_meta(rel_path), with_watermark=False,
                               src=ctx.range_src(rel_path, e),
                               luts=_lut_tables(ctx, e), ca=ctx.ca_for(rel_path, e))
@@ -5301,7 +5345,8 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
                               range_src=lambda: ctx.range_src(rel_path, edit),
                               luts=lambda: _lut_tables(ctx, edit),
                               faces=lambda: ctx.portrait_faces(rel_path, edit),
-                              fills=lambda: ctx.fills_for(edit))
+                              fills=lambda: ctx.fills_for(edit),
+                              frame=lambda small: ctx.thumb_frame(rel_path, edit, small))
         return _cached_image(thumb, "image/jpeg")
 
     @app.get("/peak/{rel_path:path}")
@@ -5327,7 +5372,8 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
                               range_src=lambda: ctx.range_src(rel_path, edit),
                               luts=lambda: _lut_tables(ctx, edit),
                               faces=lambda: ctx.portrait_faces(rel_path, edit),
-                              fills=lambda: ctx.fills_for(edit))
+                              fills=lambda: ctx.fills_for(edit),
+                              frame=lambda small: ctx.thumb_frame(rel_path, edit, small))
         if level not in PEAK_LEVELS:
             raise HTTPException(status_code=400, detail=f"unknown level: {level}")
         out = _ensure_peak(thumb, ctx.peaks_root, rel_path,

@@ -14,7 +14,7 @@ import cv2
 import numpy as np
 import pytest
 
-from pickapicka import editing
+from pickapicka import editing, presets
 
 SHADOW = (30, 34, 45)     # a dark, nearly grey, bluish shadow
 MID_SKY = (95, 145, 215)  # the calibration colour of `_HSL_LUM_EV`
@@ -89,7 +89,8 @@ def test_upgrade_keeps_mid_grey_and_converts_masks() -> None:
     new = editing.upgrade(old)
     assert new["pv"] == editing.PROCESS_VERSION and new["contrast"] == 12
     grey = float(editing._linear_to_srgb(np.float32(0.18)))
-    assert _encoded_at(new, grey) == pytest.approx(_encoded_at(old, grey), abs=1 / 255)
+    # Contrast is a gentler curve since process 4, by a level and a half here.
+    assert _encoded_at(new, grey) == pytest.approx(_encoded_at(old, grey), abs=2 / 255)
     assert new["exposure"] == pytest.approx(1.09, abs=0.01)
     mask_new = {"pv": 2, "exposure": new["masks"][0]["adj"]["exposure"]}
     assert _encoded_at(mask_new, grey) == pytest.approx(_encoded_at({"exposure": -0.5}, grey), abs=1 / 255)
@@ -105,6 +106,27 @@ def test_upgrading_from_process_2_keeps_the_exposure() -> None:
     assert new["pv"] == editing.PROCESS_VERSION
     assert new["exposure"] == 0.7 and new["masks"][0]["adj"]["exposure"] == -0.3
     assert new["film"]["grain"] == 40 and new["film"]["grain_skin"] > 0
+
+
+def test_an_older_edit_moves_up_only_as_far_as_nothing_changes() -> None:
+    film = {"enabled": True, "grain": 40}
+    layer = lambda **adj: [{"type": "radial", "adj": adj}]
+    for edit, pv in (({"exposure": 0.5}, 1), ({"pv": 2, "exposure": 0.5}, 4), ({"pv": 2, "film": film}, 2),
+                     ({"pv": 2, "highlights": -20}, 3), ({"pv": 3, "film": film}, 4),
+                     ({"pv": 3, "contrast": 5}, 3), ({"pv": 3, "masks": layer(shadows=10)}, 3),
+                     ({"pv": 3, "masks": layer(exposure=0.4)}, 4), ({"pv": 2, "masks": layer(film=film)}, 2)):
+        up = editing.moved_up(edit)
+        assert editing.process_version(up) == pv, edit
+        assert {**up, "pv": 0} == {**editing.normalize(edit), "pv": 0}
+
+
+def test_a_preset_put_on_an_older_edit_speaks_todays_maths() -> None:
+    preset = presets.make({"pv": editing.PROCESS_VERSION, "highlights": -50}, ["light"])
+    preset = {"id": "p", "name": "p", **preset}
+    base = {"pv": 3, "saturation": 20}
+    assert presets.apply(base, preset)["pv"] == editing.PROCESS_VERSION
+    assert presets.apply(base, preset, 0) == editing.normalize(base)
+    assert presets.apply({"pv": 3, "shadows": 20}, preset)["pv"] == 3      # its own Shadows would change
 
 
 def test_auto_tone_lands_the_median_where_process_1_did() -> None:

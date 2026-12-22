@@ -39,6 +39,7 @@ uv run pytest tests/test_aifill.py       # AI fill; the model checks skip until 
 uv run pytest tests/test_genfill.py      # generative fill; the model check skips until it is downloaded
 uv run pytest tests/test_modelstore.py   # downloading, resuming, deleting optional models
 uv run pytest tests/test_raw_range.py    # what a RAW holds above white and between two levels
+uv run pytest tests/test_tones.py        # Highlights and Shadows by area, light past white in every view
 uv run pytest tests/test_denoise.py      # AI denoise round a stand-in for its model
 uv run python tests/test_app_entry.py    # the bundled app starting with no console
 uv run python tests/test_launch.py       # the launch intro's address and chime

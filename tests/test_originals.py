@@ -194,7 +194,7 @@ def test_a_raw_becomes_its_small_jpeg(tmp_path, trash, monkeypatch) -> None:
 
     from pickapicka import metadata, raw
     monkeypatch.setattr(raw, "decode_preview",
-                        lambda path, edge: np.full((round(edge / 1.6), edge, 3), 128, np.uint8))
+                        lambda path, edge, whole=False: np.full((round(edge / 1.6), edge, 3), 128, np.uint8))
     monkeypatch.setattr(metadata, "read_source", lambda path, is_raw: (Image.Exif(), None))
     # Opening reads the RAW's own size, which this stand-in file has none of.
     monkeypatch.setattr(raw, "output_size", lambda path: (6400, 4000))

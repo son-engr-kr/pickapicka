@@ -135,7 +135,7 @@ const EDIT_FIELDS = Object.values(EDIT_SCHEMA).flatMap((g) => g.fields);
 const LEAK_SHAPE = /^burn_(?!color)/;   // the sliders that draw the whole photo's leak
 // Mirrors editing.PROCESS_VERSION. An edit without `pv` was made with process 1
 // and keeps rendering that way; a new edit is made at this version.
-const PROCESS_VERSION = 3;
+const PROCESS_VERSION = 4;
 // Mirrors server.EDIT_SLOTS. Per-photo scratchpad: stash the working edit,
 // try something else, bring the first one back.
 const EDIT_SLOTS = 6;
@@ -3743,6 +3743,7 @@ function bindEditControls() {
     if (!sl) return;
     const k = sl.dataset.edit;
     const target = adjTarget();
+    if (TONE_KEYS.includes(k)) moveUpProcess(editSession.edit);
     target[k] = parseFloat(sl.value);
     const f = fieldByKey(k);
     $(`#edit-modal .look-val[data-val="${k}"]`).textContent = fmtSlider(sl, target[k], f.fmt);
@@ -4588,22 +4589,40 @@ async function upgradedEdit(edit) {
   return mergeNeutralEdit((await res.json()).edit);
 }
 
-// Process 3 changed only the film, so an edit at 2 without film would look the
-// same after an Update: no badge for it.
+// Process 3 changed only the film, and process 4 the five tone sliders, so an
+// edit without them would look the same after an Update: no badge for it.
+const TONE_KEYS = ["contrast", "highlights", "shadows", "whites", "blacks"];
+
 function usesFilm(edit) {
   return !!(edit.film && edit.film.enabled)
     || (edit.masks || []).some((m) => m.adj && m.adj.film && m.adj.film.enabled);
 }
 
+function usesTone(edit) {
+  return [edit, ...(edit.masks || []).map((m) => m.adj || {})]
+    .some((a) => TONE_KEYS.some((k) => a[k]));
+}
+
+// Mirrors editing.moved_up: before film or a tone slider is put on an older
+// edit, the edit goes to the newest process that changes nothing already on it.
+function moveUpProcess(e) {
+  if (!e) return;
+  if (e.pv === 2 && !usesFilm(e)) e.pv = 3;
+  if (e.pv === 3 && !usesTone(e)) e.pv = PROCESS_VERSION;
+}
+
 function syncProcessBadge() {
   const e = editSession.edit;
   const pv = (e && e.pv) || 1;
-  const old = !!e && !isNeutralEdit(e) && (pv < 2 || (pv < 3 && usesFilm(e)));
+  const why = [];
+  if (e && !isNeutralEdit(e)) {
+    if (pv < 2) why.push("Exposure is about 2.2 times as strong per unit, and the colour mixer's luminance moves shadows too. Update converts the exposure so mid grey stays put.");
+    if (pv < 3 && usesFilm(e)) why.push("The film has grain of one size and no colour, and a halation of a fixed colour. Update gives it grain in three sizes that can keep off faces, and a halation that can burn red.");
+    if (pv < 4 && usesTone(e)) why.push("Highlights turns white grey, Shadows turns black grey, and a RAW ends at white. Update for Highlights and Shadows that keep both, and bring back what a RAW holds past white.");
+  }
   const btn = $("#edit-process");
-  btn.classList.toggle("hidden", !old);
-  if (old) btn.title = pv < 2
-    ? "Made with the old maths: exposure about 2.2 times as strong per unit, and the colour mixer's luminance moving shadows too. It still looks as it was made. Update to use the current maths (exposure is converted so mid grey stays put)."
-    : "Made with the old film maths: grain of one size and no colour, and a halation with a fixed colour and threshold. It still looks as it was made. Update for the current film: grain in three sizes that can keep off faces, and a halation that can burn red. The other settings stay as they are.";
+  btn.classList.toggle("hidden", !why.length);
+  if (why.length) btn.title = `Made with older maths, and still looks as it was made. ${why.join(" ")} The numbers stay as they are, so check the photo afterwards.`;
 }
 
 async function upgradeProcess() {
@@ -6499,10 +6518,7 @@ function renderFilmPanel() {
 }
 
 function updateFilm(patch) {
-  // Processes 2 and 3 differ only in the film, so an edit at 2 with no film
-  // yet renders the same at 3: film put on it starts at the current maths.
-  const e = editSession.edit;
-  if (e && e.pv === 2 && !usesFilm(e)) e.pv = PROCESS_VERSION;
+  moveUpProcess(editSession.edit);
   adjTarget().film = { ...currentFilm(), ...patch };
   syncProcessBadge();
   renderFilmPanel();
