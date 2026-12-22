@@ -78,13 +78,14 @@ def read_small(path: Path, long_edge: int) -> tuple[np.ndarray, Image.Exif, byte
 
 
 def write_small(rgb: np.ndarray, dst: Path, *, src_exif: Image.Exif | None, icc: bytes | None,
-                captured_at: str, from_raw: bool) -> None:
+                captured_at: str, from_raw: bool, lens: str = "") -> None:
     """Write a small copy with the metadata an export with "all" keeps.
 
     `captured_at` is EXIF's "YYYY:MM:DD HH:MM:SS", for a RAW whose embedded
-    preview has no DateTimeOriginal (Sony's), as `metadata.build_exif` says."""
+    preview has no DateTimeOriginal (Sony's), and `lens` the lens's name, as
+    `metadata.build_exif` says."""
     exif = metadata_mod.build_exif(src_exif, size=(rgb.shape[1], rgb.shape[0]),
-                                   captured_at=captured_at, mode="all", srgb=from_raw)
+                                   captured_at=captured_at, mode="all", srgb=from_raw, lens=lens)
     exporting.write(rgb, dst, fmt="jpeg", quality=SMALL_QUALITY, exif=exif, icc=icc)
 
 

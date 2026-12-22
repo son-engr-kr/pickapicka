@@ -192,7 +192,9 @@ def test_a_raw_becomes_its_small_jpeg(tmp_path, trash, monkeypatch) -> None:
               faces=[{"bbox_xywh": [480, 320, 96, 64]}])
     db_path.write_text(json.dumps(data))
 
-    from pickapicka import metadata, raw
+    from pickapicka import exifinfo, lensdata, metadata, raw
+    monkeypatch.setattr(lensdata, "of", lambda path: None)
+    monkeypatch.setattr(exifinfo, "raw_lens", lambda path: "Test 35mm F1.8")
     monkeypatch.setattr(raw, "decode_preview",
                         lambda path, edge, whole=False: np.full((round(edge / 1.6), edge, 3), 128, np.uint8))
     monkeypatch.setattr(metadata, "read_source", lambda path, is_raw: (Image.Exif(), None))
@@ -206,8 +208,9 @@ def test_a_raw_becomes_its_small_jpeg(tmp_path, trash, monkeypatch) -> None:
     assert sorted(p.name.split("-", 1)[1] for p in trash.iterdir()) == ["a0.arw", "a0.jpg"]
     with Image.open(photos / "a0.jpg") as im:
         assert im.size == (1280, 800)
-        # A Sony RAW's preview has no capture time; the stored one is written.
+        # A Sony RAW's preview has no capture time and no lens; the stored ones are written.
         assert im.getexif().get_ifd(0x8769)[36867] == TAKEN.format(0)
+        assert im.getexif().get_ifd(0x8769)[42036] == "Test 35mm F1.8"
     after = {p["rel_path"]: p for p in db.load(db_path)["photos"]}
     assert "a0.arw" not in after
     p = after["a0.jpg"]

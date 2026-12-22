@@ -16,6 +16,9 @@ the *optics*, not creative effects. They undo what the glass did:
                          back, set by hand or read off the frame
                          (`estimate_vignetting`).
 
+Beside these there is what a RAW file says about its own lens (`lensdata`), which
+needs no hand at all. `correct` applies that and the three above in one pass.
+
 Only numpy + OpenCV, like the rest of the pipeline.
 
 Not the creative vignette
@@ -53,10 +56,14 @@ share a grid and it is a single three-channel remap.
 from __future__ import annotations
 
 import math
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import cv2
 import numpy as np
+
+from . import srgb as srgb_mod
+from .lensdata import RADII, LensData
 from .sliders import tenth
 
 # ----- schema -------------------------------------------------------------
@@ -119,14 +126,21 @@ _VIG_AUTO_FOUND = 0.15      # stops at the corner below which there is nothing t
 _EPS = 1e-5
 
 
-def normalize(raw: Any) -> dict[str, Any] | None:
+def normalize(raw: Any, profile: bool = False) -> dict[str, Any] | None:
     """Clamp into a full parameter dict, or None when the result would change
     nothing — the same contract as `editing.normalize_hsl`, so a lens panel the
-    user opened and did not touch never makes an edit look non-neutral."""
+    user opened and did not touch never makes an edit look non-neutral.
+
+    One more key may be there: `profile`, whether the photo is corrected with
+    what its RAW says of its lens. The argument of that name is what an edit that
+    does not say so means by it (`editing.uses_lens_data`), and the key is kept
+    only where it says otherwise."""
     if not isinstance(raw, dict):
         return None
     out = dict(DEFAULT_LENS)
     out["ca_auto"] = bool(raw.get("ca_auto", False))
+    if raw.get("profile") is not None and bool(raw["profile"]) != profile:
+        out["profile"] = bool(raw["profile"])
     for key, (lo, hi) in _RANGES.items():
         if raw.get(key) is None:
             continue
@@ -135,13 +149,11 @@ def normalize(raw: Any) -> dict[str, Any] | None:
         except (TypeError, ValueError):
             continue
         out[key] = tenth(min(hi, max(lo, val)))
-    if is_neutral(out):
-        return None
-    return out
+    return None if is_neutral(out) and "profile" not in out else out
 
 
 def is_neutral(params: dict[str, Any] | None) -> bool:
-    """True when the corrections would leave the pixels alone."""
+    """True when the corrections made by hand would leave the pixels alone."""
     if not params:
         return True
     p = {**DEFAULT_LENS, **params}
@@ -667,3 +679,143 @@ def apply_lens(rgb: np.ndarray, params: dict[str, Any] | None,
         warped[..., ch] = _remap(np.ascontiguousarray(out[..., ch]),
                                  *_radial_grid(w, h, cx, cy, r, k, s, gain))
     return warped
+
+
+# ----- one pass for everything ----------------------------------------------
+#
+# What `apply_lens` does and what the file says of the lens, on a frame of either
+# kind (`srgb`), in bands on a few threads: at 33 MP a float copy of the frame
+# alone would be 400 MB. It resamples with a cubic filter. The linear one of
+# `apply_lens` took 18% of the finest detail out of a frame, this takes 2%, and
+# Lanczos's 8x8 no less for three times as long. Edits from before process 4 keep
+# `apply_lens`, so that they come out as they did.
+
+_WORKERS = 4
+_BAND_ROWS = 256
+_TABLE = 65536
+_U2_MAX = float(RADII[-1]) ** 2
+_FRINGE_PX = 0.05           # colours closer together than this share one sample grid
+
+
+def _radii() -> np.ndarray:
+    """The radius each row of a table by its square stands for."""
+    return np.sqrt(np.linspace(0.0, _U2_MAX, _TABLE))
+
+
+def _reads_from(data: LensData | None, params: dict[str, Any] | None,
+                ca: tuple[float, float] | None) -> np.ndarray:
+    """(3, table): where red, green and blue of a corrected pixel are read, as a
+    multiple of its radius. The hand's correction is on what the file's leaves."""
+    k, s = _distortion_coeff(params)
+    u = _radii()
+    out = np.empty((3, _TABLE), np.float32)
+    for c, gain in enumerate(_ca_gains(params, None, ca)):
+        by_hand = gain * s * (1.0 + k * np.square(s * u))
+        out[c] = by_hand if data is None else by_hand * np.interp(u * by_hand, RADII, data.warp[:, c])
+    return out
+
+
+def _shade_rows(shade: np.ndarray, h: int, w: int, y0: int, y1: int) -> np.ndarray:
+    """Rows `y0` to `y1` of a coarse map drawn over an (h, w) frame."""
+    n = shade.shape[0]
+    y = np.clip((np.arange(y0, y1) + 0.5) / h * n - 0.5, 0.0, n - 1.0)
+    i = np.minimum(y.astype(int), n - 2)
+    f = (y - i).astype(np.float32)[:, None, None]
+    return cv2.resize(shade[i] * (1.0 - f) + shade[i + 1] * f, (w, y1 - y0), interpolation=cv2.INTER_LINEAR)
+
+
+def correct(frame: np.ndarray, data: LensData | None, params: dict[str, Any] | None = None,
+            ca: tuple[float, float] | None = None) -> np.ndarray:
+    """A whole frame with its lens undone, by `data` and by hand, as the same kind
+    of frame. A frame there is nothing to do to is returned as it is.
+
+    `data`'s gain is on light, so it is given to light; a RAW's frame holds what
+    that lifts past white. The slider's is on the encoded values, as it always was.
+    With `ca_auto`, `ca` is the estimate made on a frame `data` has already
+    corrected; it is made here when the caller has none.
+    """
+    p = {**DEFAULT_LENS, **(params or {})}
+    if data is None and is_neutral(p):
+        return frame
+    if p["ca_auto"] and ca is None:
+        ca = estimate_ca(srgb_mod.to_float(correct(frame, data)))
+    h, w = frame.shape[:2]
+    half = math.hypot(w, h) / 2.0
+    at = data.centre if data is not None else (0.0, 0.0)
+    cx, cy = (w - 1) / 2.0 + at[0] * half, (h - 1) / 2.0 + at[1] * half
+    reads = _reads_from(data, p, ca)
+    moves = float(np.abs(reads - 1.0).max()) * half > 0.01
+    apart = float(np.abs(reads[[0, 2]] - reads[1]).max()) * half > _FRINGE_PX
+
+    lit = data is not None and (data.gain is not None or data.shade is not None)
+    to_light = light_top = to_frame = gain_at = None
+    if lit:
+        to_light = np.repeat(srgb_mod.light_of(srgb_mod.values(frame.dtype))[:, None], 3, axis=1)
+        light_top = float(to_light[-1, 0])
+        # Back through the fourth root of light, which spends its steps as the eye does.
+        light = np.linspace(0.0, 1.0, _TABLE, dtype=np.float32) ** 4 * light_top
+        if srgb_mod.is_codes(frame.dtype):
+            codes = np.where(light > 1.0, srgb_mod.over_codes(light), srgb_mod.from_linear(light) * srgb_mod.WHITE)
+            to_frame = np.rint(codes).astype(np.uint16)
+        else:
+            to_frame = np.rint(srgb_mod.from_linear(light) * 255.0).astype(np.uint8)
+        if data.gain is not None:
+            gain_at = np.interp(_radii(), RADII, data.gain).astype(np.float32)
+
+    px = (np.arange(w, dtype=np.float32) - np.float32(cx))
+    to_index = np.float32((_TABLE - 1) / _U2_MAX / half ** 2)
+    px2 = np.square(px) * to_index
+
+    def index(py: np.ndarray) -> np.ndarray:
+        """Each pixel's row in a table by the square of its radius."""
+        return cv2.add(np.repeat(px2[None], len(py), axis=0),
+                       np.repeat((np.square(py) * to_index)[:, None], w, axis=1), dtype=cv2.CV_16U)
+
+    def light_of_rows(y0: int, y1: int) -> np.ndarray:
+        """Rows of the captured frame with the light the lens lost given back."""
+        rows = frame[y0:y1]
+        if lit:
+            light = srgb_mod.look_up(rows, to_light)
+            if gain_at is not None:
+                g = cv2.LUT(index(np.arange(y0, y1, dtype=np.float32) - np.float32(cy)), gain_at[:, None])
+                light = cv2.multiply(light, cv2.merge([g, g, g]), scale=1.0 / light_top)
+            else:
+                light = cv2.multiply(light, (1.0 / light_top,) * 4)
+            if data.shade is not None:
+                light = cv2.multiply(light, _shade_rows(data.shade, h, w, y0, y1))
+            root = cv2.sqrt(cv2.sqrt(light))
+            rows = cv2.LUT(cv2.multiply(root, (float(_TABLE - 1),) * 4, dtype=cv2.CV_16U), to_frame[:, None])
+        if p["vignette_amount"] != 0:
+            by_hand = _vignette_gain(y1 - y0, w, p, (0.0, y0 / h, 1.0, (y1 - y0) / h))
+            rows = srgb_mod.from_float(srgb_mod.to_float(rows) * by_hand[..., None], frame.dtype)
+        return rows
+
+    out = np.empty_like(frame)
+
+    def band(y0: int) -> None:
+        y1 = min(h, y0 + _BAND_ROWS)
+        if not moves:
+            out[y0:y1] = light_of_rows(y0, y1)
+            return
+        py = np.arange(y0, y1, dtype=np.float32) - np.float32(cy)
+        u2 = index(py)
+        grids = []
+        for c in ((0, 1, 2) if apart else (1,)):
+            f = cv2.LUT(u2, reads[c])
+            grids.append((f * px[None] + np.float32(cx), f * py[:, None] + np.float32(cy)))
+        top = max(0, int(min(float(g[1].min()) for g in grids)) - 2)
+        end = min(h, int(max(float(g[1].max()) for g in grids)) + 4)
+        rows = light_of_rows(min(top, h - 1), max(end, min(top, h - 1) + 1))
+        off = np.float32(min(top, h - 1))
+        done = [cv2.remap(cv2.extractChannel(rows, c) if apart else rows, x, y - off, cv2.INTER_CUBIC,
+                          borderMode=cv2.BORDER_REPLICATE) for c, (x, y) in enumerate(grids)]
+        out[y0:y1] = cv2.merge(done) if apart else done[0]
+
+    starts = range(0, h, _BAND_ROWS)
+    if len(starts) == 1:
+        band(0)
+        return out
+    with ThreadPoolExecutor(max_workers=_WORKERS) as pool:
+        for done in pool.map(band, starts):
+            assert done is None
+    return out

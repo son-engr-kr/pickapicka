@@ -2,8 +2,8 @@
 
 One dict per photo, read once at scoring time and cached in the db. RAW files
 are not PIL-readable, but their embedded JPEG preview carries most of the same
-EXIF; the capture time, which some bodies leave out of that preview, comes from
-libraw instead.
+EXIF; the capture time and the lens, which some bodies leave out of that preview,
+come from libraw instead.
 
 Values are stored both raw (numbers) and preformatted (`focal`, `aperture`, …)
 so the watermark, the UI and any export all print them identically.
@@ -122,17 +122,31 @@ def read(path: Path) -> dict[str, Any]:
         return dict(EMPTY)
 
 
+def _lens_of(handle: Any) -> str:
+    return " ".join(_text(handle.lens.model).split())
+
+
+def raw_lens(path: Path) -> str:
+    """The lens a RAW was taken through, as libraw reads it from the maker's own
+    tags; '' for one it cannot name. A few milliseconds: nothing is decoded."""
+    import rawpy
+    with rawpy.imread(str(path)) as r:
+        return _lens_of(r)
+
+
 def read_raw(path: Path) -> dict[str, Any]:
     """Shooting info for a RAW: two sources, each for what it actually holds.
 
     The embedded JPEG preview carries the strings — camera, lens, and the
     exposure triplet already formatted the way `read` produces them. Sony
     leaves DateTimeOriginal out of that preview though, so the capture time
-    comes from libraw's own metadata, where every supported format has one.
+    comes from libraw's own metadata, where every supported format has one. So
+    does the lens, which of the makers only Fujifilm names in its preview.
     """
     import rawpy
     info = dict(EMPTY)
     with rawpy.imread(str(path)) as r:
+        lens = _lens_of(r)
         # Not every RAW carries a preview; that is a fact about the file, not a
         # failure, and the capture time below does not depend on there being one.
         try:
@@ -142,6 +156,7 @@ def read_raw(path: Path) -> dict[str, Any]:
     if thumb is not None and thumb.format == rawpy.ThumbFormat.JPEG:
         with Image.open(io.BytesIO(thumb.data)) as img:
             info = _from_pil(img)
+    info["lens"] = info["lens"] or lens
     # Only when the preview did not say: libraw's time costs a full unpack
     # (1.2 s a compressed Fujifilm RAF), the preview's a few milliseconds.
     stamp = None if info["captured_at"] else raw.read_capture_time(path)

@@ -42,7 +42,7 @@ from typing import Any
 
 import numpy as np
 
-from . import editing, grading as grading_mod, portrait as portrait_mod
+from . import editing, grading as grading_mod, lens as lens_mod, portrait as portrait_mod
 
 # The parts of an edit a preset can carry, and the edit keys each one holds.
 # The slider parts follow the editor's sections (EDIT_SCHEMA in app.js).
@@ -98,6 +98,10 @@ def _part_set(edit: dict[str, Any], part: str) -> bool:
     neutral = editing.normalize(None)
     if part == "layers":
         return bool(edit["masks"])
+    if part == "lens":
+        # The switch for the RAW's lens data does not count by itself: an old edit
+        # brought up to date has it off to stay as it was, which nobody set.
+        return not lens_mod.is_neutral(edit["lens"]) or edit["transform"] is not None
     return any(edit[k] != neutral[k] for k in PARTS[part])
 
 
@@ -130,6 +134,11 @@ def replaced_parts(before: dict[str, Any] | None, after: dict[str, Any] | None) 
             # changed counts, one added beside them does not.
             changed = b["hsl"] != a["hsl"] or any(
                 q not in (a["points"] or []) for q in (b["points"] or []))
+        elif part == "lens":
+            # Whether the RAW's lens data is used may be said or be the process's.
+            changed = b["transform"] != a["transform"] or any(
+                (b["lens"] or lens_mod.DEFAULT_LENS)[k] != (a["lens"] or lens_mod.DEFAULT_LENS)[k]
+                for k in lens_mod.DEFAULT_LENS)
         else:
             changed = any(b[k] != a[k] for k in PARTS[part])
         if changed:

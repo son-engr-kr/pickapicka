@@ -2004,6 +2004,8 @@ input[type="range"] { accent-color: var(--accent); }
   letter-spacing: 0.8px; text-transform: uppercase; color: var(--ink-faint); }
 .optics-upright { display: flex; gap: var(--s1); margin-bottom: var(--s2); }
 .optics-upright button { flex: 1; }
+.optics-check.hidden { display: none; }
+.optics-check small { display: block; color: var(--ink-faint); font-size: var(--fs-xs); }
 .optics-check { display: flex; align-items: center; gap: var(--s2);
   font-size: var(--fs-sm); margin-bottom: var(--s2); }
 #optics-status:empty { display: none; }

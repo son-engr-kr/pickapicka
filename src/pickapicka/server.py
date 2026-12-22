@@ -40,7 +40,7 @@ from . import (
     updater as updater_mod, userstate, watermark as watermark_mod,
 )
 from .scoring import objects as objects_mod
-from . import lens as lens_mod
+from . import lens as lens_mod, lensdata as lensdata_mod
 from .scorer import (
     SUPPORTED_EXTS,
     _is_supported,
@@ -80,7 +80,7 @@ WEB_DIR = Path(__file__).parent / "web"
 EDIT_PREVIEW_EDGE = 2048   # long edge the live editor previews at (cached, re-graded on drag)
 EDIT_VIEW_EDGE = 2560      # long edge the full-size viewer renders edited/RAW photos at
 EDIT_BASE_CACHE_MAX = 4    # photos whose preview arrays are kept (RAW A/B benefits from >1)
-EDIT_VARIANTS_PER_PHOTO = 8  # the decode, its denoised copy, a draft, a fit-sized copy, corrected copies
+EDIT_VARIANTS_PER_PHOTO = 10  # the decodes, the denoised copy, those corrected, and a draft, fit and sharp size
 PORTRAIT_CACHE_MAX = 64    # photos whose faces are kept analysed
 FILL_CACHE_MAX = 64        # AI fill patches kept decoded
 MEASURE_CACHE_MAX = 48     # small copies Keep brightness measures, kept decoded
@@ -156,6 +156,7 @@ class HdrPreviewPayload(BaseModel):
 class MaskPreviewPayload(BaseModel):
     rel_path: str
     mask: dict[str, Any]
+    edit: dict[str, Any] | None = None   # only its optics are read
 
 
 class PrefetchPayload(BaseModel):
@@ -235,6 +236,7 @@ class QuickEditPayload(BaseModel):
 
 class AutoTonePayload(BaseModel):
     rel_path: str
+    edit: dict[str, Any] | None = None   # only its optics are read
 
 
 # Where the white-balance picker was clicked, as a fraction of the original
@@ -374,6 +376,7 @@ class LutImportPayload(BaseModel):
 class LutMatchPayload(BaseModel):
     rel_path: str      # the photo whose colours move
     reference: str     # the photo they move towards
+    edit: dict[str, Any] | None = None   # of the first; only its optics are read
 
 
 class LutKeyPayload(BaseModel):
@@ -436,6 +439,7 @@ class UprightPayload(BaseModel):
 
 class VignettePayload(BaseModel):
     rel_path: str
+    edit: dict[str, Any] | None = None   # whether the RAW's lens data is used is read
 
 
 class QuitPayload(BaseModel):
@@ -737,6 +741,9 @@ class AppContext:
         # prefetch never takes more than a core from the photo being edited.
         self.prefetch_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="prefetch")
         self.settled_optics: dict[str, dict[str, Any]] = {}
+        # RAWs whose lens was looked up this session, so that one libraw cannot
+        # name is not opened again each time (see photo_meta).
+        self.lens_asked: set[str] = set()
         self.analysis_lock = threading.Lock()
         # Tiles done and in all, per photo AI denoise is working on.
         self.denoising: dict[str, tuple[int, int]] = {}
@@ -809,6 +816,7 @@ class AppContext:
         self.ca_cache.clear()
         self.settled_optics.clear()
         self.measure_cache.clear()
+        self.lens_asked.clear()
         self.opening_state = self._fresh_opening_state()
 
     def load_db(self, db_path: Path) -> None:
@@ -888,6 +896,7 @@ class AppContext:
         self.ca_cache.clear()
         self.settled_optics.clear()
         self.measure_cache.clear()
+        self.lens_asked.clear()
 
     def _rebuild_index(self) -> None:
         self.photo_index = {p["rel_path"]: p for p in self.data.get("photos", [])}
@@ -958,15 +967,17 @@ class AppContext:
             photo["full_size"] = list(raw.output_size(self.source_path(rel_path)))
         return pixel_size(photo)
 
-    def measure_base(self, rel_path: str) -> np.ndarray:
-        """The photo at presets.KEEP_EDGE, for Keep brightness to measure. From
-        the file its thumbnail comes from, a RAW's cached preview or the photo's
-        own JPEG, decoded at a reduced size: a RAW decode is a third of a second
-        or more, and Apply to more measures every photo it touches."""
+    def measure_base(self, rel_path: str, edit: dict[str, Any] | None = None) -> np.ndarray:
+        """The photo at presets.KEEP_EDGE with `edit`'s optics applied, for Keep
+        brightness to measure. From the file its thumbnail comes from, a RAW's
+        cached preview or the photo's own JPEG, decoded at a reduced size: a RAW
+        decode is a third of a second or more, and Apply to more measures every
+        photo it touches."""
+        key = f"{rel_path}#{self.optics_key(rel_path, edit)}"
         with self.measure_lock:
-            if rel_path in self.measure_cache:
-                self.measure_cache.move_to_end(rel_path)
-                return self.measure_cache[rel_path]
+            if key in self.measure_cache:
+                self.measure_cache.move_to_end(key)
+                return self.measure_cache[key]
         src = _thumb_source(self, rel_path, self.photo_index.get(rel_path))
         if not src.is_file():
             raise OriginalMissing(str(src))
@@ -975,13 +986,69 @@ class AppContext:
             im.draft("RGB", (edge * 2, edge * 2))   # a no-op for anything but JPEG
             im = ImageOps.exif_transpose(im).convert("RGB")
             im.thumbnail((edge, edge), Image.Resampling.LANCZOS)
-            arr = np.ascontiguousarray(np.asarray(im))
+            arr = self.apply_optics(rel_path, np.array(im), edit)
         arr.flags.writeable = False
         with self.measure_lock:
-            self.measure_cache[rel_path] = arr
+            self.measure_cache[key] = arr
             while len(self.measure_cache) > MEASURE_CACHE_MAX:
                 self.measure_cache.popitem(last=False)
         return arr
+
+    # ----- the lens a photo was taken through -----
+    #
+    # A RAW says how its camera would correct its lens (`lensdata`), and from
+    # process 4 that is done unless the edit says not to. An edit does not know
+    # which photo it is on, so everything that corrects a frame, or names one that
+    # has been corrected, comes through here.
+
+    def lens_data(self, rel_path: str) -> lensdata_mod.LensData | None:
+        """What a photo's file says of its lens: None for one that is no RAW, one
+        that says nothing, and one that is not there to be read."""
+        photo = self.photo_index.get(rel_path)
+        if photo is None or photo.get("type") != "raw":
+            return None
+        src = self.source_path(rel_path)
+        return lensdata_mod.of(src) if src.is_file() else None
+
+    def developed(self, rel_path: str, edit: dict[str, Any] | None) -> dict[str, Any] | None:
+        """The edit a photo is rendered with: its own, or for a RAW with none an
+        empty one of today's process, which is how a RAW is developed."""
+        photo = self.photo_index.get(rel_path)
+        if edit or photo is None or photo.get("type") != "raw":
+            return edit
+        return {"pv": editing.PROCESS_VERSION}
+
+    def optics_key(self, rel_path: str, edit: dict[str, Any] | None) -> str:
+        """`editing.optics_key` for this photo."""
+        return editing.optics_key(self.developed(rel_path, edit), self.lens_data(rel_path))
+
+    def apply_optics(self, rel_path: str, frame: np.ndarray, edit: dict[str, Any] | None) -> np.ndarray:
+        """A whole frame of this photo with `edit`'s optics applied."""
+        return editing.apply_optics(frame, self.developed(rel_path, edit), self.ca_for(rel_path, edit),
+                                    self.lens_data(rel_path))
+
+    def fitted(self, rel_path: str, edit: dict[str, Any] | None) -> dict[str, Any]:
+        """An edit, normalized, without a setting for lens data that says nothing on
+        this photo: one it has no data for, which an old edit brought up to date or
+        an old preset may carry, or one that by itself asks for what an unedited RAW
+        gets anyway."""
+        e = editing.normalize(edit)
+        photo = self.photo_index[rel_path]
+        away = photo.get("type") == "raw" and not self.source_path(rel_path).is_file()
+        if not away and self.lens_data(rel_path) is None:
+            return editing.with_lens_data(e, None)
+        if editing.uses_lens_data(e) and editing.is_empty(editing.with_lens_data(e, None)):
+            return editing.normalize({"pv": editing.PROCESS_VERSION})
+        return e
+
+    def lens_held(self, rel_path: str, own: dict[str, Any] | None, edit: dict[str, Any],
+                  brings: dict[str, Any] | None) -> dict[str, Any]:
+        """`edit`, made by laying something on a photo whose edit was `own`, with the
+        RAW's lens data used as it was before. An unedited RAW is corrected with it,
+        and a preset from before process 4 would take that away and move the picture.
+        `brings` is what was laid on it when that sets the lens itself: then it says."""
+        used = editing.uses_lens_data(brings if brings is not None else self.developed(rel_path, own))
+        return self.fitted(rel_path, editing.with_lens_data(edit, used))
 
     # ----- the frame an edit is made from -----
     #
@@ -998,7 +1065,7 @@ class AppContext:
         """Whether an edit is made from all that a RAW holds."""
         photo = self.photo_index.get(rel_path)
         return photo is not None and photo.get("type") == "raw" \
-            and editing.process_version(edit or {}) >= 4
+            and editing.process_version(self.developed(rel_path, edit) or {}) >= 4
 
     def thumb_frame(self, rel_path: str, edit: dict[str, Any] | None, small: np.ndarray) -> np.ndarray:
         """A photo's cached preview, shrunk to a thumbnail, as the frame its edit
@@ -1101,7 +1168,7 @@ class AppContext:
         # The corrected frame, since that is the frame the masks sit on; the
         # cache key carries the optics so a new correction segments afresh.
         base = self.get_corrected_base(rel_path, edit)
-        key = f"{rel_path}#{editing.optics_key(edit)}"
+        key = f"{rel_path}#{self.optics_key(rel_path, edit)}"
         return {g: segment_mod.class_mask(base, g, key=key) for g in groups}
 
     def fills_for(self, edit: dict[str, Any] | None) -> dict[str, np.ndarray] | None:
@@ -1140,7 +1207,7 @@ class AppContext:
         return self.faces_for(rel_path, edit)
 
     def faces_for(self, rel_path: str, edit: dict[str, Any] | None) -> list[dict[str, Any]]:
-        key = f"{rel_path}#{editing.optics_key(edit)}"
+        key = f"{rel_path}#{self.optics_key(rel_path, edit)}"
         with self.portrait_lock:
             faces = self.portrait_cache.get(key)
             if faces is None:
@@ -1186,6 +1253,14 @@ class AppContext:
                 return {**exifinfo.EMPTY, "file": Path(rel_path).stem}
             info = exifinfo.read_any(src, is_raw=is_raw)
             photo["exif"] = info
+            self.lens_asked.add(rel_path)
+        if photo.get("type") == "raw" and not info["lens"] and rel_path not in self.lens_asked:
+            # Scored before the lens was read from the RAW's own tags, when it was
+            # only known for the makers that name it in the preview.
+            src = self.source_path(rel_path)
+            if src.is_file():
+                info["lens"] = exifinfo.raw_lens(src)
+                self.lens_asked.add(rel_path)
         return {**info, "file": Path(rel_path).stem}
 
     def get_source_base(self, rel_path: str, edit: dict[str, Any] | None) -> np.ndarray:
@@ -1218,19 +1293,20 @@ class AppContext:
         edit = self.photo_index[rel_path].get("edit") or {"pv": editing.PROCESS_VERSION}
         if not self.denoise_ready(rel_path):
             edit = {**edit, "ai_denoise": 0}
-        self.get_source_base(rel_path, edit)
+        self.get_render_base(rel_path, edit)
 
     def get_draft_base(self, rel_path: str, edit: dict[str, Any] | None, max_edge: int) -> np.ndarray:
-        """A downscaled copy of the source frame, cached alongside it. Grading
-        a quarter of the pixels is what keeps a mask drag interactive when
-        several layers are stacked."""
+        """A downscaled copy of the source frame, cached alongside it, for a drag
+        of the optics: they are applied to it on every step (`optics_held` says when
+        there is a corrected one to use instead)."""
         return self.edit_base_cache.get(
             rel_path, f"draft@{max_edge}{self._source_key(rel_path, edit)}",
             lambda: _scaled_to(self.get_source_base(rel_path, edit), max_edge))
 
     def ca_for(self, rel_path: str, edit: dict[str, Any] | None) -> tuple[float, float] | None:
         """The automatic chromatic-aberration estimate for a photo whose edit
-        asks for one, made once on its preview decode; None otherwise.
+        asks for one, made once on its preview decode, after what the RAW's file
+        takes out by itself; None otherwise.
 
         It is a scale, so the one estimate serves the preview, a drag's smaller
         draft and every lens setting: estimating afresh cost 50 ms on each
@@ -1240,15 +1316,17 @@ class AppContext:
         e = editing.normalize(edit)
         if e["lens"] is None or not e["lens"].get("ca_auto"):
             return None
+        file_only = editing.before(e)
+        key = f"{rel_path}#{self.optics_key(rel_path, file_only)}"
         with self.analysis_lock:
-            hit = self.ca_cache.get(rel_path)
+            hit = self.ca_cache.get(key)
             if hit is not None:
-                self.ca_cache.move_to_end(rel_path)
+                self.ca_cache.move_to_end(key)
                 return hit
-        base = self.get_decoded_base(rel_path)
+        base = self.get_corrected_base(rel_path, file_only)
         est = lens_mod.estimate_ca(base.astype(np.float32) / 255.0)
         with self.analysis_lock:
-            self.ca_cache[rel_path] = est
+            self.ca_cache[key] = est
             while len(self.ca_cache) > PORTRAIT_CACHE_MAX:
                 self.ca_cache.popitem(last=False)
         return est
@@ -1265,7 +1343,7 @@ class AppContext:
         and the settled render that follows it is exact.
         """
         e = editing.normalize(edit)
-        optics = {"lens": e["lens"], "transform": e["transform"]}
+        optics = editing.optics_of(e)
         with self.analysis_lock:
             if not draft:
                 self.settled_optics[rel_path] = optics
@@ -1273,38 +1351,43 @@ class AppContext:
             settled = self.settled_optics.setdefault(rel_path, optics)
         return {**e, **settled}
 
+    def optics_held(self, rel_path: str, edit: dict[str, Any] | None) -> bool:
+        """Whether an edit's optics are those of the last settled render, so that
+        what is being dragged is something else and the frame they made will do."""
+        with self.analysis_lock:
+            return self.settled_optics.get(rel_path) == editing.optics_of(edit)
+
     def get_corrected_base(self, rel_path: str, edit: dict[str, Any] | None) -> np.ndarray:
         """The plain preview decode with the edit's lens and perspective
         corrections applied: the frame every position in an edit is a fraction
         of, and the one faces, segments and tone ranges are found on. Cached by
         the optics alone, which a slider drag does not change."""
-        okey = editing.optics_key(edit)
+        okey = self.optics_key(rel_path, edit)
         if not okey:
             return self.get_decoded_base(rel_path)
         return self.edit_base_cache.get(
             rel_path, f"optics:{okey}",
-            lambda: editing.apply_optics(self.get_decoded_base(rel_path), edit,
-                                         self.ca_for(rel_path, edit)))
+            lambda: self.apply_optics(rel_path, self.get_decoded_base(rel_path), edit))
 
     def get_render_base(self, rel_path: str, edit: dict[str, Any] | None) -> np.ndarray:
         """The source frame with the edit's optics applied: what a settled
         preview is rendered from."""
-        okey, source = editing.optics_key(edit), self._source_key(rel_path, edit)
+        okey, source = self.optics_key(rel_path, edit), self._source_key(rel_path, edit)
         if not source:
             return self.get_corrected_base(rel_path, edit)
         if not okey:
             return self.get_source_base(rel_path, edit)
         return self.edit_base_cache.get(
             rel_path, f"optics:{okey}{source}",
-            lambda: editing.apply_optics(self.get_source_base(rel_path, edit), edit,
-                                         self.ca_for(rel_path, edit)))
+            lambda: self.apply_optics(rel_path, self.get_source_base(rel_path, edit), edit))
 
     def get_fit_base(self, rel_path: str, edit: dict[str, Any] | None,
                      edge: int) -> np.ndarray:
-        """The render base scaled down to `edge`, for a settled render the size
-        the editor shows it at. Scaled after the optics, so it is the corrected
-        frame a draft only approximates."""
-        key = editing.optics_key(edit) + self._source_key(rel_path, edit)
+        """The render base scaled down to `edge`: for a settled render the size the
+        editor shows it at, and for a drag's drafts while the optics are held.
+        Scaled after the optics, so it is the corrected frame itself, which a drag
+        of the optics only approximates."""
+        key = self.optics_key(rel_path, edit) + self._source_key(rel_path, edit)
         return self.edit_base_cache.get(
             rel_path, f"fit@{edge}:{key}",
             lambda: _scaled_to(self.get_render_base(rel_path, edit), edge))
@@ -1313,7 +1396,7 @@ class AppContext:
                        edge: int) -> np.ndarray:
         """The corrected full-resolution frame scaled down to `edge`: the fit
         view's idle refinement, free of the quick decode and the preview cap."""
-        key = editing.optics_key(edit) + self._source_key(rel_path, edit)
+        key = self.optics_key(rel_path, edit) + self._source_key(rel_path, edit)
         return self.edit_base_cache.get(
             rel_path, f"sharp@{edge}:{key}",
             lambda: srgb_mod.mix([(_scaled_to(a, edge), w) for a, w in self.full_layers(rel_path, edit)]))
@@ -1321,13 +1404,19 @@ class AppContext:
     def get_corrected_full(self, rel_path: str, edit: dict[str, Any] | None) -> np.ndarray:
         """`get_full_base` with the optics applied, for the 1:1 view: a window
         can only be cut from a frame that is already corrected."""
-        okey = editing.optics_key(edit)
+        okey = self.optics_key(rel_path, edit)
         if not okey:
             return self.get_full_base(rel_path, edit)
-        whole = "+" if self.whole_range(rel_path, edit) else ""
-        return self.full_base_cache.get(
-            rel_path, f"optics:{okey}{whole}",
-            lambda: editing.apply_optics(self.get_full_base(rel_path, edit), edit))
+        whole = self.whole_range(rel_path, edit)
+
+        def build() -> np.ndarray:
+            # What the file says of the lens does not change, so a frame corrected
+            # with that alone is made from a decode that is not kept as well.
+            by_hand = not editing.optics_is_neutral(editing.normalize(edit))
+            decode = self.get_full_base(rel_path, edit) if by_hand else \
+                self._decode_scaled(rel_path, None, whole=whole)
+            return self.apply_optics(rel_path, decode, edit)
+        return self.full_base_cache.get(rel_path, f"optics:{okey}{'+' if whole else ''}", build)
 
     def get_full_base(self, rel_path: str, edit: dict[str, Any] | None = None) -> np.ndarray:
         """LRU-cached *full-resolution* original, as `edit` is made from it: what
@@ -1346,16 +1435,30 @@ class AppContext:
         share = self.denoise_share(rel_path, edit)
         layers = [] if share == 1.0 else [(self.get_corrected_full(rel_path, edit), 1.0 - share)]
         if share:
-            okey = editing.optics_key(edit)
             layers.append((self.full_base_cache.get(
-                rel_path, f"clean:{okey}",
-                lambda: editing.apply_optics(self.clean_frame(rel_path), {"lens": edit.get("lens"),
-                                                                          "transform": edit.get("transform")})),
-                share))
+                rel_path, f"clean:{self.optics_key(rel_path, edit)}",
+                lambda: self.apply_optics(rel_path, self.clean_frame(rel_path), edit)), share))
         return layers
 
 
 # ----- helpers ------------------------------------------------------------
+
+def _render_inputs(ctx: "AppContext", rel_path: str, edit: dict[str, Any] | None,
+                   analysis: dict[str, Any] | None = None) -> dict[str, Any]:
+    """What `editing.render` has to be given about a photo beside its pixels, the
+    same for its thumbnail, the viewer, the editor and an export. `analysis` is the
+    edit to find faces, segments and ranges for when that is another one
+    (`AppContext.analysis_edit`)."""
+    looked_at = edit if analysis is None else analysis
+    return {"meta": ctx.photo_meta(rel_path),
+            "auto": ctx.auto_fields(rel_path, looked_at),
+            "src": ctx.range_src(rel_path, looked_at),
+            "luts": _lut_tables(ctx, edit),
+            "faces": ctx.portrait_faces(rel_path, looked_at),
+            "fills": ctx.fills_for(edit),
+            "ca": ctx.ca_for(rel_path, edit),
+            "lens_data": ctx.lens_data(rel_path)}
+
 
 def _scaled_to(frame: np.ndarray, edge: int) -> np.ndarray:
     """`frame` with its long edge brought down to `edge`; itself if it is no longer."""
@@ -1374,8 +1477,9 @@ def _project_cover(project_dir: Path, photos: list[dict[str, Any]]) -> str | Non
     ordered = [p for p in photos if p.get("decision") == "pick"] + photos[:1]
     for p in ordered:
         rel = p.get("rel_path")
-        if rel and (thumbs / rel).is_file():
-            return rel
+        for name in (_thumb_name({**p, "edit": None}), rel) if rel else ():
+            if (thumbs / name).is_file():
+                return name
     return None
 
 
@@ -1659,14 +1763,8 @@ def _bake_rendered(ctx: "AppContext", photo: dict[str, Any], rel: str,
                    dst: Path | BinaryIO, settings: ExportSettings) -> int | None:
     """Render one photo and write it to `dst`, a path or an open buffer, and
     return the JPEG quality it went out at (None for a TIFF)."""
-    edit = photo.get("edit")
-    out = editing.render_bands(ctx.decode_full(rel, edit), edit,
-                               meta=ctx.photo_meta(rel),
-                               auto=ctx.auto_fields(rel, edit),
-                               src=ctx.range_src(rel, edit),
-                               luts=_lut_tables(ctx, edit),
-                               faces=ctx.portrait_faces(rel, edit),
-                               fills=ctx.fills_for(edit))
+    edit = ctx.developed(rel, photo.get("edit"))
+    out = editing.render_bands(ctx.decode_full(rel, edit), edit, **_render_inputs(ctx, rel, edit))
     out = exporting.resize(out, settings.long_edge)
     src_path, is_raw = _metadata_source(ctx, photo, rel)
     src_exif, icc = metadata_mod.read_source(src_path, is_raw)
@@ -1675,7 +1773,7 @@ def _bake_rendered(ctx: "AppContext", photo: dict[str, Any], rel: str,
     exif = metadata_mod.build_exif(
         src_exif, size=(out.shape[1], out.shape[0]),
         captured_at=ctx.photo_meta(rel).get("captured_at") or "",
-        mode=settings.metadata, srgb=is_raw, rating=rating)
+        mode=settings.metadata, srgb=is_raw, rating=rating, lens=ctx.photo_meta(rel)["lens"])
     xmp = metadata_mod.build_xmp(rating, label)
     if settings.format == "jpeg" and settings.max_mb is not None:
         return exporting.write_within(out, dst, quality=settings.quality,
@@ -1819,7 +1917,10 @@ def _small_copy(ctx: "AppContext", photo: dict[str, Any], rel: str, files: list[
         dst = partner or ctx.jpeg_root / Path(rel).with_suffix(".jpg")
         if partner is None and dst.exists():
             raise FileExistsError(f"{dst} is there already and is not this photo's")
-        rgb = ctx._decode_scaled(rel, long_edge, quick=True)
+        # As the app shows it, its lens undone unless its edit says not to: a JPEG has
+        # no lens data, and an edit's crop, masks and heals are places on that frame.
+        rgb = ctx.apply_optics(rel, ctx._decode_scaled(rel, long_edge, quick=True),
+                               editing.before(ctx.developed(rel, photo.get("edit"))))
         src_exif, icc = metadata_mod.read_source(raw_file, True)
         from_raw = True
     else:
@@ -1832,7 +1933,7 @@ def _small_copy(ctx: "AppContext", photo: dict[str, Any], rel: str, files: list[
     originals_mod.check_shape(photo, size)
     staged = originals_mod.staged(dst)
     originals_mod.write_small(rgb, staged, src_exif=src_exif, icc=icc,
-                              captured_at=captured, from_raw=from_raw)
+                              captured_at=captured, from_raw=from_raw, lens=ctx.photo_meta(rel)["lens"])
     originals_mod.put_in_place(staged, files, dst, permanent=permanent)
     return {"copies": [dst], "size": size, "moved_to": dst if photo.get("type") == "raw" else None}
 
@@ -1938,23 +2039,17 @@ def _render_roi(ctx: "AppContext", payload: EditPreviewPayload) -> np.ndarray:
 
     # As much surrounding pixel data as this edit reaches for, plus a couple of
     # pixels for the straighten to interpolate against.
-    faces = ctx.portrait_faces(payload.rel_path, edit)
-    pad = int(round(editing.effect_padding(edit, max(fw, fh), faces))) + 2
+    inputs = _render_inputs(ctx, payload.rel_path, edit)
+    pad = int(round(editing.effect_padding(edit, max(fw, fh), inputs["faces"]))) + 2
     box = editing.geometry_source_box(fw, fh, edit, window, pad)
     bx, by, bw, bh = box
     graded = editing.render(
         srgb_mod.mix([(a[by:by + bh, bx:bx + bw], w) for a, w in layers]), edit,
         roi=(bx / fw, by / fh, bw / fw, bh / fh),
-        meta=ctx.photo_meta(payload.rel_path),
         with_watermark=False,     # placed below, against the cropped frame
         geometry=False,           # this is a patch of the original, not a frame
         optics=False,             # ...already corrected, as a whole, above
-        auto=ctx.auto_fields(payload.rel_path, edit),
-        src=ctx.range_src(payload.rel_path, edit),
-        luts=_lut_tables(ctx, edit),
-        faces=faces,
-        fills=ctx.fills_for(edit),
-    )
+        **inputs)
     out = editing.geometry_window(graded, box, fw, fh, edit, window)
 
     stamp = editing.normalize(edit)["watermark"]
@@ -2149,36 +2244,65 @@ def _atomic_write(dst: Path) -> "Iterator[Path]":
         tmp.unlink(missing_ok=True)
 
 
-def _ensure_thumb(src: Path, thumbs_root: Path, rel_path: str,
-                  edit: dict[str, Any] | None = None,
-                  meta: dict[str, Any] | None = None,
-                  watermark: bool = True,
-                  auto_fields: Callable[[], dict[str, np.ndarray] | None] | None = None,
-                  range_src: Callable[[], "np.ndarray | None"] | None = None,
-                  luts: Callable[[], dict[str, Any] | None] | None = None,
-                  faces: Callable[[], list[dict[str, Any]] | None] | None = None,
-                  fills: Callable[[], dict[str, np.ndarray] | None] | None = None,
-                  frame: Callable[[np.ndarray], np.ndarray] | None = None
-                  ) -> Path:
-    # A non-neutral edit gets its own cache file (…​.<hash>.<ver>.jpg) so changing
-    # an edit invalidates automatically; unedited photos keep the plain name and
-    # need no version, having nothing baked into them.
-    #
-    # `watermark=False` is for focus peaking, which reads a thumb: the text of a
-    # signature has edges as crisp as anything in the frame and would be
-    # reported as in focus. That variant gets its own cache entry.
-    #
-    # `auto_fields` is a callable rather than a dict because most calls here
-    # return a cached file without rendering anything, and segmenting a photo to
-    # build a thumbnail that already exists would be pure waste. It is invoked
-    # only on the path that actually grades. `frame` turns the shrunk source into
-    # what the edit is made from (AppContext.thumb_frame).
-    ehash = editing.edit_hash(edit)
-    if ehash:
-        tag = f"{ehash}.{THUMB_VERSION}" + ("" if watermark else "-nw")
-        dst = thumbs_root / f"{rel_path}.{tag}.jpg"
-    else:
-        dst = thumbs_root / rel_path
+def _thumb_name(photo: dict[str, Any], watermark: bool = True) -> str:
+    """What a photo's thumbnail is filed under: its path, and what was done to it.
+
+    A non-neutral edit gets its own cache file (…​.<hash>.<ver>.jpg) so changing an
+    edit invalidates automatically. An unedited photo keeps the plain name and
+    needs no version, having nothing baked into it, except a RAW, which has its
+    lens undone all the same.
+
+    `watermark=False` is for focus peaking, which reads a thumb: the text of a
+    signature has edges as crisp as anything in the frame and would be reported as
+    in focus. A photo with one gets a second cache entry for that."""
+    edit = photo.get("edit")
+    done = editing.edit_hash(edit) or ("raw" if photo.get("type") == "raw" else "")
+    if not done:
+        return photo["rel_path"]
+    bare = not watermark and editing.normalize(edit)["watermark"] is not None
+    return f"{photo['rel_path']}.{done}.{THUMB_VERSION}{'-nw' if bare else ''}.jpg"
+
+
+# In the name of a thumbnail made while its RAW was not there: from the cached
+# preview alone, without the lens correction and the light past white that are in
+# the RAW. Its proper one is made once the RAW is back.
+_AWAY = ".away.jpg"
+
+
+def _thumb_of(ctx: "AppContext", photo: dict[str, Any], src: Path, watermark: bool = True) -> Path:
+    """A photo's thumbnail as its edit leaves it, made from `src` (`_thumb_source`)
+    if it is not there."""
+    assert ctx.thumbs_root is not None
+    rel, name = photo["rel_path"], _thumb_name(photo, watermark)
+    is_raw = photo.get("type") == "raw"
+    if name == rel:
+        return _ensure_thumb(src, ctx.thumbs_root, name)
+    if is_raw and not ctx.source_path(rel).is_file():
+        if (ctx.thumbs_root / name).is_file():
+            return ctx.thumbs_root / name
+        name += _AWAY
+    edit = ctx.developed(rel, photo.get("edit"))
+
+    def render(small: np.ndarray) -> np.ndarray:
+        # Watermark included: it is part of how the photo will look, and the grid
+        # is where you decide whether it works. It scales with the frame, so a tile
+        # shows it at the proportion it will print.
+        return editing.render(ctx.thumb_frame(rel, edit, small), edit, with_watermark=watermark,
+                              **_render_inputs(ctx, rel, edit))
+    out = _ensure_thumb(src, ctx.thumbs_root, name, render)
+    if is_raw:
+        # The one from before RAWs had their lens undone, now in nobody's way but the disk's.
+        fsutil.retry_busy(lambda: (ctx.thumbs_root / rel).unlink(missing_ok=True))
+    return out
+
+
+def _ensure_thumb(src: Path, thumbs_root: Path, name: str,
+                  render: Callable[[np.ndarray], np.ndarray] | None = None) -> Path:
+    """The cached thumbnail `name`, made from `src` if there is none newer: shrunk,
+    and then what `render` makes of that. `render` is called only then, as most calls
+    here return a cached file, and segmenting a photo to build a thumbnail that
+    already exists would be pure waste."""
+    dst = thumbs_root / name
 
     def fresh() -> bool:
         if not (dst.exists() and dst.stat().st_mtime >= src.stat().st_mtime):
@@ -2208,19 +2332,8 @@ def _ensure_thumb(src: Path, thumbs_root: Path, rel_path: str,
             img = ImageOps.exif_transpose(img)
             img.thumbnail((THUMB_LONG_EDGE, THUMB_LONG_EDGE), Image.Resampling.LANCZOS)
             img = img.convert("RGB")
-            if ehash:  # grade the downscaled thumb (cheap) so the grid shows the edit
-                # Watermark included: it is part of how the photo will look, and
-                # the grid is where you decide whether it works. It scales with
-                # the frame, so a tile shows it at the proportion it will print.
-                small = np.asarray(img)
-                img = Image.fromarray(
-                    editing.render(frame(small) if frame else small, edit, meta=meta,
-                                   with_watermark=watermark,
-                                   auto=auto_fields() if auto_fields else None,
-                                   src=range_src() if range_src else None,
-                                   luts=luts() if luts else None,
-                                   faces=faces() if faces else None,
-                                   fills=fills() if fills else None))
+            if render:  # grade the downscaled thumb (cheap) so the grid shows the edit
+                img = Image.fromarray(render(np.asarray(img)))
             with _atomic_write(dst) as tmp:
                 img.save(tmp, "JPEG", quality=THUMB_QUALITY, optimize=True)
     return dst
@@ -2236,16 +2349,7 @@ _PREBUILD = ThreadPoolExecutor(max_workers=1, thread_name_prefix="thumb-prebuild
 
 
 def _build_thumb_for(ctx: "AppContext", rel_path: str, photo: dict[str, Any]) -> None:
-    _ensure_thumb(_thumb_source(ctx, rel_path, photo), ctx.thumbs_root,
-                  rel_path, photo.get("edit"), ctx.photo_meta(rel_path),
-                  auto_fields=lambda r=rel_path, p=photo:
-                      ctx.auto_fields(r, p.get("edit")),
-                  range_src=lambda r=rel_path, p=photo:
-                      ctx.range_src(r, p.get("edit")),
-                  luts=lambda p=photo: _lut_tables(ctx, p.get("edit")),
-                  faces=lambda r=rel_path, p=photo: ctx.portrait_faces(r, p.get("edit")),
-                  fills=lambda p=photo: ctx.fills_for(p.get("edit")),
-                  frame=lambda small, r=rel_path, p=photo: ctx.thumb_frame(r, p.get("edit"), small))
+    _thumb_of(ctx, photo, _thumb_source(ctx, rel_path, photo))
 
 
 def _report(fut: "Future[None]") -> None:
@@ -3826,43 +3930,40 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
         if ctx.photo_index.get(payload.rel_path) is None:
             raise HTTPException(status_code=404, detail="photo not found")
         started = time.perf_counter()
+        payload = payload.model_copy(update={"edit": ctx.developed(payload.rel_path, payload.edit) or {}})
         fit_edit = payload.edit
         if payload.skip_crop:   # the crop tool drags its box over the whole frame
             fit_edit = {**editing.normalize(payload.edit), "crop": None}
         if payload.roi is None:
             # Graded whole, then cropped — the same order `render` uses for an
             # export, so the fit view is what the file will be.
-            # A drag's draft is small enough to correct on the fly; the settled
-            # render reuses the cached corrected frame. The optics keep the
-            # frame's size, so the decode says which this is without building
-            # a corrected frame the draft would not use.
+            # A settled render reuses the cached corrected frame, and so do the
+            # drafts of a drag that leaves the optics as they were. The drafts of
+            # one that moves them are small enough to correct on the fly. The
+            # optics keep the frame's size, so the decode says which this is
+            # without building a corrected frame the draft would not use.
             rel = payload.rel_path
             edge = max(ctx.get_source_base(rel, fit_edit).shape[:2])
             draft = bool(payload.max_edge) and payload.max_edge < edge
+            moving = draft and not ctx.optics_held(rel, fit_edit)
             fit = not draft and bool(payload.fit_edge) and payload.fit_edge < edge
             if payload.sharp:
                 assert not payload.max_edge and payload.fit_edge, "a sharp render is a settled one, sized"
                 sharp_edge = min(payload.fit_edge, EDIT_ZOOM_MAX_OUT)
                 base, which = ctx.get_sharp_base(rel, fit_edit, sharp_edge), f"sharp@{sharp_edge}"
-            elif draft:
+            elif moving:
                 base, which = ctx.get_draft_base(rel, fit_edit, payload.max_edge), f"draft@{payload.max_edge}"
+            elif draft:
+                base, which = ctx.get_fit_base(rel, fit_edit, payload.max_edge), f"fit@{payload.max_edge}"
             elif fit:
                 base, which = ctx.get_fit_base(rel, fit_edit, payload.fit_edge), f"fit@{payload.fit_edge}"
             else:
                 base, which = ctx.get_render_base(rel, fit_edit), "corrected"
             analysis = ctx.analysis_edit(rel, fit_edit, draft)
             frame = ctx.pixel_size(rel)
-            out = editing.render(base, fit_edit,
-                                 meta=ctx.photo_meta(rel),
-                                 auto=ctx.auto_fields(rel, analysis),
-                                 src=ctx.range_src(rel, analysis),
-                                 luts=_lut_tables(ctx, fit_edit),
-                                 optics=draft,
-                                 faces=ctx.portrait_faces(rel, analysis),
-                                 fills=ctx.fills_for(fit_edit),
+            out = editing.render(base, fit_edit, optics=moving, frame_size=frame,
                                  cache_key=f"{rel}|{which}",
-                                 ca=ctx.ca_for(rel, fit_edit),
-                                 frame_size=frame)
+                                 **_render_inputs(ctx, rel, fit_edit, analysis))
         else:
             out = _render_roi(ctx, payload)
         buf = io.BytesIO()
@@ -3926,8 +4027,9 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
         """Fit a look that moves one photo's colours towards another's.
 
         The source is taken ungraded, because the look is applied under the
-        sliders, before any grading. The reference is taken as it is edited,
-        cropped and all, since matching to how it looks is the point.
+        sliders, before any grading, on the frame its edit corrects. The reference
+        is taken as it is edited, cropped and all, since matching to how it looks
+        is the point.
         """
         _require_loaded()
         for rel in (payload.rel_path, payload.reference):
@@ -3935,16 +4037,11 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
                 raise HTTPException(status_code=404, detail=f"photo not found: {rel}")
         if payload.rel_path == payload.reference:
             raise HTTPException(status_code=400, detail="pick a different photo to match to")
-        ref_edit = ctx.photo_index[payload.reference].get("edit")
+        ref_edit = ctx.developed(payload.reference, ctx.photo_index[payload.reference].get("edit"))
         reference = editing.render(
-            ctx.get_decoded_base(payload.reference), ref_edit,
-            meta=ctx.photo_meta(payload.reference), with_watermark=False,
-            auto=ctx.auto_fields(payload.reference, ref_edit),
-            src=ctx.range_src(payload.reference, ref_edit),
-            luts=_lut_tables(ctx, ref_edit),
-            faces=ctx.portrait_faces(payload.reference, ref_edit),
-            fills=ctx.fills_for(ref_edit))
-        source = ctx.get_decoded_base(payload.rel_path)
+            ctx.get_render_base(payload.reference, ref_edit), ref_edit, optics=False,
+            with_watermark=False, **_render_inputs(ctx, payload.reference, ref_edit))
+        source = ctx.get_corrected_base(payload.rel_path, payload.edit)
         params = lut_mod.fit_from_reference(
             source.astype(np.float32) / 255.0, reference.astype(np.float32) / 255.0,
             name=f"Match to {Path(payload.reference).stem}"[:lut_mod.NAME_MAX])
@@ -4176,6 +4273,20 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
                 with fill_jobs_lock:
                     fill_jobs.pop(job, None)
 
+    @app.get("/api/lens")
+    def lens_info(rel_path: str) -> dict[str, Any]:
+        """The lens a photo was taken through, and what its file says of it: how far
+        it bends lines, how much light the corners lack and how far colours part, or
+        None for a photo whose file says nothing."""
+        _require_loaded()
+        if ctx.photo_index.get(rel_path) is None:
+            raise HTTPException(status_code=404, detail="photo not found")
+        data = ctx.lens_data(rel_path)
+        return {"name": ctx.photo_meta(rel_path)["lens"],
+                "data": None if data is None else {
+                    "distortion": round(data.distortion, 2), "stops": round(data.stops, 2),
+                    "fringing": round(data.fringing, 3)}}
+
     @app.post("/api/edit/upright")
     def upright(payload: UprightPayload) -> dict[str, Any]:
         """Estimate a perspective from the photo's own lines, once.
@@ -4193,8 +4304,8 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
         _require_loaded()
         if ctx.photo_index.get(payload.rel_path) is None:
             raise HTTPException(status_code=404, detail="photo not found")
-        e = editing.normalize(payload.edit)
-        base = ctx.get_corrected_base(payload.rel_path, {"lens": e["lens"]})
+        lens_only = {**editing.optics_of(payload.edit), "transform": None}
+        base = ctx.get_corrected_base(payload.rel_path, lens_only)
         est = transform_mod.estimate_upright(base, payload.mode)
         if payload.mode == "level":
             return {"tilt": round(float(est["rotate"]), 2), "transform": None,
@@ -4207,15 +4318,16 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
         """Measure the vignette the photo already has (lens.estimate_vignetting),
         once, and return the Vignetting and Midpoint that undo it.
 
-        Read off the preview decode, the frame the lens correction itself is
-        applied to, before any of the edit: a vignette is a falloff of the light
-        that reached the sensor. As with Upright, the editor puts the numbers on
-        the sliders and the edit stores them, so every render agrees.
+        Read off the preview decode with only what the RAW's file takes out done
+        to it, the frame the sliders are applied to: a vignette is a falloff of the
+        light that reached the sensor, and this is what is left of it. As with
+        Upright, the editor puts the numbers on the sliders and the edit stores
+        them, so every render agrees.
         """
         _require_loaded()
         if ctx.photo_index.get(payload.rel_path) is None:
             raise HTTPException(status_code=404, detail="photo not found")
-        base = ctx.get_decoded_base(payload.rel_path)
+        base = ctx.get_corrected_base(payload.rel_path, editing.before(payload.edit))
         return lens_mod.estimate_vignetting(base.astype(np.float32) / 255.0)
 
     @app.post("/api/edit")
@@ -4227,7 +4339,7 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
         if photo is None:
             raise HTTPException(status_code=404, detail="photo not found")
         _keep_lut(ctx, payload.edit)
-        _apply_edit_to_photo(photo, payload.edit)
+        _apply_edit_to_photo(photo, ctx.fitted(payload.rel_path, payload.edit))
         with ctx.save_lock:
             db.save(ctx.db_path, ctx.data)
         _prebuild_thumbs(ctx, [payload.rel_path])
@@ -4305,9 +4417,11 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
                 if left_out:
                     skipped[rp] = left_out
             elif payload.mode == "add":
-                edit = editing.merge_additive(photo.get("edit"), payload.edit)
+                edit = ctx.lens_held(rp, photo.get("edit"),
+                                     editing.merge_additive(photo.get("edit"), payload.edit),
+                                     None if lens_mod.is_neutral((payload.edit or {}).get("lens")) else payload.edit)
             else:
-                edit = _keep_own(editing.normalize(payload.edit), photo.get("edit"))
+                edit = ctx.fitted(rp, _keep_own(editing.normalize(payload.edit), photo.get("edit")))
             _keep_lut(ctx, edit)
             if payload.slot is None:
                 _apply_edit_to_photo(photo, edit)
@@ -4391,11 +4505,11 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
             e = editing.moved_up(e) if keys else editing.normalize(e)
             if payload.auto:
                 e = editing.upgrade(e)
-                auto = editing.auto_tone(ctx.get_decoded_base(photo["rel_path"]))
+                auto = editing.auto_tone(ctx.get_corrected_base(photo["rel_path"], e))
                 for k in presets_mod.AUTO_KEYS:
                     e[k] = auto[k]
             if payload.level:
-                base = ctx.get_corrected_base(photo["rel_path"], {"lens": e["lens"]})
+                base = ctx.get_corrected_base(photo["rel_path"], {**editing.optics_of(e), "transform": None})
                 roll = float(transform_mod.estimate_upright(base, "level")["rotate"])
                 found = abs(roll) > 1e-3
                 levelled[photo["rel_path"]] = round(roll, 2) if found else None
@@ -4410,7 +4524,7 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
             for k in keys:
                 lo, hi = editing._RANGES[k]
                 e[k] = min(max(e[k], lo), hi)
-            _apply_edit_to_photo(photo, e)
+            _apply_edit_to_photo(photo, ctx.fitted(photo["rel_path"], e))
         with ctx.save_lock:
             db.save(ctx.db_path, ctx.data)
         _prebuild_thumbs(ctx, list(payload.rel_paths))
@@ -4421,7 +4535,10 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
     def upgrade_edit(payload: EditPreviewPayload) -> dict[str, Any]:
         """The given edit at the current process version (no save): the editor
         shows it, and it is saved like any other change."""
-        return {"edit": editing.upgrade(payload.edit)}
+        _require_loaded()
+        if ctx.photo_index.get(payload.rel_path) is None:
+            raise HTTPException(status_code=404, detail="photo not found")
+        return {"edit": ctx.fitted(payload.rel_path, editing.upgrade(payload.edit))}
 
     @app.post("/api/edit/auto")
     def auto_edit(payload: AutoTonePayload) -> dict[str, Any]:
@@ -4430,8 +4547,7 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
         _require_loaded()
         if ctx.photo_index.get(payload.rel_path) is None:
             raise HTTPException(status_code=404, detail="photo not found")
-        base = ctx.get_decoded_base(payload.rel_path)
-        return {"edit": editing.auto_tone(base)}
+        return {"edit": editing.auto_tone(ctx.get_corrected_base(payload.rel_path, payload.edit))}
 
     @app.post("/api/edit/burn-shuffle")
     def burn_shuffle(payload: AutoTonePayload) -> dict[str, Any]:
@@ -4440,7 +4556,7 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
         _require_loaded()
         if ctx.photo_index.get(payload.rel_path) is None:
             raise HTTPException(status_code=404, detail="photo not found")
-        return {"leak": editing.suggest_leak(ctx.get_decoded_base(payload.rel_path),
+        return {"leak": editing.suggest_leak(ctx.get_corrected_base(payload.rel_path, payload.edit),
                                              np.random.default_rng())}
 
     @app.post("/api/edit/slot")
@@ -4577,9 +4693,14 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
         the frame above it; without (two of a chinchilla), the highest pixel
         of any person group was 0.40.
         """
-        auto = (editing.auto_tone(ctx.get_decoded_base(rel_path))
+        auto = (editing.auto_tone(ctx.get_corrected_base(rel_path, ctx.developed(rel_path, base)))
                 if presets_mod.AUTO_LIGHT in preset["parts"] else None)
-        out = presets_mod.apply(base, preset, amount, auto=auto)
+
+        def lay(what: dict[str, Any]) -> dict[str, Any]:
+            sets_lens = "lens" in what["parts"] and amount > 0
+            return ctx.lens_held(rel_path, base, presets_mod.apply(base, what, amount, auto=auto),
+                                 what["edit"] if sets_lens else None)
+        out = lay(preset)
         skipped: list[str] = []
         brought = [m for m in out["masks"] if m.get("preset") == preset["id"]
                    and all(s["type"] == "auto" for s in editing.mask_shapes(m))]
@@ -4593,8 +4714,8 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
         if presets_mod.KEEP_LIGHT in preset["parts"]:
             # The brightness kept is the photo's before this preset, with
             # Auto light when the preset brings that too.
-            reference = base if auto is None else presets_mod.apply(
-                base, {**preset, "parts": [presets_mod.AUTO_LIGHT]}, amount, auto=auto)
+            reference = ctx.developed(rel_path, base) if auto is None else \
+                lay({**preset, "parts": [presets_mod.AUTO_LIGHT]})
             out = presets_mod.keep_light(reference, out, lambda e: _measure_render(rel_path, e))
         return editing.normalize(out), skipped
 
@@ -4608,13 +4729,11 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
             # Grain is zero-mean, so where it is kept off skin moves no median:
             # measured without, the brightness needs no face model.
             e["film"] = {**e["film"], "grain_skin": 0}
-        base = ctx.measure_base(rel_path)
+        base = ctx.measure_base(rel_path, e)
         # A RAW's Highlights reach further than a JPEG's; as codes it is read as one.
         base = srgb_mod.to_codes(base) if ctx.whole_range(rel_path, e) else base
-        return editing.render(base, e,
-                              meta=ctx.photo_meta(rel_path), with_watermark=False,
-                              src=ctx.range_src(rel_path, e),
-                              luts=_lut_tables(ctx, e), ca=ctx.ca_for(rel_path, e))
+        return editing.render(base, e, optics=False, with_watermark=False,
+                              **_render_inputs(ctx, rel_path, e))
 
     @app.get("/api/film/stocks")
     def film_stocks() -> dict[str, Any]:
@@ -5302,18 +5421,15 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
         if not path.is_file():
             raise HTTPException(status_code=404, detail="not found")
         photo = ctx.photo_index.get(rel_path)
-        edit = photo.get("edit") if photo and not original else None
+        edit = ctx.developed(rel_path, photo.get("edit") if photo else None)
+        if original:
+            edit = editing.before(edit)
         is_raw = bool(photo and photo.get("type") == "raw")
         if is_raw or (edit and not editing.is_neutral(edit)):
             # RAW isn't browser-viewable, and edits must show — render a JPEG.
             cap = EDIT_VIEW_EDGE if edge is None else (edge or None)
             out = editing.render(ctx.decode_view(rel_path, cap, edit), edit,
-                                 meta=ctx.photo_meta(rel_path),
-                                 auto=ctx.auto_fields(rel_path, edit),
-                                 src=ctx.range_src(rel_path, edit),
-                                 luts=_lut_tables(ctx, edit),
-                                 faces=ctx.portrait_faces(rel_path, edit),
-                                 fills=ctx.fills_for(edit))
+                                 **_render_inputs(ctx, rel_path, edit))
             buf = io.BytesIO()
             Image.fromarray(out).save(buf, "JPEG", quality=90)
             return Response(content=buf.getvalue(), media_type="image/jpeg",
@@ -5328,26 +5444,17 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
         src = _lexical(_thumb_source(ctx, rel_path, photo))
         if not _within_roots(ctx, src):
             raise HTTPException(status_code=403, detail="forbidden")
-        edit = photo.get("edit") if photo else None
+        asked = photo or {"rel_path": rel_path}
         if not src.is_file():
             # The original is gone: the thumbnail made of it still shows what
             # the photo was, the edited one if there is one.
-            ehash = editing.edit_hash(edit)
-            kept = ([ctx.thumbs_root / f"{rel_path}.{ehash}.{THUMB_VERSION}.jpg"] if ehash else []) \
-                + [ctx.thumbs_root / rel_path]
+            named = [_thumb_name(asked), _thumb_name({**asked, "edit": None})]
+            kept = [ctx.thumbs_root / n for n in (named[0], named[0] + _AWAY, named[1], named[1] + _AWAY, rel_path)]
             for k in map(_lexical, kept):
                 if k.is_file() and ctx.thumbs_root in k.parents:
                     return _cached_image(k, "image/jpeg")
             raise HTTPException(status_code=404, detail="not found")
-        thumb = _ensure_thumb(src, ctx.thumbs_root, rel_path, edit,
-                              ctx.photo_meta(rel_path),
-                              auto_fields=lambda: ctx.auto_fields(rel_path, edit),
-                              range_src=lambda: ctx.range_src(rel_path, edit),
-                              luts=lambda: _lut_tables(ctx, edit),
-                              faces=lambda: ctx.portrait_faces(rel_path, edit),
-                              fills=lambda: ctx.fills_for(edit),
-                              frame=lambda small: ctx.thumb_frame(rel_path, edit, small))
-        return _cached_image(thumb, "image/jpeg")
+        return _cached_image(_thumb_of(ctx, asked, src), "image/jpeg")
 
     @app.get("/peak/{rel_path:path}")
     def get_focus_peak(rel_path: str, level: str = "normal") -> Response:
@@ -5365,19 +5472,12 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
             raise HTTPException(status_code=403, detail="forbidden")
         if not src.is_file():
             raise HTTPException(status_code=404, detail="not found")
-        edit = photo.get("edit") if photo else None
-        thumb = _ensure_thumb(src, ctx.thumbs_root, rel_path, edit,
-                              ctx.photo_meta(rel_path), watermark=False,
-                              auto_fields=lambda: ctx.auto_fields(rel_path, edit),
-                              range_src=lambda: ctx.range_src(rel_path, edit),
-                              luts=lambda: _lut_tables(ctx, edit),
-                              faces=lambda: ctx.portrait_faces(rel_path, edit),
-                              fills=lambda: ctx.fills_for(edit),
-                              frame=lambda small: ctx.thumb_frame(rel_path, edit, small))
         if level not in PEAK_LEVELS:
             raise HTTPException(status_code=400, detail=f"unknown level: {level}")
+        asked = photo or {"rel_path": rel_path}
+        thumb = _thumb_of(ctx, asked, src, watermark=False)
         out = _ensure_peak(thumb, ctx.peaks_root, rel_path,
-                           editing.edit_hash(edit), level)
+                           editing.edit_hash(asked.get("edit")), level)
         return _cached_image(out, "image/png")
 
     # ----- automatic masks -------------------------------------------
@@ -5416,42 +5516,13 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
         mask = editing.normalize_mask(payload.mask)
         if mask is None:
             raise HTTPException(status_code=400, detail="not a usable mask")
-        base = ctx.get_decoded_base(payload.rel_path)
+        base = ctx.get_corrected_base(payload.rel_path, payload.edit)
         h, w = base.shape[:2]
-        one = {"masks": [mask]}
+        one = {**editing.optics_of(payload.edit), "masks": [mask]}
         alpha = editing.mask_alpha(
             mask, h, w,
             auto=ctx.auto_fields(payload.rel_path, one),
             src=ctx.range_src(payload.rel_path, one))
-        a8 = np.rint(np.clip(alpha, 0.0, 1.0) * 255.0).astype(np.uint8)
-        white = np.full_like(a8, 255)
-        ok, buf = cv2.imencode(".png", cv2.merge([white, white, white, a8]))
-        assert ok, "failed to encode the mask preview"
-        return Response(content=buf.tobytes(), media_type="image/png",
-                        headers={"Cache-Control": "no-store"})
-
-    @app.get("/api/segment/preview")
-    def segment_preview(rel_path: str, group: str) -> Response:
-        """The alpha of one automatic mask as a greyscale PNG.
-
-        The editor draws the tint for a radial or a brush itself, from the same
-        numbers the server has. It cannot do that for an automatic mask — the
-        selection is a segmentation, not a shape — so the one thing that makes
-        the feature usable, seeing what it picked, has to be served from here.
-        """
-        _require_loaded()
-        if group not in segment_mod.CLASS_GROUPS:
-            raise HTTPException(status_code=400, detail=f"unknown group: {group}")
-        if rel_path not in ctx.photo_index:
-            raise HTTPException(status_code=404, detail="photo not found")
-        alpha = segment_mod.class_mask(
-            ctx.get_decoded_base(rel_path), group, key=rel_path)
-        # White with the mask in the alpha channel, rather than a greyscale
-        # image. The editor's tint pipeline paints a shape's *coverage* and then
-        # fills it through `source-in`, so an image whose alpha is the coverage
-        # drops straight into that path and an automatic mask tints exactly like
-        # a brush does. A greyscale PNG would arrive fully opaque and the client
-        # would have to convert luminance to alpha by hand.
         a8 = np.rint(np.clip(alpha, 0.0, 1.0) * 255.0).astype(np.uint8)
         white = np.full_like(a8, 255)
         ok, buf = cv2.imencode(".png", cv2.merge([white, white, white, a8]))

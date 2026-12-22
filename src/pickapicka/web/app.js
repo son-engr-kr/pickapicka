@@ -252,6 +252,7 @@ function editsEqual(a, b) {
   if (JSON.stringify(a.healing || null) !== JSON.stringify(b.healing || null)) return false;
   if (JSON.stringify(a.redeye || null) !== JSON.stringify(b.redeye || null)) return false;
   if (canonOptic(a.lens, LENS_DEFAULT) !== canonOptic(b.lens, LENS_DEFAULT)) return false;
+  if (lensSwitch(a) !== lensSwitch(b)) return false;
   if (canonPortrait(a.portrait) !== canonPortrait(b.portrait)) return false;
   if (canonOptic(a.transform, TRANSFORM_DEFAULT) !== canonOptic(b.transform, TRANSFORM_DEFAULT)) return false;
   return canonMasks(a.masks) === canonMasks(b.masks);
@@ -3652,6 +3653,8 @@ function openEditModal(absIdx) {
   renderOpticsPanel();
   renderPortraitPanel();
   loadWatermarkInfo(photo.rel_path);
+  loadLensInfo(photo.rel_path);
+  editSession.settledOptics = null;
   selectMask(-1, { silent: true });
   setEditTool(null);
   setEditTab(editSession.tab);     // the tab it was left on, with this photo's badges
@@ -3712,7 +3715,7 @@ async function shuffleLeak() {
   const res = await fetch("/api/edit/burn-shuffle", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ rel_path: editSession.relPath }),
+    body: JSON.stringify({ rel_path: editSession.relPath, edit: opticsPayload() }),
   });
   if (!res.ok) { $("#edit-status").textContent = "shuffle failed"; return; }
   const { leak } = await res.json();
@@ -4356,6 +4359,8 @@ function fetchEditPreview(immediate, draft) {
       // next render recovered from. Anything else is a message for the user.
       if (/^(preview error|rendering…|removing noise….*)$/.test($("#edit-status").textContent)) $("#edit-status").textContent = "";
       if (!draft) {
+        if (editSession.origKey !== beforeKey(editSession.edit)) fetchOriginalPreview();
+        editSession.settledOptics = body.edit ? { pv: body.edit.pv, lens: body.edit.lens, transform: body.edit.transform } : null;
         prefetchNeighbours(rel);
         if (!previewQueued) scheduleSharp();
       }
@@ -4391,12 +4396,22 @@ function prefetchNeighbours(rel) {
   }).then((res) => { if (!res.ok) throw new Error(`prefetch failed: ${res.status}`); });
 }
 
+// The photo before an edit: nothing in it, but developed the same way, so that
+// going from one to the other does not move the picture. Mirrors editing.before.
+function beforeEdit(edit) {
+  const e = { ...EDIT_NEUTRAL, pv: edit.pv || 1 };
+  setLensSwitch(e, usesLensData(edit));
+  return e;
+}
+const beforeKey = (edit) => `${edit.pv || 1}:${usesLensData(edit)}`;
+
 async function fetchOriginalPreview() {
   // The neutral render kept aside for hold-to-compare — of the same window the
   // editor is showing, so comparing works zoomed in too.
   const rel = editSession.relPath;
+  editSession.origKey = beforeKey(editSession.edit);
   try {
-    const body = previewBody(EDIT_NEUTRAL);
+    const body = previewBody(beforeEdit(editSession.edit));
     const res = await fetch("/api/edit/preview", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -4608,7 +4623,11 @@ function usesTone(edit) {
 function moveUpProcess(e) {
   if (!e) return;
   if (e.pv === 2 && !usesFilm(e)) e.pv = 3;
-  if (e.pv === 3 && !usesTone(e)) e.pv = PROCESS_VERSION;
+  if (e.pv !== 3 || usesTone(e)) return;
+  // What was placed on the frame stays where it is, so its lens stays as it was.
+  const used = usesLensData(e), empty = isNeutralEdit(e) && !e.masks.length;
+  e.pv = PROCESS_VERSION;
+  if (!empty && editingRaw() && !(lensInfo && !lensInfo.data)) setLensSwitch(e, used);
 }
 
 function syncProcessBadge() {
@@ -4631,6 +4650,9 @@ async function upgradeProcess() {
   fetchEditPreview(true);
 }
 
+// What Auto sets. Mirrors presets.AUTO_KEYS.
+const AUTO_KEYS = ["exposure", "contrast", "whites", "blacks"];
+
 async function autoEdit() {
   if (!editSession.relPath) return;
   $("#edit-status").textContent = "auto…";
@@ -4638,25 +4660,19 @@ async function autoEdit() {
     const res = await fetch("/api/edit/auto", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ rel_path: editSession.relPath }),
+      body: JSON.stringify({ rel_path: editSession.relPath, edit: opticsPayload() }),
     });
     if (!res.ok) { $("#edit-status").textContent = "auto failed"; return; }
     const { edit } = await res.json();
-    // Auto-tone is a global suggestion; keep the local masks and the watermark.
-    // It is made at the current process, so masks made at process 1 come
-    // across converted, as an Update would bring them.
-    const masks = (editSession.edit.pv || 1) < PROCESS_VERSION
-      ? (await upgradedEdit(editSession.edit)).masks : editSession.edit.masks;
-    const watermark = editSession.edit.watermark;
-    editSession.edit = mergeNeutralEdit(edit);
-    editSession.edit.masks = masks;
-    editSession.edit.watermark = watermark;
+    // It is made at the current process, so an older edit is brought there first,
+    // as an Update would. The rest of the edit stays: Auto is about the light.
+    const next = (editSession.edit.pv || 1) < PROCESS_VERSION
+      ? await upgradedEdit(editSession.edit) : editSession.edit;
+    for (const k of AUTO_KEYS) next[k] = edit[k];
+    editSession.edit = next;
     selectMask(-1, { silent: true });
-    renderWatermarkPanel();
-    syncEditSliders();
-    drawCurve();
-    setEditDirty();
-    fetchEditPreview(true);
+    refreshEditUi();
+    $("#edit-status").textContent = "";
   } catch { $("#edit-status").textContent = "auto error"; }
 }
 
@@ -5696,13 +5712,55 @@ const TRANSFORM_FIELDS = [
 ];
 const opticsState = { built: false };
 
+// Whether an edit has a RAW corrected with what its file says of the lens: since
+// process 4 unless it says not to. Mirrors editing.uses_lens_data.
+function usesLensData(e) {
+  return (e.lens && e.lens.profile) ?? (e.pv || 1) >= 4;
+}
+// The switch, where it says other than the edit's process does; null where not.
+function lensSwitch(e) {
+  return usesLensData(e) === ((e.pv || 1) >= 4) ? null : usesLensData(e);
+}
+// Mirrors editing.with_lens_data.
+function setLensSwitch(e, on) {
+  const lens = { ...LENS_DEFAULT, ...(e.lens || {}) };
+  delete lens.profile;
+  if (on !== ((e.pv || 1) >= 4)) lens.profile = on;
+  e.lens = opticIsNeutral(lens, LENS_DEFAULT) && lens.profile == null ? null : lens;
+}
+
+// The open photo's lens and what its file says of it (/api/lens): null until
+// asked, `data` null for a photo whose file says nothing.
+let lensInfo = null;
+
+async function loadLensInfo(rel) {
+  lensInfo = null;
+  renderOpticsPanel();
+  const res = await fetch(`/api/lens?rel_path=${encodeURIComponent(rel)}`);
+  if (!res.ok) throw new Error(`lens info failed: ${res.status}`);
+  const info = await res.json();
+  if (rel !== editSession.relPath) return;
+  lensInfo = info;
+  renderOpticsPanel();
+}
+
+// "bends lines outwards 2.1%, darkens the corners 0.8 stops": what is undone.
+function lensDoes(d) {
+  return [
+    Math.abs(d.distortion) >= 0.05 && `${Math.abs(d.distortion).toFixed(1)}% ${d.distortion > 0 ? "barrel" : "pincushion"} distortion`,
+    d.stops >= 0.05 && `corners ${d.stops.toFixed(1)} stops dark`,
+    d.fringing >= 0.005 && "colour fringes",
+  ].filter(Boolean).join(", ");
+}
+
 function opticIsNeutral(o, defaults) {
   return Object.keys(defaults).every((k) => k === "vignette_midpoint" || k === "upright"
     || (o[k] ?? defaults[k]) === defaults[k]) && (!o.upright || o.upright === "off");
 }
 
 function opticsPayload() {
-  return { lens: editSession.edit.lens, transform: editSession.edit.transform };
+  const { pv, lens, transform } = editSession.edit;
+  return { pv, lens, transform };
 }
 
 function buildOpticsFields() {
@@ -5729,7 +5787,14 @@ function renderOpticsPanel() {
     }
   }
   $("#lens-ca-auto").checked = !!lens.ca_auto;
-  const on = [editSession.edit.lens && "lens", editSession.edit.transform && "perspective"].filter(Boolean);
+  const says = lensInfo && lensInfo.data;
+  $("#lens-profile-row").classList.toggle("hidden", !says);
+  if (says) {
+    $("#lens-profile").checked = usesLensData(editSession.edit);
+    $("#lens-profile-does").textContent = [lensInfo.name, lensDoes(says)].filter(Boolean).join(": ");
+  }
+  const on = [canonOptic(editSession.edit.lens, LENS_DEFAULT) && "lens", editSession.edit.transform && "perspective",
+              says && !usesLensData(editSession.edit) && "camera correction off"].filter(Boolean);
   $("#optics-summary-state").textContent = on.length ? `· ${on.join(" + ")}` : "";
 }
 
@@ -5738,7 +5803,7 @@ function renderOpticsPanel() {
 function setOptic(group, key, value) {
   const defaults = group === "lens" ? LENS_DEFAULT : TRANSFORM_DEFAULT;
   const next = { ...defaults, ...(editSession.edit[group] || {}), [key]: value };
-  editSession.edit[group] = opticIsNeutral(next, defaults) ? null : next;
+  editSession.edit[group] = opticIsNeutral(next, defaults) && next.profile == null ? null : next;
 }
 
 async function applyUpright(mode) {
@@ -5780,7 +5845,8 @@ async function applyUpright(mode) {
 async function removeVignetting() {
   const status = $("#optics-status");
   status.textContent = "measuring the corners…";
-  const res = await fetch("/api/edit/vignette", { ...JSON_POST, body: JSON.stringify({ rel_path: editSession.relPath }) });
+  const res = await fetch("/api/edit/vignette", {
+    ...JSON_POST, body: JSON.stringify({ rel_path: editSession.relPath, edit: opticsPayload() }) });
   if (!res.ok) { status.textContent = `measuring failed: ${res.status}`; return; }
   const d = await res.json();
   if (!d.found) {
@@ -5810,6 +5876,12 @@ function bindOpticsPanel() {
     $(`[data-optic-val="${group}:${key}"]`).textContent = fmtSlider(sl, sl.value, f.fmt);
     setEditDirty();
     previewDuringDrag();
+  });
+  $("#lens-profile").addEventListener("change", (e) => {
+    setLensSwitch(editSession.edit, e.target.checked);
+    renderOpticsPanel();
+    setEditDirty();
+    fetchEditPreview(true);
   });
   $("#lens-ca-auto").addEventListener("change", (e) => {
     setOptic("lens", "ca_auto", e.target.checked);
@@ -6416,7 +6488,7 @@ async function matchLookTo(reference) {
   status.textContent = `matching colours to ${basename(reference)}…`;
   const res = await fetch("/api/luts/match", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ rel_path: editSession.relPath, reference }),
+    body: JSON.stringify({ rel_path: editSession.relPath, reference, edit: opticsPayload() }),
   });
   const d = await res.json();
   if (!res.ok) { status.textContent = d.detail || `match failed: ${res.status}`; return; }
@@ -6895,21 +6967,33 @@ function renderShapeRange(s) {
 // server has. It cannot do that for a segmentation, so the alpha is fetched as
 // an image — white with the coverage in its alpha channel, which is exactly what
 // the tint pipeline wants — and cached per photo and group.
-const autoTints = new Map();
+//
+// Both kinds are found on the corrected frame, so the key carries the optics: those
+// of the last settled render, which a drag of them does not change on every step.
+const fetchedTints = new Map();
 
-function autoTintImage(relPath, group) {
-  const key = `${relPath}|${group}`;
-  const hit = autoTints.get(key);
+function fetchedTint(relPath, probe) {
+  const optics = editSession.settledOptics || opticsPayload();
+  const key = `${relPath}|${JSON.stringify([probe, optics])}`;
+  const hit = fetchedTints.get(key);
   if (hit !== undefined) return hit.complete && hit.naturalWidth ? hit : null;
   const img = new Image();
-  autoTints.set(key, img);
+  fetchedTints.set(key, img);
   // Redraw once it lands: the first paint after adding a mask has nothing to
   // show, and without this it would stay blank until the next pointer move.
   img.addEventListener("load", () => drawOverlay());
-  img.addEventListener("error", () => autoTints.delete(key));
-  img.src = `/api/segment/preview?rel_path=${encodeURIComponent(relPath)}`
-    + `&group=${encodeURIComponent(group)}`;
+  img.addEventListener("error", () => fetchedTints.delete(key));
+  fetch("/api/mask/preview", { ...JSON_POST, body: JSON.stringify({ rel_path: relPath, mask: probe, edit: optics }) })
+    .then((r) => (r.ok ? r.blob() : Promise.reject(r.status)))
+    .then((b) => { img.src = URL.createObjectURL(b); })
+    .catch(() => fetchedTints.delete(key));
   return null;
+}
+
+const TINT_PROBE = { enabled: true, invert: false, feather: 0, amount: 100, adj: { exposure: 1 } };
+
+function autoTintImage(relPath, group) {
+  return fetchedTint(relPath, { ...TINT_PROBE, type: "auto", group });
 }
 
 // A range selection is measured on a fixed grid over the whole ungraded frame,
@@ -6917,29 +7001,12 @@ function autoTintImage(relPath, group) {
 // than the one being graded. Fetch it instead, keyed on the parameters that
 // decide it — the mask's identity does not, since two masks with the same range
 // select the same pixels.
-const rangeTints = new Map();
-
 function rangeTintImage(relPath, mask) {
-  const key = `${relPath}|${JSON.stringify([mask.range_luma, mask.range_color])}`;
-  const hit = rangeTints.get(key);
-  if (hit !== undefined) return hit.img.complete && hit.img.naturalWidth ? hit.img : null;
-  const img = new Image();
-  rangeTints.set(key, { img });
-  img.addEventListener("load", () => drawOverlay());
-  img.addEventListener("error", () => rangeTints.delete(key));
   // A bare range over the whole frame: the shape, if any, is painted separately
   // and the two are multiplied by the canvas, exactly as the server multiplies
   // them when it grades.
-  const probe = { type: "range", enabled: true, invert: false, feather: 0,
-                  amount: 100, adj: { exposure: 1 },
-                  range_luma: mask.range_luma, range_color: mask.range_color };
-  fetch("/api/mask/preview", {
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ rel_path: relPath, mask: probe }),
-  }).then((r) => (r.ok ? r.blob() : Promise.reject(r.status)))
-    .then((b) => { img.src = URL.createObjectURL(b); })
-    .catch(() => rangeTints.delete(key));
-  return null;
+  return fetchedTint(relPath, { ...TINT_PROBE, type: "range",
+                                range_luma: mask.range_luma, range_color: mask.range_color });
 }
 
 async function ensureSegmentModel() {
@@ -9932,6 +9999,7 @@ function renderModal() {
   $("#modal-marks").innerHTML = starsHtml(photo.rating, "stars clickable")
     + (photo.label ? `<span class="label-dot ${photo.label}" title="${LABEL_NAMES[photo.label]} label"></span>` : "");
   const ex = photo.exif || {};
+  nameLens(photo, () => { if (state.modal.open && state.filteredPhotos[state.modal.idx] === photo) renderModal(); });
   $("#modal-exif").textContent = [
     ex.camera, ex.lens, ex.focal, ex.aperture, ex.shutter, ex.iso_text,
   ].filter(Boolean).join("  ·  ");
@@ -10613,6 +10681,21 @@ function drawHistogram(bins) {
     g.fill();
   }
   g.globalCompositeOperation = "source-over";
+}
+
+// A RAW scored before the app read its lens from the maker's own tags has none in
+// its shooting info: asked for once, when the photo is first shown.
+const lensAsked = new Set();
+async function nameLens(photo, shown) {
+  if (photo.type !== "raw" || !photo.exif || photo.exif.lens || lensAsked.has(photo.rel_path)
+      || state.missing.has(photo.rel_path)) return;
+  lensAsked.add(photo.rel_path);
+  const res = await fetch(`/api/lens?rel_path=${encodeURIComponent(photo.rel_path)}`);
+  if (!res.ok) throw new Error(`lens info failed: ${res.status}`);
+  const { name } = await res.json();
+  if (!name) return;
+  photo.exif.lens = name;
+  shown();
 }
 
 function renderInspector() {

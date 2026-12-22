@@ -18,7 +18,8 @@ import cv2
 import numpy as np
 import pytest
 
-from pickapicka import lens
+from pickapicka import lens, srgb
+from pickapicka.lensdata import RADII, LensData
 
 
 # ----- synthetic scenes ---------------------------------------------------
@@ -611,6 +612,112 @@ def test_auto_vignetting_gives_values_the_sliders_hold() -> None:
     got = lens.estimate_vignetting(_vignetted(_texture(900, 600, 1), 50, 30))
     params = {"vignette_amount": got["vignette_amount"], "vignette_midpoint": got["vignette_midpoint"]}
     assert lens.normalize(params) == {**lens.DEFAULT_LENS, **params}
+
+
+# ----- the file's correction and the sliders', in one pass -------------------
+#
+# Since process 4 a whole frame goes through `correct`, once, with what the RAW
+# says of the lens and what the sliders say. What the file says is checked against
+# scenes of known light in test_lensdata.py; here is how it is applied.
+
+def _data(bend: float = -0.06, apart: float = 0.0, dark: float = 0.0, centre=(0.0, 0.0), shade=None) -> LensData:
+    green = 1.0 + bend * RADII ** 2
+    warp = np.stack([green * (1 + apart * RADII ** 2), green, green * (1 - apart * RADII ** 2)], axis=-1)
+    return LensData(warp.astype(np.float32), (1.0 + dark * RADII ** 2).astype(np.float32) if dark else None,
+                    shade, centre)
+
+
+def _soft(w: int, h: int) -> np.ndarray:
+    """A pattern of soft colours, encoded 0.1 to 0.9, the same picture at any size."""
+    px, py = _norm_axes(w, h)
+    x, y = np.broadcast_arrays(px, py)
+    return np.stack([0.5 + 0.35 * np.sin(17 * x + 5 * y), 0.5 + 0.35 * np.cos(13 * y - 7 * x),
+                     0.5 + 0.3 * np.sin(11 * x - 15 * y)], axis=-1).astype(np.float32)
+
+
+def _codes(img: np.ndarray) -> np.ndarray:
+    return srgb.from_float(img, np.uint16)
+
+
+def test_nothing_to_do_gives_the_same_frame_back() -> None:
+    frame = _codes(_soft(90, 60))
+    assert lens.correct(frame, None) is frame
+    assert lens.correct(frame, None, lens.DEFAULT_LENS) is frame
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16])
+@pytest.mark.parametrize("params", [
+    {"distortion": 40}, {"distortion": -30}, {"ca_red_cyan": 60, "ca_blue_yellow": -45},
+    {"vignette_amount": 50, "vignette_midpoint": 30}, {"distortion": 20, "ca_red_cyan": 25, "vignette_amount": 30}])
+def test_the_sliders_do_what_they_did_before(params, dtype) -> None:
+    """An edit moved up to process 4 must not change by it."""
+    frame = srgb.from_float(_soft(360, 240), dtype)
+    was = lens.apply_lens(srgb.to_float(frame), {**lens.DEFAULT_LENS, **params})
+    now = srgb.to_float(lens.correct(frame, None, params))
+    assert np.abs(now - (np.minimum(was, 1.0) if dtype == np.uint8 else was)).max() < 2 / 255
+
+
+def test_both_kinds_of_frame_are_corrected_alike() -> None:
+    data = _data(apart=0.004, dark=0.8)
+    a = lens.correct(srgb.from_float(_soft(360, 240), np.uint8), data)
+    b = lens.correct(_codes(_soft(360, 240)), data)
+    assert a.dtype == np.uint8 and b.dtype == np.uint16
+    assert np.abs(a.astype(int) - srgb.to_u8(b)).max() <= 2
+
+
+def test_the_light_given_back_is_light() -> None:
+    """Twice the light at the corner, and not twice the encoded value; and what that
+    lifts past white is kept where the frame can hold it."""
+    data = _data(bend=0.0, dark=1.0)
+    grey = lens.correct(_codes(np.full((240, 360, 3), srgb.from_linear(np.float32(0.2)), np.float32)), data)
+    light = srgb.light_of(srgb.to_float(grey))
+    assert light[120, 180, 1] == pytest.approx(0.2, rel=0.01) and light[0, 0, 1] == pytest.approx(0.4, rel=0.02)
+    bright = lens.correct(_codes(np.full((240, 360, 3), srgb.from_linear(np.float32(0.8)), np.float32)), data)
+    assert srgb.light_of(srgb.to_float(bright))[0, 0, 1] == pytest.approx(1.6, rel=0.02)
+    assert (lens.correct(np.full((240, 360, 3), 230, np.uint8), data)[0, 0] == 255).all()
+
+
+def test_a_map_of_the_light_is_read_where_the_light_is() -> None:
+    shade = np.ones((96, 128, 3), np.float32)
+    shade[:, 64:] = 2.0
+    shade[..., 2] = 1.0
+    flat = _codes(np.full((240, 360, 3), srgb.from_linear(np.float32(0.2)), np.float32))
+    light = srgb.light_of(srgb.to_float(lens.correct(flat, _data(bend=0.0, shade=shade))))
+    assert np.allclose(light[120, 40], 0.2, rtol=0.02)
+    assert np.allclose(light[120, 320], [0.4, 0.4, 0.2], rtol=0.02)
+
+
+def test_a_frame_done_in_bands_has_no_seams(monkeypatch) -> None:
+    frame, data = _codes(_soft(420, 300)), _data(apart=0.004, dark=0.5, centre=(0.03, -0.05))
+    params = {"distortion": 15, "vignette_amount": 20}
+    whole = lens.correct(frame, data, params)
+    monkeypatch.setattr(lens, "_BAND_ROWS", 23)
+    assert np.abs(lens.correct(frame, data, params).astype(int) - whole).max() <= 1
+
+
+def test_a_small_frame_is_corrected_as_a_large_one_is() -> None:
+    """The preview and the export."""
+    data = _data(apart=0.004, dark=0.6, centre=(0.02, 0.03))
+    large = srgb.to_float(lens.correct(_codes(_soft(1500, 1000)), data))
+    small = srgb.to_float(lens.correct(_codes(_soft(300, 200)), data))
+    shrunk = cv2.resize(large, (300, 200), interpolation=cv2.INTER_AREA)
+    assert np.abs(shrunk - small)[3:-3, 3:-3].max() < 0.012
+
+
+def test_an_estimate_not_given_is_made() -> None:
+    """Of what is left once the file's own correction is done."""
+    params = {"ca_auto": True}
+    r = np.random.default_rng(3).random((40, 60, 3)).astype(np.float32).mean(axis=2)
+    blobs = cv2.resize(r, (720, 480), interpolation=cv2.INTER_CUBIC)
+    frame = _codes(np.repeat(np.clip(blobs, 0, 1)[..., None], 3, axis=2))
+    data = _data(apart=0.004)              # which this frame does not need, so it puts it out
+    ca = lens.estimate_ca(srgb.to_float(lens.correct(frame, data)))
+    assert abs(ca[0]) > 1e-3
+    assert np.array_equal(lens.correct(frame, data, params), lens.correct(frame, data, params, ca))
+    left = srgb.to_float(lens.correct(frame, data, params))[20:-20, 20:-20]
+    was = srgb.to_float(lens.correct(frame, data))[20:-20, 20:-20]
+    # One scale a colour, against fringes that grow with the square: about half goes.
+    assert np.abs(left[..., 0] - left[..., 1]).mean() < 0.6 * np.abs(was[..., 0] - was[..., 1]).mean()
 
 
 if __name__ == "__main__":

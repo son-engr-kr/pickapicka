@@ -56,6 +56,7 @@ from . import srgb as srgb_mod
 from . import tones as tones_mod
 from . import transform as transform_mod
 from . import watermark as watermark_mod
+from .lensdata import LensData
 
 # ----- schema -------------------------------------------------------------
 
@@ -199,6 +200,10 @@ _tenth = sliders_mod.tenth   # see the sliders module
 #   - Highlights and Shadows work on areas, where they were a curve;
 #   - Contrast, Whites and Blacks end at white and black, where Contrast cut both
 #     off, and Whites at -100 and Blacks at +100 turned the tones there over.
+# And one before them:
+#   - a RAW is corrected with what its file says of its lens, unless the edit says
+#     not to (`uses_lens_data`), and lens corrections resample once, with a cubic
+#     filter (`lens.correct`).
 PROCESS_VERSION = 4
 
 
@@ -859,7 +864,7 @@ def normalize(edit: dict[str, Any] | None) -> dict[str, Any]:
     if edit.get("portrait") is not None:
         out["portrait"] = portrait_mod.normalize(edit["portrait"])
     if edit.get("lens") is not None:
-        out["lens"] = lens_mod.normalize(edit["lens"])
+        out["lens"] = lens_mod.normalize(edit["lens"], profile=pv >= 4)
     if edit.get("transform") is not None:
         out["transform"] = transform_mod.normalize(edit["transform"])
     if edit.get("lut") is not None:
@@ -942,8 +947,10 @@ def merge_additive(base: dict[str, Any] | None,
     if over["lut"] is not None:
         out["lut"] = dict(over["lut"])
     # A lens correction belongs to a lens, not a frame, so a preset carrying one
-    # is how it reaches every photo that lens took.
-    if over["lens"] is not None:
+    # is how it reaches every photo that lens took. Whether the RAW's own lens data
+    # is used is no such thing: it says how one photo was made, and an edit brought
+    # over from an older process says it without anyone having asked.
+    if not lens_mod.is_neutral(over["lens"]):
         out["lens"] = dict(over["lens"])
     if over["portrait"] is not None:
         # The panel comes over; a face's own settings stay with the photo
@@ -1021,7 +1028,7 @@ def is_neutral(edit: dict[str, Any] | None) -> bool:
         return False   # both normalize to None unless they would change pixels
     if e["lut"] is not None:
         return False   # normalize_lut_ref drops a look at zero amount
-    if not optics_is_neutral(e):
+    if e["lens"] is not None or e["transform"] is not None:
         return False   # both modules normalize to None when they change nothing
     if e["portrait"] is not None:
         return False   # portrait.normalize drops a panel at zero
@@ -2642,26 +2649,67 @@ def _apply_masks(img: np.ndarray, masks: list[dict[str, Any]],
 # the editor could not draw them with its affine transform, so it is not done.
 
 
-def optics_is_neutral(e: dict[str, Any]) -> bool:
-    """True when neither a lens correction nor a perspective is set, for a
-    normalized edit."""
-    return e["lens"] is None and e["transform"] is None
+#
+# What the RAW's file says of its lens is a part of the same pass. It is not in the
+# edit, which has only a switch for it: the caller, who knows which photo this is,
+# hands it in as `lens_data`, None for a photo that has none.
 
 
-def optics_key(edit: dict[str, Any] | None) -> str:
+def uses_lens_data(edit: dict[str, Any] | None) -> bool:
+    """Whether an edit has its photo corrected with what the RAW says of its lens:
+    since process 4 unless it says not to, before that only if it says so. A photo
+    without such data is the same either way."""
+    e = normalize(edit)
+    return (e["lens"] or {}).get("profile", process_version(e) >= 4)
+
+
+def with_lens_data(edit: dict[str, Any] | None, on: bool | None) -> dict[str, Any]:
+    """`edit`, normalized, using the RAW's lens data or not, whichever its process
+    would do by itself. None is for a photo that has no such data, and takes the
+    setting out of the edit."""
+    e = normalize(edit)
+    since = process_version(e) >= 4
+    e["lens"] = lens_mod.normalize({**(e["lens"] or {}), "profile": since if on is None else on}, since)
+    return e
+
+
+def optics_of(edit: dict[str, Any] | None) -> dict[str, Any]:
+    """An edit with nothing in it but how its frame is corrected."""
+    e = normalize(edit)
+    return {"pv": process_version(e), "lens": e["lens"], "transform": e["transform"]}
+
+
+def before(edit: dict[str, Any] | None) -> dict[str, Any]:
+    """The edit that shows a photo before `edit`, to compare the two: nothing in it,
+    but at the same process and with the RAW's lens data used or not as there, so
+    that going from one to the other does not move the picture."""
+    return with_lens_data({"pv": process_version(normalize(edit))}, uses_lens_data(edit))
+
+
+def optics_is_neutral(e: dict[str, Any], lens_data: LensData | None = None) -> bool:
+    """True when a normalized edit leaves the frame as it was taken: no lens
+    correction, by hand or from the file, and no perspective."""
+    return lens_mod.is_neutral(e["lens"]) and e["transform"] is None \
+        and (lens_data is None or not uses_lens_data(e))
+
+
+def optics_key(edit: dict[str, Any] | None, lens_data: LensData | None = None) -> str:
     """A short hash of the optics alone, or '' when there are none. What a
-    caller keys a cache of corrected frames on: the grade changes on every
+    caller keys a photo's corrected frames on: the grade changes on every
     slider drag and the optics almost never do."""
     e = normalize(edit)
-    if optics_is_neutral(e):
+    if optics_is_neutral(e, lens_data):
         return ""
-    payload = json.dumps({"lens": e["lens"], "transform": e["transform"]},
+    payload = json.dumps({"hand": None if lens_mod.is_neutral(e["lens"]) else e["lens"],
+                          "file": lens_data is not None and uses_lens_data(e),
+                          "transform": e["transform"], "since4": process_version(e) >= 4},
                          sort_keys=True, separators=(",", ":"))
     return hashlib.sha1(payload.encode("utf-8")).hexdigest()[:12]
 
 
 def apply_optics(rgb: np.ndarray, edit: dict[str, Any] | None,
-                 ca: tuple[float, float] | None = None) -> np.ndarray:
+                 ca: tuple[float, float] | None = None,
+                 lens_data: LensData | None = None) -> np.ndarray:
     """The lens corrections, then the perspective, on a WHOLE frame.
 
     `ca` is a precomputed automatic chromatic-aberration estimate; see
@@ -2672,8 +2720,11 @@ def apply_optics(rgb: np.ndarray, edit: dict[str, Any] | None,
     bright corner past white; codes hold it.
     """
     e = normalize(edit)
+    data = lens_data if uses_lens_data(e) else None
     out = rgb
-    if e["lens"] is not None:
+    if process_version(e) >= 4 or data is not None:
+        out = lens_mod.correct(out, data, e["lens"], ca)
+    elif not lens_mod.is_neutral(e["lens"]):
         out = srgb_mod.from_float(lens_mod.apply_lens(srgb_mod.to_float(out), e["lens"], ca=ca), rgb.dtype)
     if e["transform"] is not None:
         out = transform_mod.apply_transform(out, e["transform"])
@@ -3039,9 +3090,11 @@ def render(rgb: np.ndarray, edit: dict[str, Any] | None,
            cache_key: str | None = None,
            ca: tuple[float, float] | None = None,
            frame_size: tuple[int, int] | None = None,
-           fills: dict[str, np.ndarray] | None = None) -> np.ndarray:
+           fills: dict[str, np.ndarray] | None = None,
+           lens_data: LensData | None = None) -> np.ndarray:
     """Apply `edit` to an RGB frame, of either kind `srgb` describes, and return
-    a new uint8 one. A neutral edit returns a uint8 frame unchanged (no copy).
+    a new uint8 one. A neutral edit returns a uint8 frame unchanged (no copy),
+    unless there is a lens to undo.
 
     AI denoise is not done here: `rgb` is the frame it has been done to already
     (see `DEFAULT_EDIT`).
@@ -3101,6 +3154,10 @@ def render(rgb: np.ndarray, edit: dict[str, Any] | None,
     caller already has (see `lens.apply_lens`), rather than one made afresh
     from `rgb`.
 
+    `lens_data` is what the photo's RAW says of its lens (`lensdata.of`), None for
+    a photo with none. The caller's to pass wherever it has the optics applied: an
+    edit does not know which photo it is on.
+
     `optics=False` is for a caller that has already applied the lens and
     perspective corrections (`apply_optics`) to the whole frame, which it must
     to render a window: those corrections move pixels across the frame, so they
@@ -3118,14 +3175,15 @@ def render(rgb: np.ndarray, edit: dict[str, Any] | None,
     read a signature's crisp lettering as the sharpest thing in the frame.
     """
     e = normalize(edit)
-    if is_neutral(e):
+    corrects = optics and not optics_is_neutral(e, lens_data)
+    if is_neutral(e) and not corrects:
         return tones_mod.to_levels(rgb)
     given = rgb
-    if optics and not optics_is_neutral(e):
+    if corrects:
         assert roi == FULL_ROI, \
             "lens and perspective corrections need the whole frame; apply_optics " \
             "to it first and pass optics=False for a window"
-        rgb = apply_optics(rgb, e, ca)
+        rgb = apply_optics(rgb, e, ca, lens_data)
 
     if process_version(e) < 4:
         rgb = tones_mod.split(rgb)[0]     # those know nothing past white
@@ -3151,7 +3209,7 @@ def render(rgb: np.ndarray, edit: dict[str, Any] | None,
         # Grain must be the same grain every time this photo is rendered, so it
         # is seeded from the photo rather than from chance.
         seed = film_mod.seed_for(str((meta or {}).get("file") or ""))
-        pkey = None if cache_key is None else f"{cache_key}|{optics_key(e)}"
+        pkey = None if cache_key is None else f"{cache_key}|{optics_key(e, lens_data)}"
         hold = None
         if _film_holds_skin(e):
             assert faces is not None, \
@@ -3231,7 +3289,9 @@ def render_bands(rgb: np.ndarray, edit: dict[str, Any] | None,
                  luts: dict[str, dict[str, Any]] | None = None,
                  faces: list[dict[str, Any]] | None = None,
                  workers: int = BAND_WORKERS,
-                 fills: dict[str, np.ndarray] | None = None) -> np.ndarray:
+                 fills: dict[str, np.ndarray] | None = None,
+                 ca: tuple[float, float] | None = None,
+                 lens_data: LensData | None = None) -> np.ndarray:
     """`render` of a whole frame, graded in horizontal bands on `workers` threads.
 
     For a big render made once, the export: numpy runs a stage on one core, and
@@ -3254,12 +3314,12 @@ def render_bands(rgb: np.ndarray, edit: dict[str, Any] | None,
     skin smoothing, 1.8x to 1.9x for masks, a heavy grade or a film look.
     """
     e = normalize(edit)
+    if not optics_is_neutral(e, lens_data):
+        rgb = apply_optics(rgb, e, ca, lens_data)
     if is_neutral(e):
         return tones_mod.to_levels(rgb)
     h, w = rgb.shape[:2]
     kw = dict(meta=meta, auto=auto, src=src, luts=luts, faces=faces, fills=fills)
-    if not optics_is_neutral(e):
-        rgb = apply_optics(rgb, e)
     pad = int(math.ceil(effect_padding(e, float(max(h, w)), faces)))
     n = _band_count(e, h, pad, workers)
     if n < 2:
@@ -3345,6 +3405,16 @@ def _exposure_in_stops(old: float) -> float:
 _TONE_KEYS = ("contrast", "highlights", "shadows", "whites", "blacks")   # what process 4 changed
 
 
+def _at(e: dict[str, Any], pv: int) -> dict[str, Any]:
+    """A normalized edit said to be of process `pv`, its lens treated as it was: what
+    was cropped, masked and healed on a frame stays where it was put. One with
+    nothing in it has nothing to keep in place."""
+    used = uses_lens_data(e)
+    empty = is_empty(e)
+    e["pv"] = pv
+    return normalize(e) if empty else with_lens_data(e, used)
+
+
 def moved_up(edit: dict[str, Any] | None) -> dict[str, Any]:
     """An edit at the newest process that changes nothing set in it: from 2 when
     it has no film, from 3 when it has none of the tone sliders. For before
@@ -3355,7 +3425,7 @@ def moved_up(edit: dict[str, Any] | None) -> dict[str, Any]:
     if process_version(e) == 2 and all(a["film"] is None for a in parts):
         e["pv"] = 3
     if process_version(e) == 3 and not any(a[k] for a in parts for k in _TONE_KEYS):
-        e["pv"] = 4
+        e = _at(e, 4)
     return e
 
 
@@ -3376,8 +3446,7 @@ def upgrade(edit: dict[str, Any] | None) -> dict[str, Any]:
     # PROCESS_VERSION), so its film keeps its settings and takes the new ones
     # at their defaults, which `normalize` already filled in. Process 4's tone
     # sliders keep their numbers too: none of the old curves has an equivalent.
-    e["pv"] = PROCESS_VERSION
-    return normalize(e)
+    return _at(e, PROCESS_VERSION)
 
 
 # ----- white-balance picker -----------------------------------------------

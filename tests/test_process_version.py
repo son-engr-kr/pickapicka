@@ -117,7 +117,10 @@ def test_an_older_edit_moves_up_only_as_far_as_nothing_changes() -> None:
                      ({"pv": 3, "masks": layer(exposure=0.4)}, 4), ({"pv": 2, "masks": layer(film=film)}, 2)):
         up = editing.moved_up(edit)
         assert editing.process_version(up) == pv, edit
-        assert {**up, "pv": 0} == {**editing.normalize(edit), "pv": 0}
+        # Nor does it start using what the RAW says of its lens, which would move
+        # the frame under whatever was placed on it.
+        assert editing.uses_lens_data(up) == editing.uses_lens_data(edit) == False   # noqa: E712
+        assert {**up, "pv": 0, "lens": None} == {**editing.normalize(edit), "pv": 0}
 
 
 def test_a_preset_put_on_an_older_edit_speaks_todays_maths() -> None:

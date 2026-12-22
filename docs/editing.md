@@ -427,10 +427,29 @@ Two stages that fix the captured image rather than interpret it, and they run
   Transform panels are. Masks, repairs, the white-balance picker and red-eye
   are all placed on the corrected picture, which is the one on screen, so set
   these before the rest.
-- **Lens**: **distortion** (+ straightens barrel, − pincushion), **colour
-  fringing**, by hand as red/cyan and blue/yellow or estimated from the photo,
-  and **vignetting** with its midpoint. This vignetting is the correction that
-  makes a flat wall come out flat. The creative vignette under Effects is a
+- **A RAW is corrected as the camera corrects its own JPEG**, by itself, for
+  Sony, Fujifilm, Nikon Z, Panasonic, Olympus and OM System, and for a DNG that
+  says how (DJI, Leica, Pixel). Such a camera's lenses are designed for it: the
+  RAW holds the picture bent, dark in the corners and with coloured edges, and
+  beside it the numbers that undo that. **Correct as the camera does**, under
+  Lens, says what those are for this photo and turns it off. Nothing has to be
+  downloaded or looked up, and a lens nobody has measured is covered too.
+  - Canon's RAWs do not say it in a way anybody has worked out, a lens the body
+    does not know says nothing, and a JPEG has been corrected already. None of
+    these shows the switch.
+  - A Nikon's corners are lit as far as its Vignette control was set, so they
+    match the JPEG beside the RAW. A Sony's are lit in the RAW already.
+  - An edit made before this (process 1 to 3) stays uncorrected, since its crop,
+    layers and repairs were placed on the uncorrected picture, and **Update**
+    leaves it so. Turn the switch on to have it, then check those.
+  - A preset, and an edit added on top, leave each photo's switch as it was. A
+    whole edit copied over takes it along.
+  - The boxes round detected objects were found on the uncorrected picture, so
+    they can sit a percent or two off.
+- **Lens**, by hand and on top of that: **distortion** (+ straightens barrel, −
+  pincushion), **colour fringing**, as red/cyan and blue/yellow or estimated from
+  the photo, and **vignetting** with its midpoint. This vignetting is the
+  correction that makes a flat wall come out flat. The creative vignette under Effects is a
   separate thing, applied last. Distortion and fringing share one resampling
   pass, and the frame keeps its size: correcting barrel drops the outermost
   ring, and pincushion is scaled to fit rather than leaving black corners.
@@ -812,7 +831,8 @@ where noise actually lives, and negative texture can be brushed onto skin alone.
   sensibly instead of vanishing.
 - **Shooting info**: camera, lens, focal length, aperture, shutter and ISO are
   read once at scoring time and shown in the viewer — and available to the
-  watermark. RAW files get theirs from the embedded preview.
+  watermark. RAW files get theirs from the embedded preview, and the lens's name
+  from the maker's own tags where the preview has none.
 
 ## AI models
 
@@ -874,7 +894,8 @@ its licence and whether it is here.
   light, with colour, threshold, a ring and a stronger top end; the datasheet
   stocks come with it, their grain in the negative. Process 4 changed Contrast,
   Highlights, Shadows, Whites and Blacks, and renders a RAW from everything its
-  file holds; before it Highlights at -100 turned white to mid grey and Shadows at
+  file holds and with its lens undone as the camera would (see Lens and
+  perspective); before it Highlights at -100 turned white to mid grey and Shadows at
   +100 did the same to black. An edit that uses what a later process changed keeps
   the old maths and shows the badge. One that does not looks the same at either,
   so it shows none, and moves up by itself when film, a tone slider or a preset is

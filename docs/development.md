@@ -19,6 +19,9 @@ uv run python tests/test_segment.py      # automatic-mask segmentation
 uv run python tests/test_rangemask.py    # selection by tone and by colour
 uv run python tests/test_sharpening.py   # texture, dehaze, denoise, sharpen
 uv run python tests/test_lens.py         # distortion, CA, vignetting
+uv run pytest tests/test_tiff.py         # reading the tags of a RAW's TIFF
+uv run pytest tests/test_lensdata.py     # each maker's lens correction, read from its file
+uv run pytest tests/test_lens_correction.py  # a corrected RAW, the same in every view
 uv run python tests/test_lut.py          # .cube parsing and application
 uv run python tests/test_transform.py    # crop, straighten, perspective
 uv run python tests/test_geometry.py     # crop and straighten
@@ -63,6 +66,48 @@ They lean on properties rather than golden images: that a window of a render
 matches the same part of the whole render, that a neutral setting is a genuine
 no-op, that grain does not change size with the render resolution. Those are the
 things that broke in practice.
+
+## The makers' lens corrections
+
+`lensdata.py` reads the correction a RAW file carries. No maker documents its
+own, so each was checked against the JPEG the camera put inside the same RAW. A
+few hundred patches were found in both that JPEG and the plain decode, and where
+the correction puts them was compared with where the camera did. What was left
+over, as the median distance in percent of half the frame's diagonal (0.02 is
+about a pixel at 33 MP), over 32 files from 31 bodies:
+
+| Maker | Bodies | Left over |
+|---|---|---|
+| Sony | A7 IV, A7C II, A6400, RX100 VA, ZV-1 | 0.002 to 0.012 |
+| Nikon | Z 5, Z 6, Z 30, Z 50, Z fc | 0.002 to 0.014 |
+| Olympus, OM | E-M1, E-M10 III, TG-6, OM-1, OM-5 | 0.004 to 0.006 |
+| Panasonic | S5, G9, G100, LX100, TZ200 | 0.007 to 0.022 |
+| Fujifilm | X-T2, X-T30, X-T5, X100V, X-E4 | 0.010 to 0.033 |
+| Fujifilm | X-S10 | 0.077 |
+| DNG | DJI FC220, FC6310; Pixel 4a; Leica Q2 | 0.014 to 0.054 |
+| DNG | DJI FC7303 | 0.090 |
+
+The FC7303's JPEG is 1% tighter than its DNG asks for in the middle and the same
+at the corners; the file is followed. Canon (R, R5) and the iPhone 12 Pro have
+nothing that is read.
+
+Three things differ from darktable and RawTherapee, where the JPEGs said so:
+
+- **Sony's values run from the middle to the corner**, at i / (n - 1), and not
+  half a step further out. Over the 12 files with real distortion that leaves
+  0.026% against 0.036%, and it is closer in every one.
+- **Sony's shading table is not applied.** The camera has lit the corners in the
+  RAW already: RAW and JPEG are equally bright there, within 0.08 stops, where the
+  table asks for 0.74, and the RAW's photon noise grows towards the corners as a
+  multiplied signal's does.
+- **Fujifilm's knots are even in the radius squared**, and its table is read
+  before the zoom that fills the frame.
+
+A Nikon's light is scaled by the share its Vignette control gave the JPEG, which
+matches within 0.05 stops on a Z 6 and a Z fc and falls 0.2 short on a Z 50.
+
+The correction is one cubic pass over the frame, colour by colour where they part:
+about 0.13 s at 33 MP and 0.02 s on the preview, on an M5 Pro.
 
 ## Windows
 

@@ -89,8 +89,8 @@ peaking that measures edge steepness rather than contrast, a loupe, HDR bracket
 auto-merge, and subject and face grouping.
 → [docs/culling.md](docs/culling.md)
 
-**Editing**: AI denoise on the RAW itself, the full slider set plus a tone
-curve, up to 16 layers each built
+**Editing**: AI denoise on the RAW itself, a RAW's lens corrected the way its
+camera does it, the full slider set plus a tone curve, up to 16 layers each built
 from shapes that add, subtract and intersect, crop and straighten, defocus and
 motion and bloom and mosaic, film emulation built as a chain rather than a
 filter, watermarks from EXIF templates, presets that carry only the parts you

@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import numpy as np
 from PIL import Image
 
-from pickapicka import db, exifinfo, raw
+from pickapicka import db, exifinfo, lensdata, raw
 from pickapicka.scorer import pixel_size, run_scoring
 from pickapicka.server import EditPreviewPayload, OpenProjectPayload, create_app
 
@@ -42,6 +42,8 @@ def _fake_libraw(monkeypatch, reads: list[Path] | None = None) -> None:
     monkeypatch.setattr(raw, "read_capture_time", lambda path: None)
     monkeypatch.setattr(raw, "output_size", size)
     monkeypatch.setattr(exifinfo, "read_raw", lambda path: dict(exifinfo.EMPTY))
+    monkeypatch.setattr(exifinfo, "raw_lens", lambda path: "")
+    monkeypatch.setattr(lensdata, "of", lambda path: None)
 
 
 def _project(tmp_path: Path, monkeypatch) -> tuple[Path, Path]:

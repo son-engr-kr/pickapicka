@@ -38,6 +38,46 @@ def sensor(scene: np.ndarray, noise: float = 0.0, seed: int = 0) -> np.ndarray:
     return np.clip(read, -BLACK / (WHITE - BLACK), 1.0)
 
 
+_TYPES = {1: "B", 3: "H", 4: "I", 5: "I", 6: "b", 7: "B", 8: "h", 9: "i", 10: "i", 11: "f", 12: "d", 13: "I"}
+
+
+def directory(ifd: dict[int, tuple[int, object]], at: int = 8, order: str = "<") -> bytes:
+    """A TIFF directory that starts at `at`, with its values and the directories
+    under it behind it. A tag is its type and its values: numbers, bytes, or a
+    directory or a list of them, which become offsets."""
+    after = at + 2 + 12 * len(ifd) + 4
+    out, data = struct.pack(order + "H", len(ifd)), b""
+    for tag in sorted(ifd):
+        kind, value = ifd[tag]
+        if isinstance(value, dict):
+            value = [value]
+        if isinstance(value, list) and value and isinstance(value[0], dict):
+            offsets = []
+            for sub in value:
+                offsets.append(after + len(data))
+                data += directory(sub, after + len(data), order)
+            value = offsets
+        if isinstance(value, bytes):
+            body, count = value, len(value)
+        elif kind in (5, 10):
+            body = b"".join(struct.pack(f"{order}2{_TYPES[kind]}", int(round(v * 100000)), 100000) for v in value)
+            count = len(value)
+        else:
+            body, count = struct.pack(f"{order}{len(value)}{_TYPES[kind]}", *value), len(value)
+        if len(body) > 4:
+            field = struct.pack(order + "I", after + len(data))
+            data += body + b"\0" * (len(body) % 2)
+        else:
+            field = body.ljust(4, b"\0")
+        out += struct.pack(order + "HHI", tag, kind, count) + field
+    return out + b"\0" * 4 + data
+
+
+def tiff(ifd: dict[int, tuple[int, object]], order: str = "<", magic: bytes = b"") -> bytes:
+    """A TIFF's bytes, from its first directory."""
+    return (magic or (b"II*\0" if order == "<" else b"MM\0*")) + struct.pack(order + "I", 8) + directory(ifd, 8, order)
+
+
 def _tiff(entries: list[tuple[int, str, list | bytes]], pixels: bytes, path: Path) -> Path:
     codes = {"B": 1, "A": 2, "H": 3, "I": 4, "R": 5, "S": 10}
     entries = sorted(entries)

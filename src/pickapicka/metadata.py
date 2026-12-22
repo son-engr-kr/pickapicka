@@ -112,13 +112,15 @@ def build_exif(
     mode: MetadataMode,
     srgb: bool,
     rating: int = 0,
+    lens: str = "",
 ) -> bytes | None:
     """EXIF for an export of `size` (width, height), or None for `mode="none"`.
 
     `captured_at` is the capture time in EXIF's "YYYY:MM:DD HH:MM:SS" form, as
     `exifinfo` caches it. It fills DateTimeOriginal when the source has none,
     which is the case for Sony RAW, whose preview leaves the tag out; libraw
-    supplies it instead.
+    supplies it instead. `lens` fills the lens's name the same way, which most
+    makers leave out of a RAW's preview.
     """
     if mode == "none":
         return None
@@ -138,6 +140,8 @@ def build_exif(
                 out.get_ifd(ExifTags.IFD.GPSInfo).update(src_gps)
     if Base.DateTimeOriginal not in exif_ifd and captured_at:
         exif_ifd[Base.DateTimeOriginal] = captured_at
+    if Base.LensModel not in exif_ifd and lens:
+        exif_ifd[Base.LensModel] = lens
     if srgb:
         exif_ifd[Base.ColorSpace] = _SRGB
     out[Base.Software] = SOFTWARE
