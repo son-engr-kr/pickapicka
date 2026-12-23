@@ -372,6 +372,9 @@ def test_the_app_comes_back_on_its_own_port_after_quitting() -> None:
     connections the old one leaves in TIME_WAIT must not push it elsewhere."""
     from pickapicka.server import _pick_free_port
     listener = socket.socket()
+    # As asyncio sets it on the app's own. Linux only gives a port back when the
+    # socket that left it had this too; macOS asks it of the new one alone.
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     listener.bind(("127.0.0.1", 0))
     listener.listen()
     port = listener.getsockname()[1]
