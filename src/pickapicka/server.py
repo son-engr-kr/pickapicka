@@ -2848,11 +2848,13 @@ def _read_eyes(ctx: "AppContext") -> None:
         with ctx.save_lock:
             state["idx"] += 1
             last = state["idx"] == state["total"]
-            state["running"] = not last and ctx.data is data
-            if ctx.data is data and (last or state["idx"] % _EYES_SAVE_EVERY == 0):
-                db.save(ctx.db_path, data)
-            if last and ctx.data is data and shut[0]:
-                ctx.outside_rev += 1      # there is something for the window to show
+            try:
+                if ctx.data is data and (last or state["idx"] % _EYES_SAVE_EVERY == 0):
+                    db.save(ctx.db_path, data)
+                if last and ctx.data is data and shut[0]:
+                    ctx.outside_rev += 1      # there is something for the window to show
+            finally:
+                state["running"] = not last and ctx.data is data     # over once it is saved
 
     def begin() -> None:
         if not facemesh.is_ready():

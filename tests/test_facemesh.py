@@ -168,6 +168,17 @@ def test_every_face_is_looked_at_once_as_a_project_opens(proj, monkeypatch) -> N
     assert len(seen) == 2 and again.outside_rev == 0, "the one that is not there waits for another time"
 
 
+def test_it_is_over_only_once_what_was_seen_is_saved(proj, monkeypatch) -> None:
+    _watched(monkeypatch)
+    ctx = server.create_app().state.ctx
+    ctx.reads_eyes = True
+    save = db.save
+    monkeypatch.setattr(server.db, "save", lambda *a: (time.sleep(0.3), save(*a)))
+    ctx.load_project(proj)
+    _wait(lambda: not ctx.eyes_state["running"])
+    assert _stored(proj)["b.jpg"] == [SHUT] and ctx.outside_rev == 1
+
+
 def test_nothing_shut_is_no_news(proj, monkeypatch) -> None:
     monkeypatch.setattr(facemesh, "is_ready", lambda: True)
     monkeypatch.setattr(facemesh, "look", lambda rgb, boxes: [None for _ in boxes])
