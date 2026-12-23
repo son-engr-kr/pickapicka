@@ -1840,6 +1840,14 @@ def _project_cover(project_dir: Path, photos: list[dict[str, Any]]) -> str | Non
     return None
 
 
+def _decision_strip(photos: list[dict[str, Any]]) -> str:
+    """A project's decisions in shooting order, a letter a photo: p(ick),
+    v (review), r(eject), u(ndecided). The page draws it as a strip."""
+    order = sorted(photos, key=lambda p: (not p.get("captured_at"), p.get("captured_at") or "", p["rel_path"]))
+    letter = {"pick": "p", "review": "v", "reject": "r"}
+    return "".join(letter.get(p.get("decision"), "u") for p in order)
+
+
 class ModelMissing(RuntimeError):
     """An edit needs a model that is not downloaded here, or is switched off.
     Answered as a 409 that names it, for the page to offer the download."""
@@ -3889,7 +3897,7 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
                     "project_missing": True, "photos_exist": False,
                     "drive_missing": projects_mod.missing_drive(pdir),
                     "photos": 0, "decided": 0, "picks": 0, "scored_at": None,
-                    "opened_at": opened.get(str(pdir)), "cover": None}
+                    "opened_at": opened.get(str(pdir)), "cover": None, "strip": ""}
         try:
             data = db.load(pj)
         except Exception:
@@ -3912,6 +3920,7 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
             "scored_at": data.get("scored_at"),
             "opened_at": opened.get(str(pdir)),
             "cover": _project_cover(pdir, photos),
+            "strip": _decision_strip(photos),
             "photos_exist": Path(photo_root).is_dir(),
             "drive_missing": projects_mod.missing_drive(Path(photo_root)),
             "project_missing": False,

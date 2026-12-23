@@ -1,22 +1,28 @@
 # Projects and files
 
+![The start screen: the project opened last large, six others beside it, each with its line of decisions](images/start.jpg)
+
 - **Workspaces & projects**: pick a workspace folder, then create projects
-  inside it *by name* (DaVinci-Resolve style). The landing page lists the
-  projects in each workspace. On first launch it explains the workspace and
-  offers `Pickapicka-Projects` in your home folder; choosing a folder
-  that already holds photos gets a warning, since the workspace should be
-  separate from them. The new-project wizard counts the photos in the folder
-  you pick and stops you at a folder with none. Photos are referenced by path; if a photo folder
-  moves, the app offers to **re-link** it (matching by folder structure, then by
-  file name). A folder holding none of the photos is turned down with the old
-  place kept, and one holding only some asks before it is used. **Deleting a project never touches your photos**: it renames the
-  project folder to `<name>.deleted-<timestamp>` and hides it from the list —
-  decisions and edits stay inside, so renaming the folder back restores it.
+  inside it *by name* (DaVinci-Resolve style). The start screen shows the
+  projects of a workspace as pictures, the one opened last the largest, each
+  with its line of decisions (a tick a photo: green picked, amber to review,
+  red rejected, grey undecided), so what is half done stands out. On first
+  launch it explains the workspace and offers `Pickapicka-Projects` in your
+  home folder; choosing a folder that already holds photos gets a warning,
+  since the workspace should be separate from them. The new-project wizard
+  counts the photos in the folder you pick and stops you at a folder with none.
+  Photos are referenced by path; if a photo folder moves, the app offers to
+  **re-link** it (matching by folder structure, then by file name). A folder
+  holding none of the photos is turned down with the old place kept, and one
+  holding only some asks before it is used. **Deleting a project never touches
+  your photos**: it renames the project folder to `<name>.deleted-<timestamp>`
+  and hides it from the list. Decisions and edits stay inside, so renaming the
+  folder back restores it.
 - **A workspace is a plain folder** you choose; the app keeps nothing in it but
-  project folders, and the workspace list itself is in `state.json`.
-  **Merge into…** (Preferences → Workspaces) moves every project of a
-  workspace into another one, listed or a new folder, deleted ones too so they
-  can still be restored. A name already taken gets the old workspace's name added, as
+  project folders, and the workspace list itself is in `state.json`. **Merge
+  into…** (Preferences → Workspaces) moves every project of a workspace into
+  another one, listed or a new folder, deleted ones too so they can still be
+  restored. A name already taken gets the old workspace's name added, as
   `wedding (Old-Projects)`. The old workspace then leaves the list, and its
   folder is deleted only if nothing else is in it; a project that could not
   move (the open one, say) keeps it listed.
@@ -29,22 +35,22 @@
   projects across (the open one stays put until it is closed). A project kept
   with its photos is in every workspace's list; if its photo folder has moved,
   its card says so and clicking it asks where the folder went.
-- **Selecting projects** (the **Select** button above the list) moves the chosen
-  ones into their photo folders or into any workspace, or **merges** two or more into a new project over the folder
-  their photos have in common. Decisions, stars, labels and edits are carried
-  across by each photo's path (the most recent call wins where two projects
-  disagree), including onto a merged HDR result that is detected again and onto
-  a RAW that now takes the place of the JPEG a project had scored. Everything
-  else is scored again. Top-level folders under the common folder that belong
-  to none of them are left out, and so are the folders a project left out,
-  where the merged project can express that (the preview names the ones it
-  cannot). What any project detected (subjects, faces) is detected; a setting
-  they disagree on goes back to its default. Scenes by folder would make each
-  project one scene, so a merged project groups by time gap unless one of the
-  projects already covered the whole common folder. The preview shows how many
-  photos the merged project will have against the projects' total before
-  anything is written. People names are made again, and the original projects
-  are kept.
+- **Selecting projects** (the **Select** button above the list) moves the
+  chosen ones into their photo folders or into any workspace, or **merges** two
+  or more into a new project over the folder their photos have in common.
+  Decisions, stars, labels and edits are carried across by each photo's path
+  (the most recent call wins where two projects disagree), including onto a
+  merged HDR result that is detected again and onto a RAW that now takes the
+  place of the JPEG a project had scored. Everything else is scored again.
+  Top-level folders under the common folder that belong to none of them are
+  left out, and so are the folders a project left out, where the merged project
+  can express that (the preview names the ones it cannot). What any project
+  detected (subjects, faces) is detected; a setting they disagree on goes back
+  to its default. Scenes by folder would make each project one scene, so a
+  merged project groups by time gap unless one of the projects already covered
+  the whole common folder. The preview shows how many photos the merged project
+  will have against the projects' total before anything is written. People
+  names are made again, and the original projects are kept.
 - **Moving to another drive**: move the folders with Finder (or Explorer), then
   let the app catch up, all at once rather than a project at a time.
   - A **workspace** whose folder moved is flagged above the project list and
@@ -72,8 +78,8 @@
 - **See how it works**: an animated walk-through of the above, from the photo
   folder to the workspace, a project pointing at the photos, the work filling
   the project, and what deleting and exporting do. It plays on the first-launch
-  screen, and **See how it works** on the landing page or **What is a project?**
-  in the new-project wizard replays it.
+  screen, and **See how it works** in the start screen's workspace menu or
+  **What is a project?** in the new-project wizard replays it.
 
 ## Folder layouts
 
@@ -99,7 +105,7 @@ wedding-2025/
 ```
 
 ```
-# Project root with a JPEG subfolder (set "JPEG subfolder" under Advanced)
+# Project root with a JPEG subfolder (the wizard asks, see below)
 shoot/
   RAW/
   JPEG/
@@ -111,8 +117,9 @@ shoot/
 Supported extensions: `.jpg`, `.jpeg`, `.png` plus common RAW formats
 (`.cr2`/`.cr3`, `.nef`, `.arw`, `.raf`, `.rw2`, `.orf`, `.dng`, …),
 case-insensitive. When a shot has both a RAW and a same-named JPEG, the RAW is
-used. If your RAWs live in a separate `RAW/` tree, set the RAW subfolder under
-**Advanced** in the new-project wizard. Videos and sidecars are ignored.
+used. If the two live in separate trees, `RAW/` and `JPEG/` say, name them under
+**RAW and JPEG in separate folders** in the new-project wizard. Videos and
+sidecars are ignored.
 
 Two files with the same name in different subfolders of one scene (two camera
 bodies, or a counter that wrapped) are two photos. A RAW and a JPEG of the same

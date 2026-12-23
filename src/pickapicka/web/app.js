@@ -1,11 +1,13 @@
 "use strict";
 
 // ---------- layouts ----------
+// How many photos the grid shows at once, and the ways to lay each out. Which
+// one is used depends on the photos and the window: see gridShape.
 const LAYOUTS = {
-  1: { cols: 1, rows: 1 },
-  2: { cols: 2, rows: 1 },
-  4: { cols: 2, rows: 2 },
-  8: { cols: 4, rows: 2 },
+  1: [{ cols: 1, rows: 1 }],
+  2: [{ cols: 2, rows: 1 }, { cols: 1, rows: 2 }],
+  4: [{ cols: 2, rows: 2 }, { cols: 4, rows: 1 }, { cols: 1, rows: 4 }],
+  8: [{ cols: 4, rows: 2 }, { cols: 3, rows: 3 }, { cols: 2, rows: 4 }],
 };
 
 // ---------- state ----------
@@ -24,7 +26,9 @@ const state = {
   // frames see different people.
   sort: "time",
   personFilter: new Set(),  // person ids required (any-match)
-  filteredPhotos: [],
+  scenePhotos: [],          // the open scene, in the order the grid shows it
+  sceneShapes: [],          // and the shapes its photos have (shapesOf)
+  filteredPhotos: [],       // what the filters leave of it
   pageSize: 4,
   cursorIdx: 0,             // index into filteredPhotos (focused tile)
   // zoom: 0 is fit, otherwise the scale against the photo's own pixels (1 is
@@ -47,7 +51,7 @@ const state = {
   labelFilter: "",        // show photos with this colour label ("" = any)
 };
 
-// Mirror of hdr.DEFAULT_LOOK — the realtor-style starting point.
+// Mirror of hdr.DEFAULT_LOOK: the realtor-style starting point.
 const LOOK_DEFAULT = { shadows: 0.22, brightness: 1.05, clarity: 1.6, saturation: 1.15, sharpen: 0.45 };
 
 // Editor: the pro adjustment set, grouped. Drives slider render/reset/sync and
@@ -68,7 +72,7 @@ const EDIT_SCHEMA = {
     { k: "gamma",      label: "Gamma",       min: -100, max: 100, step: 1,    fmt: 0,
       hint: "Brightens (+) or darkens (\u2212) the midtones while black and white stay put. +100 is a gamma of 2.0, \u2212100 of 0.5." },
   ]},
-  color: { title: "Color", fields: [
+  color: { title: "Colour", fields: [
     { k: "temp",       label: "Temperature", min: -100, max: 100, step: 1, fmt: 0 },
     { k: "tint",       label: "Tint",        min: -100, max: 100, step: 1, fmt: 0 },
     { k: "vibrance",   label: "Vibrance",    min: -100, max: 100, step: 1, fmt: 0 },
@@ -76,7 +80,7 @@ const EDIT_SCHEMA = {
     { k: "clean",      label: "Clean",       min: 0,    max: 100, step: 1, fmt: 0,
       hint: "Takes each colour's opposite out of it: the yellow from a muddy sky, the red from dull water, the magenta from olive leaves. The colour itself stays where it is, so nothing clips; it darkens a little, most in a blue sky. Greys are left alone." },
   ]},
-  detail: { title: "Detail & Effects", fields: [
+  detail: { title: "Detail & effects", fields: [
     { k: "texture",    label: "Texture",     min: -100, max: 100, step: 1, fmt: 0,
       hint: "The finest detail only. Negative smooths skin without flattening the face; positive finds fabric and bark." },
     { k: "clarity",    label: "Clarity",     min: -100, max: 100, step: 1, fmt: 0 },
@@ -95,7 +99,7 @@ const EDIT_SCHEMA = {
     { k: "sharpen_detail",  label: "\u00b7 detail",  min: 0, max: 100, step: 1, fmt: 0,
       hint: "How much of the finest structure comes up with it. High also brings up noise." },
     { k: "sharpen_masking", label: "\u00b7 masking", min: 0, max: 100, step: 1, fmt: 0,
-      hint: "Hold sharpening off flat areas \u2014 skies and skin keep their noise unamplified." },
+      hint: "Hold sharpening off flat areas such as skies and skin, whose noise is then not sharpened." },
     { k: "vignette",   label: "Vignette",    min: -100, max: 100, step: 1, fmt: 0,
       hint: "A look: \u2212 darkens the corners of the crop. To take out a vignette the photo already has, use Remove vignetting in Geometry, under Lens & perspective." },
   ]},
@@ -103,11 +107,11 @@ const EDIT_SCHEMA = {
     { k: "blur",         label: "Defocus",   min: 0,    max: 100, step: 1, fmt: 0,
       hint: "Disc-shaped lens blur. Put it on an inverted radial mask for fake shallow depth of field." },
     { k: "motion",       label: "Motion",    min: 0,    max: 100, step: 1, fmt: 0,
-      hint: "Directional smear — mask the car out of it to fake a panned shot." },
+      hint: "Directional smear. Mask the car out of it to fake a panned shot." },
     { k: "motion_angle", label: "· angle",   min: -180, max: 180, step: 1, fmt: 0,
       hint: "Direction of the motion blur, in degrees. 0 is horizontal." },
     { k: "glow",         label: "Glow",      min: 0,    max: 100, step: 1, fmt: 0,
-      hint: "Bloom off the highlights — headlights, neon, low sun." },
+      hint: "Bloom off the highlights: headlights, neon, low sun." },
     { k: "burn",         label: "Burn",      min: 0,    max: 100, step: 1, fmt: 0,
       hint: "A light leak, as on film that saw light. Paint it with a brush layer: red where it is faint, orange, then yellow white where it is strongest, with a haze past the stroke. On the whole photo it comes in from the two short edges, as film leaks between frames." },
     { k: "burn_color",   label: "\u00b7 colour", min: -100, max: 100, step: 1, fmt: 0,
@@ -142,10 +146,10 @@ const PROCESS_VERSION = 4;
 // try something else, bring the first one back.
 const EDIT_SLOTS = 6;
 const CURVE_IDENTITY = [[0, 0], [1, 1]];
-// Mirrors editing.CURVE_KEYS. The master runs first — it says how bright a tone
-// is — and the three channel curves then say what colour it takes there.
+// Mirrors editing.CURVE_KEYS. The master runs first (it says how bright a tone
+// is) and the three channel curves then say what colour it takes there.
 const CURVE_CHANNELS = [
-  { k: "curve",   label: "RGB", tint: null },      // null: use the UI accent
+  { k: "curve",   label: "RGB", tint: "#f2f2f2" },
   { k: "curve_r", label: "R",   tint: "#e35d5d" },
   { k: "curve_g", label: "G",   tint: "#5fbf6a" },
   { k: "curve_b", label: "B",   tint: "#5b8ee6" },
@@ -275,7 +279,7 @@ function canonFilm(f) {
     .filter((k) => k !== "stock").map((k) => f[k]));
 }
 // Mirrors editing.normalize_hsl: values at neutral are dropped, an empty band
-// is dropped, and an empty mixer is null — so a band the user opened and left
+// is dropped, and an empty mixer is null, so a band the user opened and left
 // alone never counts as an edit.
 function canonHsl(h) {
   if (!h) return "";
@@ -525,7 +529,7 @@ function opInfo(k) { return PART_OPS.find((o) => o.k === k) || PART_OPS[0]; }
 
 const rnd4 = (v) => Math.round((Number(v) || 0) * 1e4) / 1e4;
 
-// A stable string form used only to answer "is this dirty?" — the server may
+// A stable string form used only to answer "is this dirty?"; the server may
 // round values on the way back, so compare at the precision both sides keep.
 function canonMasks(masks) {
   const list = persistableMasks(masks);
@@ -570,7 +574,7 @@ function canonShape(s) {
 }
 
 function maskAdjNeutral(m) {
-  // Against EDIT_NEUTRAL, not against zero — mirrors editing._adj_is_neutral,
+  // Against EDIT_NEUTRAL, not against zero: mirrors editing._adj_is_neutral,
   // and the reason is the same: sharpen_radius is neutral at its midpoint.
   return [...MASK_LOCAL_KEYS].every(
     (k) => Math.abs((Number(m.adj[k]) || 0) - (EDIT_NEUTRAL[k] ?? 0)) < 1e-4)
@@ -617,6 +621,11 @@ const ICONS = {
   trash: "M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v5M14 11v5",
   more: "M12 6.5h.01M12 12h.01M12 17.5h.01",
   info: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 11v5.5M12 7.5h.01",
+  help: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM9.5 9.6a2.6 2.6 0 1 1 3.7 2.4c-.8.4-1.2.9-1.2 1.8M12 16.7h.01",
+  panel: "M4 5h16v14H4zM15 5v14",
+  compare: "M4 5h7v14H4zM13 5h7v14h-7z",
+  maybe: "M8.6 9a3.5 3.5 0 1 1 4.9 3.2c-1 .5-1.5 1.2-1.5 2.4M12 18.2h.01",
+  level: "M3 16.5 21 7.5M3 12h3.5M17.5 12H21",
   left: "M15 18 9 12l6-6",
   right: "M9 6l6 6-6 6",
   person: "M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z",
@@ -638,6 +647,7 @@ const ICONS = {
   warning: "M12 3 2 20h20zM12 9v5M12 17.5h.01",
   check: "M20 6 9 17l-5-5",
   layers: "M12 3 3 7.5l9 4.5 9-4.5L12 3zM3 12l9 4.5 9-4.5M3 16.5l9 4.5 9-4.5",
+  filter: "M4 5h16l-6.3 7.4V18l-3.4 2v-7.6z",
   sliders: "M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"
     + "M15 4v4M9 10v4M17 16v4",
   heal: "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18M12 8v8M8 12h8",
@@ -713,6 +723,12 @@ const SHORTCUT_TIPS = {
   "#next-page": ["Next page", "]"],
   "#peak-btn": ["Highlight what is actually in focus", "K"],
   "#boxes-btn": ["Show detected subject boxes", "B"],
+  "#compare-btn": ["Compare the selected photos, or this one and the next, side by side", "C"],
+  "#inspector-btn": ["Photo info", "I"],
+  "#more-btn": ["Brackets, folders, re-scoring, and actions on the whole scene", null],
+  "#tour-main-btn": ["Keyboard shortcuts and the guided tour", "?"],
+  "#prefs-btn": ["Preferences", null],
+  ".quit-btn": ["Quit Pickapicka", null],
   "#hdr-btn": ["Review and fix auto-detected HDR brackets", null],
   "#rescore-btn": ["Choose what to detect and re-score. Keeps decisions", null],
   "#folders-btn": ["Which folders of the shoot belong to the project", null],
@@ -731,6 +747,7 @@ const SHORTCUT_TIPS = {
   "#modal-edit": ["Edit this photo", "E"],
   "#modal-compare": ["The original: an HDR merge's 0 EV frame, or the photo before its edit. Hold the key to look, or tap it to stay", "C"],
   "#modal-loupe": ["Magnify under the cursor to check detail", "L"],
+  "#modal-level": ["Straighten: drag along a line that should be level or upright", "S"],
   // editor
   "#edit-modal-close": ["Close the editor", "Esc"],
   "#edit-prev": ["Previous photo", "←"],
@@ -744,10 +761,10 @@ const SHORTCUT_TIPS = {
   "#guide-open": ["Step-by-step editing guides", null],
   "#preset-open": ["Presets: apply one, or save this edit as one", null],
   "#edit-like-last": ["The edit of the last photo you saved, matched to this one's light", "L"],
-  "#wb-pick": ["White balance — click something that should be grey", null],
+  "#wb-pick": ["White balance: click something that should be grey", null],
   "#point-pick": ["Pick a colour off the photo to move it, and only it", null],
   "#wb-reset": ["Zero Temperature and Tint", null],
-  "#crop-tool": ["Crop — drag a box on the photo", null],
+  "#crop-tool": ["Crop: drag a box on the photo", null],
   "#crop-reset": ["Back to the whole frame, level", null],
   "#crop-tilt": ["Straighten. Positive levels a horizon drooping to the right", null],
   "#mask-new": ["A new layer; add its shapes below", "N"],
@@ -778,6 +795,14 @@ function initTooltips() {
       el.setAttribute("aria-label", key ? `${text} (${key})` : text);
     });
   }
+  // A button that is only an icon has to say what it is at once, so its title
+  // becomes a hint of the same kind. The key is in brackets at its end.
+  document.querySelectorAll("button.icon-only[title]").forEach((el) => {
+    const [, text, key] = el.title.match(/^(.*?)(?: \((\S+)\))?$/);
+    if (text === "Esc") { el.dataset.tip = "Close"; el.dataset.key = "Esc"; }
+    else { el.dataset.tip = text; if (key) el.dataset.key = key; }
+    el.removeAttribute("title");
+  });
 
   const show = (el) => {
     tip.innerHTML = escapeHtml(el.dataset.tip) +
@@ -931,10 +956,7 @@ function saveMarks(photo, marks) {
       body: JSON.stringify({ rel_paths: [photo.rel_path], ...marks }),
     });
     if (!res.ok) throw new Error(`mark failed: ${res.status}`);
-  }).catch((err) => {
-    alert(`Saving a star or label failed (${err.message}). The project will reload.`);
-    location.reload();
-  });
+  }).catch((err) => saveFailed("star or label", err));
 }
 
 // The mark a key stands for, or undefined for any other key.
@@ -958,7 +980,7 @@ function peakLayerHtml(p) {
 }
 
 // Boxes are drawn as percentages of the photo, inside a layer that reproduces
-// the object-fit: contain rect via aspect-ratio — no measuring, and it stays
+// the object-fit: contain rect via aspect-ratio: no measuring, and it stays
 // aligned through every resize.
 // A detection box is stored against the original frame, because that is the
 // frame the detector saw. Once a photo is cropped or straightened the thumbnail
@@ -1002,8 +1024,8 @@ function boxLayerHtml(p) {
   }).join("");
   if (!boxes) return "";
   // The layer reproduces the object-fit: contain rect via aspect-ratio, so it
-  // has to be the aspect of what is *shown* — the cropped frame, when there is
-  // one — rather than the original's.
+  // has to be the aspect of what is *shown* (the cropped frame, when there is
+  // one) rather than the original's.
   const ar = p.geom ? `${p.geom.w}/${p.geom.h}` : `${p.width}/${p.height}`;
   return `<span class="box-layer" style="aspect-ratio:${ar}">${boxes}</span>`;
 }
@@ -1025,12 +1047,51 @@ function prunePersonFilter() {
     if (!person || person.excluded) state.personFilter.delete(id);
   }
 }
-// The grid scrolls by row, and a "page" is a screenful: `pageSize` photos,
-// LAYOUTS' rows of its columns. These read where the grid is scrolled to.
+// The grid scrolls by row, and a "page" is a screenful: gridShape's rows of its
+// columns. These read where the grid is scrolled to.
 const GRID_PAD = 10, GRID_GAP = 10;
+const TILE_FOOT = 37;   // what stands under a photo: the decision line and the name
+
+// The layout that shows this scene's photos largest in this window. A wide
+// window full of landscapes wants 3 by 3 where one of portraits wants 4 by 2.
+// The whole scene counts, not what a filter leaves, so filtering never moves
+// the photos about. A later layout has to be clearly better to be taken.
+function gridShape(count = state.pageSize) {
+  const all = LAYOUTS[count], grid = $("#grid");
+  const w = grid.clientWidth - 2 * GRID_PAD, h = grid.clientHeight - 2 * GRID_PAD;
+  const area = (L) => {
+    const cw = (w - GRID_GAP * (L.cols - 1)) / L.cols;
+    const ch = (h - GRID_GAP * (L.rows - 1)) / L.rows - TILE_FOOT;
+    let sum = 0;
+    for (const [ar, n] of state.sceneShapes) {
+      const pw = Math.min(cw, ch * ar);
+      sum += n * pw * pw / ar;
+    }
+    return sum;
+  };
+  let best = all[0], most = area(best);
+  for (const L of all.slice(1)) {
+    const a = area(L);
+    if (a > most * 1.08) { best = L; most = a; }
+  }
+  return best;
+}
+
+// Width over height of the photos in the scene, to the nearest tenth, and how
+// many have each: [[1.5, 40], [0.7, 12]].
+function shapesOf(photos) {
+  const by = new Map();
+  for (const p of photos) {
+    const w = p.geom ? p.geom.w : p.width, h = p.geom ? p.geom.h : p.height;
+    if (!w || !h) continue;
+    const ar = Math.max(0.1, Math.round(10 * w / h) / 10);
+    by.set(ar, (by.get(ar) || 0) + 1);
+  }
+  return [...by];
+}
 
 function gridGeom() {
-  const L = LAYOUTS[state.pageSize];
+  const L = gridShape();
   const h = $("#grid").clientHeight;
   const rowH = Math.max(120, (h - 2 * GRID_PAD - GRID_GAP * (L.rows - 1)) / L.rows);
   const totalRows = Math.ceil(state.filteredPhotos.length / L.cols);
@@ -1044,8 +1105,8 @@ function topRow() {
   return Math.min(g.maxTop, Math.max(0, Math.round($("#grid").scrollTop / g.step)));
 }
 
-const pageIdx = () => Math.floor(topRow() / LAYOUTS[state.pageSize].rows);
-const pageCount = () => Math.max(1, Math.ceil(gridGeom().totalRows / LAYOUTS[state.pageSize].rows));
+const pageIdx = () => Math.floor(topRow() / gridGeom().rows);
+const pageCount = () => Math.max(1, Math.ceil(gridGeom().totalRows / gridGeom().rows));
 const visiblePhotos = () => {
   const g = gridGeom(), start = topRow() * g.cols;
   return state.filteredPhotos.slice(start, start + g.rows * g.cols);
@@ -1113,18 +1174,61 @@ async function postDecision(rel_path, decision) {
   return res.json();
 }
 
+// ---------- decision strips ----------
+// The app's one picture of progress: photos in order, a tick each, in the colour
+// of what was decided. Neighbours decided alike are drawn as one shape, so a
+// strip of thousands of photos is a few hundred at most; where there is room, a
+// pixel between them keeps each one countable.
+const STRIP_LETTER = { pick: "p", review: "v", reject: "r" };
+const stripLetters = (photos) => photos.map((p) => STRIP_LETTER[p.decision] || "u").join("");
+
+// `width` is about how wide it will be drawn. A capital letter is a photo that
+// is not shown now, and is drawn faint.
+function stripSvg(letters, width) {
+  const n = letters.length, each = width / n;
+  const gap = each >= 4 ? 1 / each : 0;
+  const paths = {};
+  for (let i = 0, j; i < n; i = j) {
+    j = i + 1;
+    if (!gap) while (j < n && letters[j] === letters[i]) j += 1;
+    paths[letters[i]] = (paths[letters[i]] || "") + `M${i} 0H${(j - gap).toFixed(3)}V1H${i}z`;
+  }
+  return `<svg class="strip" viewBox="0 0 ${Math.max(1, n)} 1" preserveAspectRatio="none" aria-hidden="true">`
+    + Object.entries(paths).map(([c, d]) =>
+      `<path class="${c.toLowerCase()}${c === c.toLowerCase() ? "" : " out"}" d="${d}"/>`).join("") + "</svg>";
+}
+
 // ---------- rendering: sidebar ----------
+// What a folded section holds: how many it is narrowed to, else how many there are.
+const foldNow = (chosen, all) => (chosen ? `${chosen} chosen` : all || "");
+
+// The folding sections beside the photos stay as they were left.
+function bindFolds() {
+  $$("#sidebar details[id], #inspector details[id]").forEach((d) => {
+    const key = `pcls.fold.${d.id}`;
+    let was = null;
+    try { was = localStorage.getItem(key); } catch { /* private window */ }
+    if (was !== null) d.open = was === "1";
+    d.addEventListener("toggle", () => {
+      try { localStorage.setItem(key, d.open ? "1" : "0"); } catch { /* private window */ }
+    });
+  });
+}
+
 function renderPeopleChips() {
   const wrap = $("#people-chips");
   wrap.innerHTML = "";
+  $("#people-now").textContent = foldNow(state.personFilter.size, state.people.filter((p) => !p.excluded).length);
+  $("#people-cluster-btn").textContent = state.people.length ? "Group again" : "Group faces";
+  $("#people-manage-btn").classList.toggle("hidden", !state.people.length);
   if (!state.people.length) {
     const empty = document.createElement("div");
     empty.id = "people-empty";
     // Saying "click group" to a project that is not looking for faces would send
     // someone round a loop that cannot produce anything.
     empty.textContent = state.subjects.detect_faces === false
-      ? "Not looking for faces in this project. Use rescore to change that."
-      : "No people yet — press group.";
+      ? "Not looking for faces in this project. Re-score… in the More menu changes that."
+      : "Nobody yet. Grouping puts one person's faces together, over every scene.";
     wrap.appendChild(empty);
     return;
   }
@@ -1132,7 +1236,7 @@ function renderPeopleChips() {
   if (!visible.length) {
     const empty = document.createElement("div");
     empty.id = "people-empty";
-    empty.textContent = "All clusters excluded — open the People settings to restore.";
+    empty.textContent = "Everybody is excluded. Names and order… brings them back.";
     wrap.appendChild(empty);
     return;
   }
@@ -1141,10 +1245,9 @@ function renderPeopleChips() {
   for (const person of sorted) {
     const chip = document.createElement("button");
     chip.className = "person-chip" + (state.personFilter.has(person.id) ? " active" : "");
-    chip.title = `Toggle filter: only photos containing ${person.label}`;
+    chip.title = `Only photos with ${person.label}`;
     chip.innerHTML = `
       <img src="/face/${enc(person.ref.rel_path)}?idx=${person.ref.face_idx}" alt="" />
-      <span class="pri">#${person.priority}</span>
       <span class="lbl">${escapeHtml(person.label)}</span>
       <span class="cnt">${person.count}</span>`;
     chip.addEventListener("click", () => {
@@ -1174,15 +1277,19 @@ function renderSubjectPanel() {
   const on = (s.classes || []).length > 0;
   // The panel stays put even with detection off, because its cog is the only
   // way to turn detection on: hiding the section hid the switch along with it,
-  // so a project created as "just photos" — the wizard's default — had no way
+  // so a project created as "just photos" (the wizard's default) had no way
   // to ever start detecting anything. The boxes button does go, having nothing
   // to draw.
   section.classList.remove("hidden");
   $("#boxes-btn").classList.toggle("hidden", !on);
+  $("#subject-settings-btn").classList.toggle("hidden", !(s.vehicles || []).length);
+  $("#subject-now").textContent = on
+    ? foldNow(state.subjectClassFilter.size + state.subjectGroupFilter.size, (s.classes || []).filter((c) => (s.counts || {})[c]).length)
+    : "off";
   if (!on) {
     $("#subject-classes").innerHTML =
-      `<div class="subject-empty">Off. To detect cars, pets or anything else, ` +
-      `use <b>rescore</b>.</div>`;
+      `<div class="subject-empty">To find cars, pets or anything else, ` +
+      `use <b>Re-score…</b> in the More menu.</div>`;
     $("#subject-groups").innerHTML = "";
     return;
   }
@@ -1207,7 +1314,7 @@ function renderSubjectPanel() {
         `<img loading="lazy" src="/subject/${enc(v.ref.rel_path)}?idx=${v.ref.obj_idx}" alt="" />` +
         `<span class="lbl">${escapeHtml(v.label)}</span>` +
         `<span class="cnt">${v.count}</span></button>`).join("")
-    : `<div class="subject-empty">No groups yet — press group.</div>`;
+    : `<div class="subject-empty">No look-alike groups. Group again, under People, makes them.</div>`;
   groupWrap.querySelectorAll("[data-group]").forEach((b) =>
     b.addEventListener("click", () => toggleSubjectFilter(state.subjectGroupFilter, b.dataset.group)));
 }
@@ -1246,7 +1353,7 @@ function setPeakLevel(level) {
 
 // ---------- viewer loupe ----------
 // Culling is mostly "is this one actually sharp?", and the viewer shows the
-// photo fitted — i.e. downscaled past the point where that is answerable. The
+// photo fitted, i.e. downscaled past the point where that is answerable. The
 // loupe samples the loaded image at its own resolution, so you get real pixels
 // without leaving the frame or waiting for a round trip.
 const LOUPE_SIZE = 300;              // css px of the magnified panel
@@ -1297,7 +1404,7 @@ function hideLoupe() {
 }
 
 // Where the panel goes, and how big. A fitted photo usually leaves a letterbox
-// band; using it — sized to fit — keeps the loupe entirely off the picture,
+// band; using it, sized to fit, keeps the loupe entirely off the picture,
 // which is the whole point of parking it instead of following the cursor.
 // Only when there is no usable band does it overlay a corner, and then it
 // dodges to the opposite side rather than sit under the pointer.
@@ -1588,7 +1695,7 @@ const subjectEdit = { classes: new Set(), search: "" };
 
 // The re-score dialog owns *what to detect*, because changing it means
 // re-scoring anyway. It used to live in a settings panel that was itself hidden
-// on projects which had never detected anything — so a car shoot created as
+// on projects which had never detected anything, so a car shoot created as
 // "just photos" had no way in at all.
 function openRescoreModal() {
   subjectEdit.classes = new Set(state.subjects.classes || []);
@@ -1813,8 +1920,9 @@ async function foldersGo() {
   const { out, back } = folderChanges();
   if (out.length || back.length) {
     const marked = out.reduce((n, r) => n + r.marked, 0);
-    if (marked && !confirm(`${plural(marked, "photo")} you have marked or edited will leave the project, `
-        + "and their marks with them. Continue?")) return;
+    if (marked && !(await sure(`Leave out ${plural(marked, "photo")} you worked on?`,
+        "They are marked or edited. They leave the project, and their marks and edits with them.",
+        "Leave them out", { danger: true }))) return;
     const ignored = [...foldersEdit.include].filter(([, inc]) => !inc).map(([name]) => name);
     const res = await fetch("/api/folders", {
       method: "POST",
@@ -1865,7 +1973,7 @@ async function rescoreAsIs() {
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    alert("Re-score failed: " + errText(err, res));
+    tell("The re-score did not start", errText(err, res));
     return;
   }
   startScoreProgress("rescore");
@@ -1972,7 +2080,7 @@ async function addNewPhotos() {
   const res = await fetch("/api/photos/add", { method: "POST" });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    alert("Could not add the new photos: " + errText(err, res));
+    tell("The new photos were not added", errText(err, res));
     return;
   }
   startScoreProgress("rescore");
@@ -1987,13 +2095,14 @@ async function dropMissing() {
   const n = state.missing.size;
   if (!n) return true;
   const marked = changes.missingMarked;
-  if (!confirm(`Take ${plural(n, "photo")} whose original${n === 1 ? " is" : "s are"} gone out of the project?`
-      + (marked ? `\n\n${marked} of them ${marked === 1 ? "has" : "have"} marks or edits, which go with ${marked === 1 ? "it" : "them"}.` : "")
-      + "\n\nNothing on disk is touched.")) return false;
+  if (!(await sure(`Take ${plural(n, "photo")} out of the project?`,
+      `The original${n === 1 ? " is" : "s are"} gone from disk.`
+      + (marked ? ` ${marked} of them ${marked === 1 ? "has" : "have"} marks or edits, which go with ${marked === 1 ? "it" : "them"}.` : "")
+      + "\n\nNothing on disk is touched.", "Take out", { danger: true }))) return false;
   const out = await postJSON("/api/photos/drop", { rel_paths: [...state.missing] });
   await reloadAfterFolders();
   await checkChanges({ force: true });
-  if (out.kept) alert(`${plural(out.kept, "photo")} came back on disk meanwhile and ${out.kept === 1 ? "was" : "were"} kept.`);
+  if (out.kept) tell(`${pluralPhrase(out.kept, "photo was", "photos were")} kept`, "Back on disk meanwhile.");
   return true;
 }
 
@@ -2010,37 +2119,33 @@ function renderSidebar() {
   const scrolled = list.scrollTop;
   list.innerHTML = "";
   const previews = scenePreviewsOn();
-  let totalPick = 0, totalReview = 0, totalReject = 0, totalUndecided = 0;
+  let totalPick = 0, totalUndecided = 0, shoot = "";
   for (const scene of state.sceneOrder) {
     const photos = state.byScene.get(scene);
     const counts = { pick: 0, review: 0, reject: 0, undecided: 0 };
     for (const p of photos) counts[p.decision || "undecided"]++;
-    totalPick += counts.pick; totalReview += counts.review;
-    totalReject += counts.reject; totalUndecided += counts.undecided;
+    totalPick += counts.pick; totalUndecided += counts.undecided;
 
     const li = document.createElement("li");
     li.className = "scene-item" + (state.selectedScene === scene ? " active" : "");
-    const n = photos.length;
     const left = counts.undecided;
-    const picks = counts.pick ? ` · ${plural(counts.pick, "pick")}` : "";
+    const letters = stripLetters(photos.slice().sort(byCaptureTime));
+    shoot += letters;
+    li.title = `${sceneLabel(scene)}: ${plural(photos.length, "photo")}. ${plural(counts.pick, "pick")}, `
+      + `${counts.review} to review, ${plural(counts.reject, "reject")}, ${left} undecided`;
     li.innerHTML = `
-      <span class="name">${escapeHtml(scene)}</span>
-      <span class="stats">${left ? `${left} of ${n} left` : `All ${n} decided`}${picks}</span>
-      <span class="bar">
-        <span class="b-pick" style="width:${100*counts.pick/n}%"></span>
-        <span class="b-review" style="width:${100*counts.review/n}%"></span>
-        <span class="b-reject" style="width:${100*counts.reject/n}%"></span>
-      </span>`;
-    if (previews) li.querySelector(".stats").after(scenePreviewEl(scene, photos));
+      <span class="name">${escapeHtml(sceneLabel(scene))}</span>
+      <span class="scene-line">${stripSvg(letters, 180)}
+        <span class="stats${left ? " left" : ""}">${left ? `${left} left` : plural(counts.pick, "pick")}</span></span>`;
+    if (previews) li.querySelector(".name").after(scenePreviewEl(scene, photos));
     li.addEventListener("click", () => selectScene(scene));
     list.appendChild(li);
   }
   list.scrollTop = scrolled;
   const total = state.photos.length;
   const decided = total - totalUndecided;
-  $("#overall-progress").textContent =
-    `${decided} of ${plural(total, "photo")} decided (${total ? Math.round(100 * decided / total) : 0}%)`
-    + (totalPick ? ` · ${plural(totalPick, "pick")}` : "");
+  $("#overall-progress").innerHTML = `<span>${decided} of ${total} decided</span><span>${plural(totalPick, "pick")}</span>`;
+  $("#project-strip").innerHTML = stripSvg(shoot, 232);
 }
 
 // ---------- scene previews ----------
@@ -2120,6 +2225,11 @@ function scenePreviewEl(scene, photos) {
 }
 
 // ---------- rendering: main ----------
+// Photos straight in the project's folder are in the scene "(none)".
+function sceneLabel(scene) {
+  return scene !== "(none)" ? scene : state.sceneOrder.length > 1 ? "Loose photos" : "All photos";
+}
+
 function selectScene(scene) {
   state.selectedScene = scene;
   state.cursorIdx = 0;
@@ -2148,21 +2258,25 @@ function byCaptureTime(a, b) {
 }
 
 function recomputeFilter() {
-  if (!state.selectedScene) { state.filteredPhotos = []; return; }
+  if (!state.selectedScene) {
+    state.scenePhotos = []; state.sceneShapes = []; state.filteredPhotos = [];
+    return;
+  }
   const photos = state.byScene.get(state.selectedScene) || [];
   const people = state.sort === "people" && state.peopleById.size > 0;
   // Photos are stored in file name order, which is not shooting order once a
   // counter rolls over or two cameras share a scene. They run by capture time
   // (within a person's priority, when sorting by people); those without one go
   // last, by name.
-  const arr = photos.filter(matchesFilter).sort((a, b) => {
+  state.scenePhotos = photos.slice().sort((a, b) => {
     if (people) {
       const pa = bestPriority(a), pb = bestPriority(b);
       if (pa !== pb) return pa - pb;
     }
     return byCaptureTime(a, b);
   });
-  state.filteredPhotos = arr;
+  state.sceneShapes = shapesOf(state.scenePhotos);
+  state.filteredPhotos = state.scenePhotos.filter(matchesFilter);
   if (state.cursorIdx >= state.filteredPhotos.length) {
     state.cursorIdx = Math.max(0, state.filteredPhotos.length - 1);
   }
@@ -2183,11 +2297,7 @@ function renderMain() {
 }
 
 function applyLayoutCSS() {
-  const L = LAYOUTS[state.pageSize];
-  const grid = $("#grid");
-  grid.style.setProperty("--cols", L.cols);
-  grid.style.setProperty("--rows", L.rows);
-  grid.dataset.per = state.pageSize;   // for styles that depend on tile size
+  $("#grid").dataset.per = state.pageSize;   // for styles that depend on tile size
 }
 
 function renderHeader() {
@@ -2196,16 +2306,18 @@ function renderHeader() {
     ? (state.byScene.get(state.selectedScene) || []) : [];
   const sceneTotal = scenePhotos.length;
   const sceneUndecided = scenePhotos.reduce((n, p) => n + (p.decision == null ? 1 : 0), 0);
-  $("#scene-title").textContent = state.selectedScene || "Select a scene";
+  $("#scene-title").textContent = state.selectedScene ? sceneLabel(state.selectedScene) : "Select a scene";
   // Progress through the scene first; how much of it the filter shows only
   // when it hides some.
   $("#scene-stats").textContent = !state.selectedScene ? ""
-    : `${sceneTotal - sceneUndecided} of ${plural(sceneTotal, "photo")} decided`
-      + (total < sceneTotal ? ` · ${total} shown` : "");
+    : `${sceneTotal - sceneUndecided} of ${sceneTotal} decided`
+      + (total < sceneTotal ? `, ${total} shown` : "");
   const g = gridGeom(), top = topRow();
   $("#page-indicator").textContent = total
-    ? `${top * g.cols + 1}–${Math.min(total, (top + g.rows) * g.cols)} of ${total}`
-    : "—";
+    ? `${top * g.cols + 1}–${Math.min(total, (top + g.rows) * g.cols)} of ${total}` : "";
+  const most = gridShape(8);   // nine, when three rows of three show them larger
+  $('#cols-toggle [data-cols="8"]').textContent = most.cols * most.rows;
+  renderSceneStrip();
   // How many each filter would show in this scene, so an empty one is not a
   // click away from finding out.
   const n = { all: sceneTotal, undecided: sceneUndecided, pick: 0, review: 0, reject: 0, edited: 0, missing: 0, shut: 0 };
@@ -2219,8 +2331,12 @@ function renderHeader() {
   $('#filter-row [data-filter="shut"]').classList.toggle("hidden",
     state.filter !== "shut" && !state.photos.some((p) => shutFaces(p).length));
   $$("#filter-row .filter").forEach((b) => {
-    b.querySelector(".n").textContent = state.selectedScene ? n[b.dataset.filter] : "";
+    const count = n[b.dataset.filter];
+    b.querySelector(".n").textContent = state.selectedScene ? count : "";
+    b.classList.toggle("none", !count);
   });
+  $("#rating-filter").classList.toggle("set", state.minRating > 0);
+  $("#label-filter").classList.toggle("set", !!state.labelFilter);
   $("#prev-page").disabled = top === 0 || total === 0;
   $("#next-page").disabled = top >= g.maxTop || total === 0;
   // These three carry both an icon and a changing count. Writing to textContent
@@ -2237,6 +2353,61 @@ function renderHeader() {
     ? `Export ${totalPicks} pick${totalPicks > 1 ? "s" : ""}`
     : "Export picks");
   setBtnLabel($("#hdr-btn"), state.brackets.length ? `HDR brackets (${state.brackets.length})` : "HDR brackets");
+}
+
+// The whole scene in the order the grid shows it, whatever the filter leaves
+// of it: what a filter hides is faint. Under it, the stretch on screen; across
+// it, the cursor.
+function renderSceneStrip() {
+  const box = $("#scene-strip"), list = state.scenePhotos, n = list.length;
+  const shown = new Set(state.filteredPhotos);
+  const letters = list.map((p) => {
+    const c = STRIP_LETTER[p.decision] || "u";
+    return shown.has(p) ? c : c.toUpperCase();
+  }).join("");
+  const width = box.clientWidth, key = `${letters}|${width}`;
+  if (box.dataset.key !== key) {
+    box.dataset.key = key;
+    box.innerHTML = n ? stripSvg(letters, width) + `<span class="strip-view"></span><span class="strip-at"></span>` : "";
+  }
+  const at = list.indexOf(state.filteredPhotos[state.cursorIdx]);
+  if (at < 0) {
+    box.querySelectorAll(".strip-view, .strip-at").forEach((el) => el.classList.add("hidden"));
+    return;
+  }
+  const seen = visiblePhotos().map((p) => list.indexOf(p));
+  const from = Math.min(...seen), to = Math.max(...seen) + 1;
+  const view = box.querySelector(".strip-view"), mark = box.querySelector(".strip-at");
+  view.classList.remove("hidden");
+  mark.classList.remove("hidden");
+  view.style.left = `${100 * from / n}%`;
+  view.style.width = `${100 * (to - from) / n}%`;
+  mark.style.left = `${100 * (at + 0.5) / n}%`;
+}
+
+// Pressed or dragged along, the strip moves the cursor to the photo there, or
+// the nearest one the filter shows.
+function bindSceneStrip() {
+  const box = $("#scene-strip");
+  const go = (e) => {
+    const r = box.getBoundingClientRect();
+    if (!state.filteredPhotos.length) return;
+    const at = new Map(state.scenePhotos.map((p, i) => [p, i]));
+    const want = Math.floor((e.clientX - r.left) / r.width * at.size);
+    let best = 0, off = Infinity;
+    state.filteredPhotos.forEach((p, i) => {
+      const d = Math.abs(at.get(p) - want);
+      if (d < off) { best = i; off = d; }
+    });
+    focusAt(best);
+  };
+  box.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    box.setPointerCapture(e.pointerId);
+    go(e);
+    box.addEventListener("pointermove", go);
+    box.addEventListener("lostpointercapture", () => box.removeEventListener("pointermove", go), { once: true });
+  });
 }
 
 // Faces shown on a tile before the rest are counted as "+n".
@@ -2259,7 +2430,7 @@ function tileSig(p, i) {
     const person = f.person_id ? state.peopleById.get(f.person_id) : null;
     return person && person.excluded ? "x" : (f.person_id || "-") + (eyesShut(p, f) ? "s" : "");
   }).join(",");
-  return [i, p.rel_path, p.decision, p.rating, p.label, p.edited_at, p.auto_suggestion, p.scores?.badness,
+  return [i, p.rel_path, p.decision, p.rating, p.label, p.edited_at, p.auto_suggestion,
     state.selection.has(p.rel_path), state.missing.has(p.rel_path), state.showBoxes, state.showPeak,
     state.peakLevel, faces].join("|");
 }
@@ -2334,9 +2505,7 @@ function makeTile(p, absIdx) {
     + (absIdx === state.cursorIdx ? " focused" : "")
     + (state.selection.has(p.rel_path) ? " selected" : "")
     + (state.missing.has(p.rel_path) ? " missing" : "");
-  const auto = p.auto_suggestion || "";
-  const badness = p.scores?.badness != null ? p.scores.badness.toFixed(2) : "—";
-  const fname = basename(p.rel_path);
+  const [, stem, ext] = basename(p.rel_path).match(/^(.*?)(\.[^.]*)?$/);
   const visibleFaces = (p.faces || [])
     .map((f, fi) => ({ f, fi, person: f.person_id ? state.peopleById.get(f.person_id) : null }))
     .filter(({ person }) => !(person && person.excluded))
@@ -2361,36 +2530,31 @@ function makeTile(p, absIdx) {
   // same aspect-ratio trick the box layer uses), so what is drawn on the photo
   // stays on it whatever its shape.
   const ar = p.geom ? `${p.geom.w}/${p.geom.h}` : (p.width && p.height ? `${p.width}/${p.height}` : "3/2");
-  const suggestion = auto ? AUTO_LABEL[auto] || auto : "";
+  // What the app suggests, while nothing is decided: a word in its colour, whose
+  // place the three buttons take on the tile the cursor is on.
+  const hint = p.decision ? "" : p.auto_suggestion || "";
   tile.innerHTML = `
-    <div class="tile-content">
-      <div class="tile-img" data-action="open">
-        <img loading="lazy" src="${thumbUrl(p)}" alt="" />
-        ${peakLayerHtml(p)}
-        ${boxLayerHtml(p)}
-        <span class="tile-frame" style="aspect-ratio:${ar}">
-          <span class="tile-marks">
-            ${auto ? `<span class="auto-badge ${auto}" title="The app suggests: ${suggestion.toLowerCase()}">${suggestion}</span>` : ""}
-            ${shutFaces(p).length ? `<span class="eyes-badge" title="${escapeAttr(shutWords(p))}">${icon("blink")}</span>` : ""}
-          </span>
-          ${p.type === "hdr" ? `<span class="hdr-tile-badge">HDR · ${(p.members || []).length}</span>` : ""}
-          ${facesHtml}
-        </span>
-        ${state.missing.has(p.rel_path) ? `<span class="missing-badge" title="Gone from disk: shown from its thumbnail">Original missing</span>` : ""}
-        <input type="checkbox" class="tile-select"${state.selection.has(p.rel_path) ? " checked" : ""} title="Select (X)" />
-        <button class="tile-edit-btn${p.edit ? " edited" : ""}" data-action="edit" title="Edit (E)" aria-label="Edit">${icon("pencil")}</button>
-      </div>
+    <div class="tile-img" data-action="open">
+      <img loading="lazy" src="${thumbUrl(p)}" alt="" />
+      ${peakLayerHtml(p)}
+      ${boxLayerHtml(p)}
+      <span class="tile-frame" style="aspect-ratio:${ar}">
+        ${shutFaces(p).length ? `<span class="tile-marks"><span class="eyes-badge" title="${escapeAttr(shutWords(p))}">${icon("blink")}</span></span>` : ""}
+        ${p.type === "hdr" ? `<span class="hdr-tile-badge">HDR ${(p.members || []).length}</span>` : ""}
+        ${facesHtml}
+      </span>
+      ${state.missing.has(p.rel_path) ? `<span class="missing-badge" title="Gone from disk: shown from its thumbnail">Original missing</span>` : ""}
+      <input type="checkbox" class="tile-select"${state.selection.has(p.rel_path) ? " checked" : ""} title="Select (X)" aria-label="Select" />
     </div>
-    <div class="tile-meta">
-      ${p.label ? `<span class="label-dot ${p.label}" title="${LABEL_NAMES[p.label]} label"></span>` : ""}
-      <span class="tile-name">${escapeHtml(fname)}</span>
+    <div class="tile-line"></div>
+    <div class="tile-foot">
+      <span class="tile-name" title="${escapeAttr(stem + (ext || ""))}">${escapeHtml(stem)}<i>${escapeHtml(ext || "")}</i></span>
       ${p.rating ? starsHtml(p.rating, "stars tile-stars") : ""}
-      <span class="badness" title="How bad it looks, from sharpness, exposure and closed eyes: lower is better">badness ${badness}</span>
-    </div>
-    <div class="tile-action-bar">
-      <button class="btn-decision${p.decision === "reject" ? " active" : ""}" data-decision="reject">Reject <span class="kbd">R</span></button>
-      <button class="btn-decision${p.decision === "review" ? " active" : ""}" data-decision="review">Review <span class="kbd">V</span></button>
-      <button class="btn-decision${p.decision === "pick" ? " active" : ""}" data-decision="pick">Pick <span class="kbd">P</span></button>
+      ${p.label ? `<span class="label-dot ${p.label}" title="${LABEL_NAMES[p.label]} label"></span>` : ""}
+      <button class="tile-edit-btn${p.edit ? " edited" : ""}" data-action="edit" title="${p.edit ? "Edited. Open the edit (E)" : "Edit (E)"}" aria-label="Edit">${icon("pencil")}</button>
+      ${hint ? `<span class="tile-hint ${hint}" title="${escapeAttr([`Suggested: ${AUTO_LABEL[hint].toLowerCase()}`, ...explainScores(p)].join(". "))}">${AUTO_LABEL[hint]}?</span>` : ""}
+      <span class="tile-action-bar">${[["reject", "Reject", "R", "close"], ["review", "Review", "V", "maybe"], ["pick", "Pick", "P", "check"]].map(([d, word, key, pic]) =>
+        `<button class="btn-decision${p.decision === d ? " active" : hint === d ? " suggested" : ""}" data-decision="${d}" title="${word} (${key})" aria-label="${word}">${icon(pic)}<span class="word">${word}</span></button>`).join("")}</span>
     </div>`;
   tile.querySelector(".tile-img").addEventListener("click", () => openModal(absIdx));
   tile.querySelector(".tile-edit-btn").addEventListener("click", (e) => {
@@ -2485,7 +2649,7 @@ let viewRestored = false;
 let viewSaveTimer = null;
 
 function scheduleViewSave() {
-  // Nothing is written until the saved view has been read and applied — the
+  // Nothing is written until the saved view has been read and applied: the
   // renders that happen on the way there would otherwise file the defaults
   // over the very thing they are about to restore.
   if (!viewRestored) return;
@@ -2614,10 +2778,11 @@ function saveDecision(photo, decision) {
 
 // The screen and the project no longer agree about some photo: say so, and
 // reload the project's own record rather than carry on over it.
-function decisionSaveFailed(err) {
-  alert(`Saving a decision failed (${err.message}). The project will reload.`);
+async function saveFailed(what, err) {
+  await tell(`The ${what} was not saved`, `${err.message}. The project is loaded again, to show what is saved.`);
   location.reload();
 }
+const decisionSaveFailed = (err) => saveFailed("decision", err);
 
 // `advance` is for the keyboard: the key acts on the highlighted photo and
 // the cursor moves on to the next. A click on a tile's own button decides that
@@ -2689,7 +2854,7 @@ const exportKeeps = {
 function renderExportScope() {
   $$("#export-scope button").forEach((b) => b.classList.toggle("active", b.dataset.scope === exportPick.scope));
   $$("#export-which button").forEach((b) => b.classList.toggle("active", b.dataset.which === exportPick.which));
-  $("#export-scope-this").textContent = state.selectedScene ? `This scene · ${state.selectedScene}` : "This scene";
+  $("#export-scope-this").textContent = state.selectedScene ? `This scene · ${sceneLabel(state.selectedScene)}` : "This scene";
   $("#export-scope-this").disabled = !state.selectedScene;
   const box = $("#export-scenes");
   box.classList.toggle("hidden", exportPick.scope !== "pick");
@@ -2698,7 +2863,7 @@ function renderExportScope() {
     box.innerHTML = state.sceneOrder.map((s) => {
       const n = (state.byScene.get(s) || []).filter(keep).length;
       return `<label><input type="checkbox" data-scene="${escapeAttr(s)}"${exportPick.chosen.has(s) ? " checked" : ""} />`
-        + `<span title="${escapeAttr(s)}">${escapeHtml(s)}</span><small>${n}</small></label>`;
+        + `<span title="${escapeAttr(sceneLabel(s))}">${escapeHtml(sceneLabel(s))}</span><small>${n}</small></label>`;
     }).join("");
     box.querySelectorAll("[data-scene]").forEach((cb) => cb.addEventListener("change", () => {
       if (cb.checked) exportPick.chosen.add(cb.dataset.scene); else exportPick.chosen.delete(cb.dataset.scene);
@@ -2781,6 +2946,7 @@ function applyExportSettings(st) {
   showExportCount();
   syncExportForm();
   previewExportName();
+  paintSliders($("#export-modal"));
 }
 
 function exportFormat() {
@@ -3012,17 +3178,15 @@ function decideSelection(decision) {
   decideMany(photos, decision, decision ? `${DECIDED_AS[decision]} ${n}.` : `Cleared the decision of ${n}.`);
 }
 
-function rejectUndecidedInScene() {
+async function rejectUndecidedInScene() {
   if (!state.selectedScene) return;
   const photos = state.byScene.get(state.selectedScene) || [];
   const targets = photos.filter((p) => p.decision == null);
   if (!targets.length) return;
-  const ok = confirm(
-    `Reject all ${targets.length} undecided photos in "${state.selectedScene}"?\n` +
-    `Use the Undo toast (or ${MOD_KEY}Z) to revert.`
-  );
-  if (!ok) return;
-  decideMany(targets, "reject", `Rejected ${targets.length} undecided photos in "${state.selectedScene}".`);
+  const scene = sceneLabel(state.selectedScene);
+  if (!(await sure(`Reject ${plural(targets.length, "undecided photo")}?`,
+      `Everything still undecided in ${scene}. ${MOD_KEY}Z takes it back.`, "Reject"))) return;
+  decideMany(targets, "reject", `Rejected ${plural(targets.length, "undecided photo")} in ${scene}.`);
 }
 
 // ---------- undo toast ----------
@@ -3106,13 +3270,13 @@ function updateHdrToolbar() {
   $("#hdr-ungroup").disabled = !anyGrouped;
   const changed = hdrGroupsKey(hdrEdit.groups) !== hdrEdit.origKey;
   $("#hdr-apply").disabled = !changed;
-  $("#hdr-status").textContent = changed ? "Unsaved changes — Apply to re-score" : "";
+  $("#hdr-status").textContent = changed ? "Changes not applied yet." : "";
 }
 
 function hdrToggleSelect(relPath) {
   if (hdrEdit.selected.has(relPath)) hdrEdit.selected.delete(relPath);
   else hdrEdit.selected.add(relPath);
-  // Light update — re-rendering would collapse expanded scene sections.
+  // Light update: re-rendering would collapse expanded scene sections.
   const on = hdrEdit.selected.has(relPath);
   $$(`.hdr-thumb`).forEach((d) => {
     if (d.dataset.rel === relPath) d.classList.toggle("selected", on);
@@ -3229,7 +3393,7 @@ function renderHdrModal() {
     const det = document.createElement("details");
     det.className = "hdr-scene";
     const sum = document.createElement("summary");
-    sum.textContent = `${scene} · ${members.length}`;
+    sum.textContent = `${sceneLabel(scene)} · ${members.length}`;
     det.appendChild(sum);
     const body = document.createElement("div");
     body.className = "hdr-thumbs";
@@ -3248,9 +3412,9 @@ function renderHdrModal() {
 
 async function applyHdr() {
   const frames = hdrEdit.groups.reduce((n, g) => n + g.length, 0);
-  if (!confirm(
-      "Apply HDR changes? This re-scores every photo.\n" +
-      `${hdrEdit.groups.length} bracket(s) from ${frames} frames.`)) return;
+  if (!(await sure("Merge these brackets?", (hdrEdit.groups.length
+      ? `${plural(hdrEdit.groups.length, "bracket")} from ${plural(frames, "frame")}.` : "No brackets: every frame is a photo of its own.")
+      + " Every photo is scored again.", "Apply and re-score"))) return;
   const res = await fetch("/api/score", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -3275,7 +3439,7 @@ const lookEdit = { look: {}, bracketIdx: 0, objUrl: null, timer: null };
 
 function openLookModal() {
   if (!state.brackets.length) {
-    alert("No HDR brackets yet — run a re-score first so there is something to tune.");
+    tell("No HDR brackets yet", "Re-score the photos first: brackets are found and merged then.");
     return;
   }
   lookEdit.look = { ...LOOK_DEFAULT, ...(state.hdrLook || {}) };
@@ -3284,6 +3448,7 @@ function openLookModal() {
     sl.value = lookEdit.look[sl.dataset.look];
   });
   syncLookValues();
+  paintSliders($("#hdr-look-modal"));
   $("#hdr-look-status").textContent = "";
   $("#hdr-look-modal").classList.remove("hidden");
   fetchLookPreview(true);
@@ -3346,7 +3511,8 @@ function resetLook() {
 }
 
 async function applyLook() {
-  if (!confirm("Apply this look to every HDR photo? This re-merges and re-scores.")) return;
+  if (!(await sure("Use this look for every HDR photo?", "The brackets are merged again and every photo is scored again.",
+      "Apply and re-score"))) return;
   const res = await fetch("/api/score", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -3374,7 +3540,7 @@ const editSession = {
   // Local adjustments: which mask the sliders drive (-1 = global), which of
   // its shapes the handles and the brush act on (-1 = its own, else a part),
   // which create tool is armed, the brush settings, and the in-flight drag.
-  activeMask: -1, activePart: -1, tool: null, tab: "adjust", showMask: false, showRepairs: true, showFaces: true, drag: null, hover: null,
+  activeMask: -1, activePart: -1, tool: null, tab: "adjust", showMask: false, tintLent: false, showRepairs: true, showFaces: true, drag: null, hover: null,
   brush: { size: 60, erase: false },
   objectTake: false,         // what a click on an object says: this belongs, or this does not
   // Zoom: 0 = fit the whole frame (rendered from the cached preview), anything
@@ -3382,7 +3548,7 @@ const editSession = {
   // full-resolution original through the server's ROI path.
   view: { zoom: 0, cx: 0.5, cy: 0.5 },
   natural: { w: 0, h: 0 },   // the photo's real pixel size, from the db
-  // The frame *after* straightening and cropping — what every overlay and the
+  // The frame *after* straightening and cropping: what every overlay and the
   // 1:1 view measure against. Starts at the photo's own size (correct whenever
   // the geometry is neutral) and is corrected by each render's X-Frame-Size.
   frame: { w: 0, h: 0 },
@@ -3413,7 +3579,7 @@ const CURVE_PAD = 8;
 const CURVE_STRIP = 14;      // under the plot, for the levels triangles
 const LEVELS_KEYS = ["black_point", "white_point", "gamma"];
 const LEVELS_NONE = { bp: 0, wp: 0, g: 1 };
-const curveState = { accent: "#4a90e2", channel: "curve" };
+const curveState = { channel: "curve" };
 
 // The levels of an edit, in the curve's [0, 1]: the two points as fractions of
 // 255 levels, and the power the midtones are raised to.
@@ -3589,7 +3755,6 @@ function makeCurve(cv, opts) {
 function curveChannel() {
   return CURVE_CHANNELS.find((c) => c.k === curveState.channel) || CURVE_CHANNELS[0];
 }
-function curveTint(c) { return c.tint || curveState.accent; }
 function curveTouched(key) {
   const pts = adjTarget()[key];
   return !!pts && pts.some(([x, y]) => Math.abs(y - x) > 1e-4);
@@ -3597,12 +3762,12 @@ function curveTouched(key) {
 function renderCurveChannels() {
   const wrap = $("#curve-channels");
   if (!wrap || !editSession.edit) return;
-  const touched = CURVE_CHANNELS.filter((c) => c.k !== "curve" && curveTouched(c.k)).length;
-  $("#curve-summary-state").textContent = touched ? `· ${touched} channel${touched > 1 ? "s" : ""}` : "";
+  $("#curve-summary-state").textContent =
+    CURVE_CHANNELS.filter((c) => curveTouched(c.k)).map((c) => c.label).join(", ");
   wrap.innerHTML = CURVE_CHANNELS.map((c) =>
     `<button type="button" class="curve-chan${c.k === curveState.channel ? " active" : ""}` +
     `${curveTouched(c.k) ? " touched" : ""}" data-curve-chan="${c.k}" ` +
-    `style="--chan: ${curveTint(c)}">${c.label}</button>`).join("");
+    `style="--chan: ${c.tint}">${c.label}</button>`).join("");
   $$("#curve-channels .curve-chan").forEach((b) => {
     b.addEventListener("click", () => {
       curveState.channel = b.dataset.curveChan;
@@ -3616,14 +3781,12 @@ let editCurve = null;
 function curveInit() {
   const cv = $("#edit-curve");
   if (!cv) return;
-  curveState.accent =
-    getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() || "#4a90e2";
   editCurve = makeCurve(cv, {
     edit: () => (editSession.edit ? adjTarget() : null),
     channel: () => curveState.channel,
-    colour: () => curveTint(curveChannel()),
+    colour: () => curveChannel().tint,
     faint: () => CURVE_CHANNELS.filter((c) => c.k !== curveState.channel && curveTouched(c.k))
-      .map((c) => ({ pts: adjTarget()[c.k], colour: curveTint(c) })),
+      .map((c) => ({ pts: adjTarget()[c.k], colour: c.tint })),
     change(live, levels) {
       if (levels) syncEditSliders();
       if (editSession.activeMask >= 0) renderMaskList();
@@ -3636,7 +3799,7 @@ function curveInit() {
 }
 function drawCurve() { if (editCurve) editCurve.draw(); }
 
-// Monotone-cubic (Fritsch-Carlson) sampler — mirrors editing._pchip so the drawn
+// Monotone-cubic (Fritsch-Carlson) sampler; mirrors editing._pchip so the drawn
 // curve matches what the server applies. The server LUT stays the source of truth.
 function pchipEval(pts, xs) {
   const n = pts.length;
@@ -3670,8 +3833,8 @@ function openEditModal(absIdx) {
   const photo = state.filteredPhotos[absIdx];
   if (!photo) return;
   if (state.missing.has(photo.rel_path)) {
-    alert(`The original of ${basename(photo.rel_path)} is gone from disk, so it cannot be edited. `
-      + "Put it back, or take it out of the project from the bar above the photos.");
+    tell(`${basename(photo.rel_path)} cannot be edited`, "Its original is gone from disk. "
+      + "Put it back, or take the photo out of the project from the bar above the photos.");
     return;
   }
   renderEditControls();
@@ -3687,8 +3850,14 @@ function openEditModal(absIdx) {
   editSession.comparing = false;
   if (editSession.objUrl) { URL.revokeObjectURL(editSession.objUrl); editSession.objUrl = null; }
   if (editSession.origUrl) { URL.revokeObjectURL(editSession.origUrl); editSession.origUrl = null; }
-  $("#edit-which").textContent =
-    `${basename(photo.rel_path)} · ${absIdx + 1}/${state.filteredPhotos.length}`;
+  $("#edit-which").innerHTML =
+    `<b>${escapeHtml(basename(photo.rel_path))}</b> ${absIdx + 1} of ${state.filteredPhotos.length}`;
+  $("#edit-prev").disabled = absIdx === 0;
+  $("#edit-next").disabled = absIdx === state.filteredPhotos.length - 1;
+  // Its tile stands in until the first render is there: not the photo before it,
+  // and not a hole when the render has to wait for a model.
+  $("#edit-img").src = thumbUrl(photo);
+  $("#edit-img").alt = basename(photo.rel_path);
   $("#edit-compare").classList.remove("holding");
   $("#edit-status").textContent = "";
   editSession.livePreset = null;     // a preset is live on the photo it was applied to
@@ -3743,7 +3912,7 @@ function openEditModal(absIdx) {
   fetchOriginalPreview();
   renderFilmstrip($("#edit-filmstrip"), absIdx, (i) => editGoTo(i));
   // After layout, so the controls it points at have their places.
-  if (!tourSeen("editor")) setTimeout(() => maybeStartTour("editor"), 400);
+  if (!tourSeen("editor")) setTimeout(() => { if (editSession.relPath) maybeStartTour("editor"); }, 400);
 }
 
 function closeEditModal() {
@@ -3767,7 +3936,7 @@ function renderEditControls() {
     body.innerHTML = def.fields.map((f) =>
       `<label class="look-row${LEAK_SHAPE.test(f.k) ? " leak-row" : ""}" data-field="${f.k}"` +
       `${f.hint ? ` title="${escapeHtml(f.hint)}"` : ""}>` +
-      `<span class="look-name">${f.label}</span>` +
+      `${sliderName(f)}` +
       `<input type="range" data-edit="${f.k}" ${sliderAttrs(f)} />` +
       `<span class="look-val" data-val="${f.k}"></span></label>`
     ).join("");
@@ -3836,15 +4005,15 @@ function bindEditControls() {
 // width to one or the other; the width is kept for next time. Only the drag is
 // clamped against the window: a width saved on a wide screen is not cut down
 // on opening, the photo simply gets what is left.
-const EDIT_SIDE_DEFAULT = 360;
-const EDIT_SIDE_MIN = 300;
+const EDIT_SIDE_DEFAULT = 420;   // the panel and the rail of icons beside it
+const EDIT_SIDE_MIN = 400;
 const EDIT_SIDE_MAX = 760;
 const EDIT_PREVIEW_MIN = 360;   // what the drag leaves the photo at the least
 const EDIT_SIDE_KEY_STEP = 24;
 
 function savedEditSideWidth() {
   try {
-    const v = Number(localStorage.getItem("pcls.editSideW"));
+    const v = Number(localStorage.getItem("pcls.editPanelW"));
     return v >= EDIT_SIDE_MIN && v <= EDIT_SIDE_MAX ? v : EDIT_SIDE_DEFAULT;
   } catch { return EDIT_SIDE_DEFAULT; }
 }
@@ -3857,7 +4026,7 @@ function setEditSideWidth(w, save) {
   const v = Math.round(Math.max(EDIT_SIDE_MIN, Math.min(EDIT_SIDE_MAX, room, w)));
   $("#edit-modal").style.setProperty("--edit-side-w", `${v}px`);
   if (save) {
-    try { localStorage.setItem("pcls.editSideW", String(v)); } catch { /* private */ }
+    try { localStorage.setItem("pcls.editPanelW", String(v)); } catch { /* private */ }
   }
   // A drag fires faster than the photo can be laid out; once per frame.
   if (!editSideFrame) {
@@ -3916,7 +4085,7 @@ function syncEditSliders() {
     sl.value = target[sl.dataset.edit] || 0;
   });
   syncEditValues();
-  // Geometry is global, so it is not part of the per-mask slider set — but it
+  // Geometry is global, so it is not part of the per-mask slider set, but it
   // still has to come back looking right when a photo opens with one saved.
   syncCropControls();
 }
@@ -3948,7 +4117,7 @@ function sliderAttrs(f) {
     + ` data-coarse="${coarse}" data-fine="${fine}"` + (log ? ` data-curve="log2"` : "")
     + (f.hardMin != null ? ` data-hard-min="${f.hardMin}" data-hard-max="${f.hardMax}"`
         + ` data-soft-min="${f.min}" data-soft-max="${f.max}"` : "")
-    + (f.wrap ? ` data-wrap="${f.wrap}"` : "");
+    + (f.wrap ? ` data-wrap="${f.wrap}"` : "") + (f.zero ? ` data-zero value="0"` : "");
 }
 
 const curveToValue = (p, max) =>
@@ -4008,10 +4177,27 @@ function paintSlider(sl) {
   const at = (x) => ((x - min) / (max - min)) * 100;
   sl.style.setProperty("--fill-a", `${Math.min(at(zero), at(v))}%`);
   sl.style.setProperty("--fill-b", `${Math.max(at(zero), at(v))}%`);
+  const row = sl.closest(".look-row"), rest = sliderRest(sl);
+  row?.classList.toggle("moved", rest !== null && Number(sl.value) !== rest);
+  row?.classList.toggle("plain", rest === null);
 }
 
-function paintSliders() {
-  $$("#edit-modal input[type=range]").forEach(paintSlider);
+// Where an adjustment stands when it does nothing: 0 for nearly all of them, and
+// for every slider that goes both ways. One that sets a size or a shape has no
+// such place, and gives null.
+function sliderRest(sl) {
+  const k = sl.dataset.edit;
+  if (k) return EDIT_NEUTRAL[k] ?? 0;
+  return sl.matches("[data-zero]") || (Number(sl.min) < 0 && Number(sl.max) > 0) ? 0 : null;
+}
+
+// "\u00b7 radius" names a slider that shapes the one above it: set in, without the dot.
+const sliderName = (f) => f.label.startsWith("\u00b7 ")
+  ? `<span class="look-name sub">${f.label.slice(2)}</span>`
+  : `<span class="look-name">${f.label}</span>`;
+
+function paintSliders(root = $("#edit-modal")) {
+  root.querySelectorAll("input[type=range]").forEach(paintSlider);
 }
 
 // The number beside a slider: its own decimals (`fmt`), and a tenth when it
@@ -4035,15 +4221,15 @@ function bindSliderLooks() {
     // A plain drag is the browser's own (a trusted event): it lands on whole
     // units. Everything this file does dispatches its own, untrusted, events.
     if (e.isTrusted && sl.dataset.coarse) sl.value = roundTo(Number(sl.value), Number(sl.dataset.coarse));
-    if (sl.matches("#edit-modal input[type=range]")) paintSlider(sl);
+    paintSlider(sl);
   }, true);
-  // Double-click puts an adjustment back to zero, as in Lightroom. Only the
-  // main adjustments (EDIT_SCHEMA) and the sliders marked data-zero: they are
-  // neutral at 0, which is not true of every slider in the editor.
+  // Double-click puts an adjustment back to where it does nothing, as in
+  // Lightroom.
   document.addEventListener("dblclick", (e) => {
-    const sl = e.target.closest?.("#edit-modal input[type=range]:is([data-edit], [data-zero])");
-    if (!sl || Number(sl.value) === 0) return;
-    sl.value = 0;
+    const sl = e.target.closest?.("#edit-modal input[type=range]");
+    const rest = sl ? sliderRest(sl) : null;
+    if (rest === null || Number(sl.value) === rest) return;
+    sl.value = rest;
     sl.dispatchEvent(new Event("input", { bubbles: true }));
     sl.dispatchEvent(new Event("change", { bubbles: true }));
   });
@@ -4134,7 +4320,7 @@ function editSliderValue(span, sl) {
   field.type = "text";
   field.inputMode = "decimal";
   field.className = "look-val-input";
-  const name = span.closest(".look-row").querySelector(".look-name, .look-label");
+  const name = span.closest(".look-row").querySelector(".look-name");
   field.setAttribute("aria-label", `${name ? name.textContent.trim() : "Slider"} value`);
   const decimals = stepDecimals(sl.dataset.fine || sl.step || 1);
   const show = () => { field.value = sl.dataset.coarse ? fmtSlider(sl, sl.value)
@@ -4226,7 +4412,7 @@ function setEditDirty() {
     || (editSession.edit.pv || 1) !== (editSession.baseline.pv || 1);
   syncProcessBadge();
   $("#edit-save").disabled = !dirty;
-  $("#edit-dirty").textContent = dirty ? "unsaved changes" : "";
+  $("#edit-dirty").textContent = dirty ? "Unsaved" : "";
   syncGuideStep();
 }
 
@@ -4422,7 +4608,7 @@ function fetchEditPreview(immediate, draft) {
       if (!res.ok) { $("#edit-status").textContent = "preview failed"; return; }
       const ms = res.headers.get("X-Render-Ms");
       // What the frame is after straightening and cropping. The overlay and the
-      // 1:1 view measure against it, and the server is the one that knows —
+      // 1:1 view measure against it, and the server is the one that knows:
       // better one copy of that arithmetic than a second one here that can drift.
       const frame = res.headers.get("X-Frame-Size");
       const blob = await res.blob();
@@ -4510,7 +4696,7 @@ function beforeEdit(edit) {
 const beforeKey = (edit) => `${edit.pv || 1}:${usesLensData(edit)}`;
 
 async function fetchOriginalPreview() {
-  // The neutral render kept aside for hold-to-compare — of the same window the
+  // The neutral render kept aside for hold-to-compare, of the same window the
   // editor is showing, so comparing works zoomed in too.
   const rel = editSession.relPath;
   editSession.origKey = beforeKey(editSession.edit);
@@ -4547,8 +4733,8 @@ function editCompareOff() {
   drawOverlay();
 }
 
-// Reset is context-aware: it clears the selected mask's sliders, or — with no
-// mask selected — the whole edit including every mask.
+// Reset is context-aware: it clears the selected mask's sliders, or, with no
+// mask selected, the whole edit including every mask.
 // ---------- edit history (undo / redo) ----------
 // Snapshots of the whole edit, as JSON. A change starts an entry and the entry
 // is closed once the edit has been still for HISTORY_SETTLE_MS, so one slider
@@ -4658,8 +4844,8 @@ function resetEdit() {
   fetchEditPreview(true);
 }
 
-// The white-balance picker. The pair it returns is absolute — it replaces
-// temp/tint rather than nudging them — and it always lands on the *global*
+// The white-balance picker. The pair it returns is absolute (it replaces
+// temp/tint rather than nudging them) and it always lands on the *global*
 // sliders, mask or no mask: white balance is a statement about the light the
 // photo was taken in, and the light does not stop at a mask edge.
 async function pickNeutral(f) {
@@ -4680,7 +4866,7 @@ async function pickNeutral(f) {
     const { wb } = await res.json();
     editSession.edit.temp = wb.temp;
     editSession.edit.tint = wb.tint;
-    // Show the sliders it just wrote: with a mask selected the Color panel is
+    // Show the sliders it just wrote: with a mask selected the Colour panel is
     // the mask's own, and the move would have been invisible.
     selectMask(-1, { silent: true });
     syncEditSliders();
@@ -4690,7 +4876,7 @@ async function pickNeutral(f) {
     // Say when the answer was pinned. The gains stop at 1.25/0.75, so a deep
     // tungsten frame gets as far as the sliders go and keeps a little cast.
     $("#edit-status").textContent = wb.clamped
-      ? "as far as the sliders reach \u2014 finish it on the blue curve"
+      ? "as far as the sliders reach; finish it on the blue curve"
       : "";
   } catch { $("#edit-status").textContent = "white balance error"; }
 }
@@ -4867,9 +5053,9 @@ async function editGoTo(i) {
   openEditModal(i);
   if (kept) {
     renderMain();
-    // Beside Save, where "unsaved changes" shows: the status line under the
+    // Beside Save, where "Unsaved" shows: the status line under the
     // photo is rewritten by every render.
-    $("#edit-dirty").textContent = `Saved your edit to ${kept}`;
+    $("#edit-dirty").textContent = `Saved ${kept.replace(/\.[^.]+$/, "")}`;
   }
 }
 
@@ -4894,17 +5080,29 @@ async function leaveEditor(how) {
   return $("#edit-modal").classList.contains("hidden");
 }
 
-// ---------- asking with more than OK and Cancel ----------
-// Resolves with the id of the button pressed. Esc answers with the choice that
-// changes nothing (the non-destructive, non-primary one if there is one) and
-// Enter with the primary. `stack` lays a list of destinations out one per row,
-// with that Esc answer moved to the bottom; only the look changes, so it still
-// has to come first in `choices`.
-let choiceResolve = null;
+// ---------- the app's own dialog ----------
+// In place of the browser's alert, confirm and prompt, which name the server's
+// address and look like no part of the app. Resolves with the id of the button
+// pressed. Esc answers with the choice that changes nothing (the
+// non-destructive, non-primary one if there is one). `stack` lays a list of
+// destinations out one per row.
+const choiceState = { resolve: null, openedAt: 0, back: null, last: Promise.resolve() };
 
-function askChoice(title, body, choices, { stack = false } = {}) {
+// One question at a time: a second waits for the first to be answered.
+function askChoice(title, body, choices, opts = {}) {
+  const asked = choiceState.last.then(() => showChoice(title, body, choices, opts));
+  choiceState.last = asked;
+  return asked;
+}
+
+// `value`: the dialog also asks for a name, which starts as this; the answer
+// is read from #choice-input.
+function showChoice(title, body, choices, { stack = false, value } = {}) {
   $("#choice-title").textContent = title;
   $("#choice-body").textContent = body;
+  $("#choice-body").classList.toggle("hidden", !body);
+  $("#choice-name").classList.toggle("hidden", value === undefined);
+  $("#choice-input").value = value ?? "";
   const wrap = $("#choice-modal .choice-buttons");
   wrap.innerHTML = "";
   wrap.classList.toggle("stack", stack);
@@ -4923,15 +5121,58 @@ function askChoice(title, body, choices, { stack = false } = {}) {
   $("#choice-modal").dataset.escape = safe.id;
   $("#choice-modal").dataset.enter = primary.id;
   $("#choice-modal").classList.remove("hidden");
-  wrap.querySelector(".primary")?.focus();
-  return new Promise((resolve) => { choiceResolve = resolve; });
+  choiceState.back = document.activeElement;
+  choiceState.openedAt = performance.now();
+  if (value === undefined) wrap.querySelector(`[data-choice="${primary.id}"]`).focus();
+  else $("#choice-input").select();
+  return new Promise((resolve) => { choiceState.resolve = resolve; });
+}
+
+// Something the person has to know, with nothing to choose.
+function tell(title, body = "") {
+  return askChoice(title, body, [{ id: "ok", label: "OK", primary: true }]);
+}
+
+// Whether to go on. `yes` names what is done; one that cannot be taken back
+// (`danger`) is never what Enter does.
+async function sure(title, body, yes, { danger = false, no = "Cancel" } = {}) {
+  return await askChoice(title, body, [
+    { id: "no", label: no }, { id: "yes", label: yes, primary: !danger, danger },
+  ]) === "yes";
+}
+
+// A name for something, or null when it is not given.
+async function askName(title, body, value, yes) {
+  const answer = await askChoice(title, body, [
+    { id: "no", label: "Cancel" }, { id: "yes", label: yes, primary: true },
+  ], { value });
+  return answer === "yes" ? $("#choice-input").value.trim() : null;
 }
 
 function answerChoice(id) {
   $("#choice-modal").classList.add("hidden");
-  const resolve = choiceResolve;
-  choiceResolve = null;
+  const { resolve, back } = choiceState;
+  choiceState.resolve = null;
+  if (back?.isConnected) back.focus({ preventScroll: true });
   resolve(id);
+}
+
+// The keys while a question is up: Esc is the answer that changes nothing,
+// Enter the button in focus, or the primary one from the name; Tab and the
+// arrows go from button to button. No other key gets past it.
+function choiceKey(e) {
+  const dlg = $("#choice-modal"), typing = e.target === $("#choice-input");
+  // The key that brought the question up does not answer it too.
+  if (e.timeStamp <= choiceState.openedAt || (e.repeat && !typing)) { e.preventDefault(); return; }
+  const stops = [...dlg.querySelectorAll("#choice-name:not(.hidden) input, .choice-buttons button")];
+  const at = stops.indexOf(document.activeElement);
+  const step = e.key === "Tab" ? (e.shiftKey ? -1 : 1)
+    : typing ? 0 : { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[e.key] || 0;
+  if (e.key === "Escape") answerChoice(dlg.dataset.escape);
+  else if (e.key === "Enter" || (e.key === " " && !typing)) answerChoice(stops[at]?.dataset.choice || dlg.dataset.enter);
+  else if (step) stops[(at + step + stops.length) % stops.length].focus();
+  else if (typing) return;
+  e.preventDefault();
 }
 
 // A reload or a closed tab would drop an unsaved edit the same way.
@@ -4952,7 +5193,7 @@ const GRADE_ZONES = [
 const GRADE_FIELDS = [
   { k: "hue", label: "Hue", min: 0, max: 359, fine: 1, wrap: 360,   // whole degrees, as grading.normalize keeps them
     hint: "The colour to push this region towards, as an angle on the wheel. Click the number to type one. Does nothing until Strength is raised." },
-  { k: "sat", label: "Strength", min: 0, max: 100,
+  { k: "sat", label: "Strength", min: 0, max: 100, zero: true,
     hint: "How far to push it. Brightness is untouched at any setting. Not on the scale of Lightroom's Saturation, so go by eye rather than by a number from there." },
   { k: "lum", label: "Luminance", min: -100, max: 100,
     hint: "Lift or drop this region, towards white or black and never past either." },
@@ -5036,7 +5277,7 @@ function gradeRelations(zone) {
 function bindGradePanel() {
   const row = (f, attr) =>
     `<label class="look-row" data-${attr}-row="${f.k}" title="${escapeHtml(f.hint)}">` +
-    `<span class="look-label">${f.label}</span>` +
+    `${sliderName(f)}` +
     `<input type="range" data-${attr}="${f.k}" ${sliderAttrs(f)} />` +
     `<span class="look-val" data-${attr}-val="${f.k}"></span></label>`;
   // The buttons are made once and only relabelled: rebuilt on every change, one
@@ -5170,7 +5411,7 @@ function setGradeZone(zone) {
 function renderGradePanel() {
   const touched = GRADE_ZONES.filter((z) => gradeZoneTouched(z.k)).length;
   $("#grade-summary-state").textContent =
-    touched ? `\u00b7 ${touched} zone${touched > 1 ? "s" : ""}` : "";
+    touched ? `${touched} zone${touched > 1 ? "s" : ""}` : "";
   $$("#grade-zones .grade-zone").forEach((b) => {
     b.classList.toggle("active", b.dataset.gradeZone === gradeState.zone);
     b.classList.toggle("touched", gradeZoneTouched(b.dataset.gradeZone));
@@ -5242,7 +5483,7 @@ const HSL_FIELDS = [
   { k: "lum", label: "Luminance",
     hint: "Brighter or darker, as an exposure change on this colour. Greys and near-greys are left alone." },
   { k: "clean", label: "Clean", min: 0,
-    hint: "Takes this colour's opposite out of it, as Clean in the Color panel does to every colour." },
+    hint: "Takes this colour's opposite out of it, as Clean in the Colour panel does to every colour." },
 ];
 const hslState = { band: "red", built: false };
 
@@ -5259,8 +5500,8 @@ function buildHslFields() {
   if (!wrap) return;
   wrap.innerHTML = HSL_FIELDS.map((f) =>
     `<label class="look-row" title="${escapeHtml(f.hint)}">` +
-    `<span class="look-label">${f.label}</span>` +
-    `<input type="range" data-hsl="${f.k}" ${sliderAttrs({ min: f.min ?? -100, max: 100 })} />` +
+    `${sliderName(f)}` +
+    `<input type="range" data-hsl="${f.k}" ${sliderAttrs({ min: f.min ?? -100, max: 100, zero: true })} />` +
     `<span class="look-val" data-hsl-val="${f.k}"></span></label>`).join("");
   wrap.addEventListener("input", (e) => {
     const sl = e.target.closest("input[type=range][data-hsl]");
@@ -5277,9 +5518,9 @@ function renderHslPanel() {
   // Only the colours something is done to, as the server keeps them.
   const picked = currentPoints().filter((q) => HSL_FIELDS.some((f) => r1(q[f.k]) !== 0)).length;
   $("#hsl-summary-state").textContent = [
-    touched ? `\u00b7 ${touched} band${touched > 1 ? "s" : ""}` : "",
-    picked ? `\u00b7 ${picked} colour${picked > 1 ? "s" : ""}` : "",
-  ].filter(Boolean).join(" ");
+    touched ? `${touched} band${touched > 1 ? "s" : ""}` : "",
+    picked ? `${picked} colour${picked > 1 ? "s" : ""}` : "",
+  ].filter(Boolean).join(", ");
   $("#hsl-bands").innerHTML = HSL_BANDS.map((b) =>
     `<button type="button" class="hsl-band${b.k === hslState.band ? " active" : ""}` +
     `${hslBandTouched(b.k) ? " touched" : ""}" data-band="${b.k}" title="${b.label}">` +
@@ -5338,8 +5579,8 @@ function buildPointFields() {
   if (!wrap) return;
   wrap.innerHTML = POINT_FIELDS.map((f) =>
     `<label class="look-row" title="${escapeHtml(f.hint)}">` +
-    `<span class="look-label">${f.label}</span>` +
-    `<input type="range" data-point="${f.k}" ${sliderAttrs({ min: f.min ?? -100, max: 100 })} />` +
+    `${sliderName(f)}` +
+    `<input type="range" data-point="${f.k}" ${sliderAttrs({ min: f.min ?? -100, max: 100, zero: f.k !== "range" })} />` +
     `<span class="look-val" data-point-val="${f.k}"></span></label>`).join("") +
     `<label class="point-on"><input type="checkbox" id="point-enabled" /> On</label>`;
   wrap.addEventListener("input", (e) => {
@@ -5447,7 +5688,7 @@ const FILM_FIELDS = [
   { k: "strength",        label: "Strength",   min: 0,    max: 100, hint: "How far towards the film response to go." },
   { k: "contrast",        label: "Curve",      min: 0,    max: 100, hint: "How much of the characteristic response to apply. At zero the tone is untouched." },
   { k: "toe",             label: "· toe",      min: 0,    max: 100, hint: "How pronounced the shadow roll-off is. Zero leaves the curve straight." },
-  { k: "shoulder",        label: "· shoulder", min: 0,    max: 100, hint: "How pronounced the highlight roll-off is — film's highlight retention. Zero leaves the curve straight." },
+  { k: "shoulder",        label: "· shoulder", min: 0,    max: 100, hint: "How pronounced the highlight roll-off is: film's highlight retention. Zero leaves the curve straight." },
   { k: "crosstalk",       label: "Crosstalk",  min: 0,    max: 100, hint: "Dye layers absorbing outside their own band, in density space. Half of what people call film colour." },
   { k: "split",           label: "· crossover", min: -100, max: 100, hint: "Which way the shadows and the highlights part company." },
   { k: "warmth",          label: "· warmth",   min: -100, max: 100, hint: "A density offset, so it acts like a filter over the lamp." },
@@ -5456,7 +5697,7 @@ const FILM_FIELDS = [
   { k: "halation_color",  label: "· colour",   min: 0,    max: 100, pv: 3, hint: "From deep red at 0, through the usual orange at 50, to yellow at 100." },
   { k: "halation_threshold", label: "· threshold", min: 0, max: 100, pv: 3, hint: "How bright a light has to be before it bleeds. Lower lets more of the frame glow, towards a haze over everything bright." },
   { k: "grain",           label: "Grain",      min: 0,    max: 100, hint: "How grainy. On a datasheet stock the grain is in each layer of the negative, and the scan or the print shows it through its own curve." },
-  { k: "grain_size",      label: "· size",     min: 0,    max: 100, hint: "Crystal size, fixed against the frame — it will not turn to sand in a thumbnail." },
+  { k: "grain_size",      label: "· size",     min: 0,    max: 100, hint: "Crystal size, fixed against the frame, so it will not turn to sand in a thumbnail." },
   { k: "grain_rough",     label: "· structure", min: 0,   max: 100, hint: "How much the grain clumps. At zero it is closer to sensor noise." },
   { k: "grain_tone",      label: "· tone",     min: -100, max: 100, pv: 3, hint: "Where the grain is strongest: \u2212 in the shadows, + in the highlights. Faces and skies sit bright, so \u2212 keeps them cleaner. On a datasheet stock it tilts the stock's own grain." },
   { k: "grain_color",     label: "· colour",   min: 0,    max: 100, pv: 3, hint: "How much of each dye layer's grain is its own. At zero the grain is grey; all its own looks like colour noise." },
@@ -5488,7 +5729,7 @@ function buildFilmFields() {
   wrap.dataset.built = "1";
   wrap.innerHTML = FILM_FIELDS.map((f) =>
     `<label class="look-row" data-film-row="${f.k}" title="${escapeHtml(f.hint)}">` +
-    `<span class="look-name">${f.label}</span>` +
+    `${sliderName(f)}` +
     `<input type="range" data-film="${f.k}" ${sliderAttrs(f)} />` +
     `<span class="look-val" data-film-val="${f.k}"></span></label>`).join("");
   wrap.addEventListener("input", (e) => {
@@ -5594,7 +5835,7 @@ function portraitSummary() {
   const own = (p && p.faces && p.faces.length) || 0;
   const parts = [...(on.length ? [on.join(", ")] : []),
                  ...(own ? [`${own} face${own === 1 ? "" : "s"} on their own`] : [])];
-  return parts.length ? `· ${parts.join(" · ")}` : "";
+  return parts.join(", ");
 }
 
 function renderPortraitTarget() {
@@ -5716,16 +5957,20 @@ function drawPortraitFaces(ctx, mr) {
     const px = fx2px(mr, x), py = fy2px(mr, y);
     const selected = portraitState.selected === i;
     const own = !!faceEntry(editSession.edit.portrait, f);
-    ctx.setLineDash(selected ? [] : [6, 5]);
-    ctx.lineWidth = selected ? 2 : 1.2;
-    ctx.strokeStyle = selected ? "#7aa7ff" : own ? "rgba(167,139,250,0.9)" : "rgba(255,255,255,0.7)";
+    // Dashed: like the rest. Solid: has settings of its own. Heavy: the one being set.
+    ctx.setLineDash(selected || own ? [] : [6, 5]);
+    ctx.lineWidth = selected ? 2.5 : 1.2;
+    ctx.strokeStyle = selected ? "#fff" : "rgba(255,255,255,0.75)";
+    ctx.shadowColor = "rgba(0,0,0,0.6)";
+    ctx.shadowBlur = 2;
     ctx.strokeRect(px, py, w * mr.w, h * mr.h);
+    ctx.shadowBlur = 0;
     if (many || own || selected) {
-      const label = `${i + 1}${own ? " · own" : ""}`;
+      const label = `${i + 1}${own ? ", its own" : ""}`;
       const tw = ctx.measureText(label).width + 10;
-      ctx.fillStyle = selected ? "#7aa7ff" : "rgba(0,0,0,0.6)";
+      ctx.fillStyle = selected ? "#fff" : "rgba(0,0,0,0.6)";
       ctx.fillRect(px, py - 18, tw, 18);
-      ctx.fillStyle = selected ? "#0b1020" : "#fff";
+      ctx.fillStyle = selected ? "#141414" : "#fff";
       ctx.fillText(label, px + 5, py - 5);
     }
   });
@@ -6221,7 +6466,7 @@ function framePayload() {
 function buildOpticsFields() {
   if (opticsState.built) return;
   const row = (group, f) => `<label class="look-row"${f.hint ? ` title="${escapeHtml(f.hint)}"` : ""}>`
-    + `<span class="look-name">${f.label}</span>`
+    + `${sliderName(f)}`
     + `<input type="range" data-optic="${group}:${f.k}" ${sliderAttrs(f)} />`
     + `<span class="look-val" data-optic-val="${group}:${f.k}"></span></label>`;
   $("#optics-lens-fields").innerHTML = LENS_FIELDS.map((f) => row("lens", f)).join("");
@@ -6250,7 +6495,7 @@ function renderOpticsPanel() {
   }
   const on = [canonOptic(editSession.edit.lens, LENS_DEFAULT) && "lens", editSession.edit.transform && "perspective",
               says && !usesLensData(editSession.edit) && "camera correction off"].filter(Boolean);
-  $("#optics-summary-state").textContent = on.length ? `· ${on.join(" + ")}` : "";
+  $("#optics-summary-state").textContent = on.length ? on.join(", ") : "";
 }
 
 // Write one value, and drop the whole block back to null once it is at its
@@ -6446,7 +6691,7 @@ function renderRepairPanel() {
     `<div class="repair-item"><span>${c.kind === "pet" ? "Pet eye" : "Red eye"} ${i + 1}</span>`
     + `<button type="button" class="quiet" data-eye-del="${i}" aria-label="Remove">×</button></div>`).join("");
   const n = ops.length + fixes.length;
-  $("#repair-summary-state").textContent = n ? `· ${n}` : "";
+  $("#repair-summary-state").textContent = n ? String(n) : "";
 }
 
 function repairDown(e, f) {
@@ -6777,7 +7022,7 @@ function drawRepairs(ctx, mr) {
     if (op.kind === "clone" || op.method === "patch") {
       // Where it copies from: the same path, dashed, and a line joining the two.
       ctx.setLineDash([4, 4]);
-      ctx.strokeStyle = on ? "rgba(122,167,255,0.9)" : "rgba(122,167,255,0.35)";
+      ctx.strokeStyle = on ? "rgba(255,255,255,0.85)" : "rgba(255,255,255,0.35)";
       if (op.kind === "spot") {
         ctx.beginPath();
         ctx.arc(px(op.points[0][0] + op.dx), py(op.points[0][1] + op.dy), rad, 0, Math.PI * 2);
@@ -6824,11 +7069,13 @@ function drawRepairs(ctx, mr) {
   }
   if (editSession.tool === "clone" && repairState.cloneSrc) {
     const x = px(repairState.cloneSrc.x), y = py(repairState.cloneSrc.y);
-    ctx.lineWidth = 1.5;
-    ctx.strokeStyle = "#7aa7ff";
-    ctx.beginPath();
-    ctx.moveTo(x - 8, y); ctx.lineTo(x + 8, y); ctx.moveTo(x, y - 8); ctx.lineTo(x, y + 8);
-    ctx.stroke();
+    for (const [width, colour] of [[4, "rgba(0,0,0,0.55)"], [1.6, "#fff"]]) {
+      ctx.lineWidth = width;
+      ctx.strokeStyle = colour;
+      ctx.beginPath();
+      ctx.moveTo(x - 8, y); ctx.lineTo(x + 8, y); ctx.moveTo(x, y - 8); ctx.lineTo(x, y + 8);
+      ctx.stroke();
+    }
   }
   // The brush ring is the cursor for the three painting tools, as for masks.
   if (isRepairBrush(editSession.tool) && editSession.hover) {
@@ -6903,10 +7150,10 @@ function renderLookPanel() {
     .map((l) => `<option value="${l.key}">${escapeHtml(l.name || l.key)}</option>`).join("");
   sel.value = cur ? cur.key : "";
   $("#look-amount").value = cur ? cur.amount : 100;
-  $("#look-amount-val").textContent = cur ? fmtSlider($("#look-amount"), cur.amount) : "—";
+  $("#look-amount-val").textContent = cur ? fmtSlider($("#look-amount"), cur.amount) : "";
   $("#look-amount").disabled = !cur;
   $("#look-delete").disabled = !(cur && known);
-  $("#look-summary-state").textContent = cur ? `· ${cur.name || "on"}` : "";
+  $("#look-summary-state").textContent = cur ? cur.name || "on" : "";
   $("#look-match-picker").classList.toggle("hidden", !lookState.matching);
 }
 
@@ -6942,7 +7189,7 @@ function renderMatchPicker() {
   $("#look-match-thumbs").innerHTML = pool.length
     ? pool.map((p) => `<button type="button" class="look-match-thumb" data-rel="${escapeAttr(p.rel_path)}" `
         + `title="${escapeHtml(basename(p.rel_path))}"><img loading="lazy" src="${thumbUrl(p)}" alt="" /></button>`).join("")
-    : `<p class="hsl-note">No other photos in this scene.</p>`;
+    : `<p class="note">No other photos in this scene.</p>`;
   $$("#look-match-thumbs .look-match-thumb").forEach((b) =>
     b.addEventListener("click", () => matchLookTo(b.dataset.rel)));
 }
@@ -6964,8 +7211,8 @@ async function matchLookTo(reference) {
 
 async function deleteLook() {
   const cur = adjTarget().lut;
-  if (!cur || !confirm(`Remove "${cur.name}" from the look library?\n\n`
-      + "Photos already using it keep it; it just stops being offered.")) return;
+  if (!cur || !(await sure(`Remove "${cur.name}" from the looks?`,
+      "Photos that use it keep it; it is only no longer offered.", "Remove", { danger: true }))) return;
   await fetch("/api/luts/delete", {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ key: cur.key }),
@@ -7009,7 +7256,7 @@ function renderFilmPanel() {
   $("#film-enabled").checked = on;
   const em = filmState.emulsions.find((x) => x.id === f.emulsion);
   const label = em ? em.name : f.stock;
-  $("#film-summary-state").textContent = on ? (label ? `· ${label}` : "· on") : "";
+  $("#film-summary-state").textContent = on ? label || "on" : "";
   $("#edit-film-group").classList.toggle("film-on", on);
   // "Default" is a chip like the stocks, because getting back to the starting
   // point is the same kind of action as picking one.
@@ -7085,7 +7332,7 @@ function buildWatermarkControls() {
     `<button type="button" data-wm-pos="${p}" title="${p}">` +
     `<span class="wm-dot"></span></button>`).join("");
   $("#wm-tokens").innerHTML =
-    `<span class="wm-token-label">insert</span>` +
+    `<span class="wm-token-label">Insert</span>` +
     WM_TOKENS.map((t) => `<button type="button" data-wm-token="${t}">{${t}}</button>`).join("");
   wmState.built = true;
 }
@@ -7113,7 +7360,7 @@ function renderWatermarkPanel() {
   const on = !!(w && w.enabled);
   const v = w || WM_DEFAULT;
   $("#wm-enabled").checked = on;
-  $("#wm-summary-state").textContent = on ? "· on" : "";
+  $("#wm-summary-state").textContent = on ? "on" : "";
   $("#edit-wm-group").classList.toggle("wm-on", on);
   $$("#wm-style [data-wm-style]").forEach((b) =>
     b.classList.toggle("active", b.dataset.wmStyle === v.style));
@@ -7133,7 +7380,7 @@ function renderWatermarkPanel() {
   $("#wm-detected").textContent = m && m.camera
     ? `EXIF: ${m.camera}${m.lens ? " · " + m.lens : ""}` +
       `${m.focal ? " · " + [m.focal, m.aperture, m.shutter, m.iso_text].filter(Boolean).join(" · ") : ""}`
-    : "No EXIF on this photo — fill the fields in by hand.";
+    : "This photo has no camera details. Fill the fields in by hand.";
 }
 
 // `immediate` renders now; `dragging` is for a slider, which gets the drafts
@@ -7228,15 +7475,42 @@ function armForShape(arm = true) {
   else if (editSession.tool && (!s || s.type !== editSession.tool)) setEditTool(null);
 }
 
+// The tint shows what a shape covers while it is being made, and goes as soon as
+// one of the layer's adjustments is touched, as those are judged on the photo, or
+// the layer is left. It ticks and clears its own box, so that the box always says
+// what is seen. Once the box is clicked, or its key pressed, it is the person's:
+// it stays as they left it until the next tool is picked up or the next shape made.
+const TINTED_TOOLS = ["brush", "object", "depth"];
+
+function showTint(on) {
+  editSession.showMask = on;
+  $("#mask-show").checked = on;
+  drawOverlay();
+}
+
+function lendTint(on) {
+  if (on === editSession.showMask || (!on && !editSession.tintLent)) return;
+  if (on) editSession.tintLent = true;
+  showTint(on);
+}
+
+function returnTint() {
+  lendTint(false);
+  editSession.tintLent = false;
+}
+
 function selectMask(idx, opts) {
   const masks = (editSession.edit && editSession.edit.masks) || [];
   const next = (idx >= 0 && idx < masks.length) ? idx : -1;
+  const other = next !== editSession.activeMask;
   // Re-selecting the same mask (an undo, a slot) keeps the part it was on.
-  if (next !== editSession.activeMask) editSession.activePart = -1;
+  if (other) { editSession.activePart = -1; returnTint(); }
   editSession.activeMask = next;
   const m = activeMask();
   if (!m || editSession.activePart >= (m.parts || []).length) editSession.activePart = -1;
   armForShape();
+  // From one painted layer to another the tool stays in hand.
+  if (other && TINTED_TOOLS.includes(editSession.tool)) lendTint(true);
   renderMaskList();
   renderMaskDetail();
   if (!(opts && opts.silent)) { syncEditSliders(); drawOverlay(); }
@@ -7255,12 +7529,8 @@ function selectPart(i, opts) {
 function setEditTool(tool) {
   const was = editSession.tool;
   editSession.tool = tool;
-  // Painting blind is never what you want, nor is clicking on things, so picking up
-  // the tool turns the tint on, by ticking its box where it can be seen.
-  if (["brush", "object", "depth"].includes(tool) && !editSession.showMask) {
-    editSession.showMask = true;
-    $("#mask-show").checked = true;
-  }
+  // Painting blind is never what you want, nor is clicking on things.
+  if (tool !== was && TINTED_TOOLS.includes(tool)) lendTint(true);
   // The button lit is the kind the tool is drawing.
   $$("#edit-modal [data-add-part]").forEach((b) =>
     b.classList.toggle("armed", b.dataset.addPart === tool));
@@ -7280,7 +7550,7 @@ function setEditTool(tool) {
     : tool === "object" ? "Click what you want, or drag a box round it · Alt-click what does not belong · click a mark to remove it"
     : tool === "depth" ? "Click something: the range goes round its distance"
     : tool === "crop" ? "Drag the box or its corners · press Crop again when done"
-    : tool === "wb" ? "Click something that should be grey — a white wall, a grey card, a white shirt"
+    : tool === "wb" ? "Click something that should be grey: a white wall, a grey card, a white shirt"
     : tool === "point" ? "Click the colour to move: a muddy sky, dull water, olive leaves"
     : tool === "spot" ? "Click a dust spot or blemish · [ ] = size"
     : tool === "heal" ? "Paint over what should go; it fills from around it · [ ] = size"
@@ -7357,6 +7627,7 @@ async function addShape(kind, op, group) {
   }
   // Nothing to drag for a selection the photo makes.
   setEditTool(kind === "auto" || kind === "range" ? null : kind);
+  lendTint(true);
   maskChanged(!shapeWants(activeShape()));
 }
 
@@ -7404,7 +7675,7 @@ function buildMaskRangeFields() {
   if (!wrap || wrap.dataset.built) return;
   wrap.innerHTML = LUMA_RANGE_FIELDS.map((f) =>
     `<label class="look-row" title="${escapeHtml(f.hint)}">` +
-    `<span class="look-name">${f.label}</span>` +
+    `${sliderName(f)}` +
     `<input type="range" data-luma="${f.k}" ${sliderAttrs(f)} />` +
     `<span class="look-val" data-luma-val="${f.k}"></span></label>`).join("");
   wrap.addEventListener("input", (e) => {
@@ -7446,8 +7717,8 @@ function renderShapeRange(s) {
 // ---------- automatic mask previews ----------
 // The editor rasterizes a radial or a brush itself, from the same numbers the
 // server has. It cannot do that for a segmentation, so the alpha is fetched as
-// an image — white with the coverage in its alpha channel, which is exactly what
-// the tint pipeline wants — and cached per photo and group.
+// an image (white with the coverage in its alpha channel, which is exactly what
+// the tint pipeline wants) and cached per photo and group.
 //
 // All are found on the corrected frame, so the key carries the optics: those
 // of the last settled render, which a drag of them does not change on every step.
@@ -7507,7 +7778,7 @@ function foundTintImage(s) {
 // A range selection is measured on a fixed grid over the whole ungraded frame,
 // so reproducing it here from a displayed preview would give a different answer
 // than the one being graded. Fetch it instead, keyed on the parameters that
-// decide it — the mask's identity does not, since two masks with the same range
+// decide it; the mask's identity does not, since two masks with the same range
 // select the same pixels.
 function rangeTintImage(mask) {
   // A bare range over the whole frame: the shape, if any, is painted separately
@@ -7623,7 +7894,7 @@ function buildDepthFields() {
   wrap.dataset.built = "1";
   wrap.innerHTML = DEPTH_FIELDS.map((f) =>
     `<label class="look-row" title="${escapeHtml(f.hint)}">` +
-    `<span class="look-name">${f.label}</span>` +
+    `${sliderName(f)}` +
     `<input type="range" data-depth="${f.k}" ${sliderAttrs(f)} />` +
     `<span class="look-val" data-depth-val="${f.k}"></span></label>`).join("");
   wrap.addEventListener("input", (e) => {
@@ -7648,6 +7919,7 @@ function buildDepthFields() {
 function setDepthEnd(k, v) {
   const s = activeShape();
   if (!s || s.type !== "depth") return;
+  if (editSession.tintLent) lendTint(true);
   s[k] = v;
   if (s.near > s.far) s[k === "near" ? "far" : "near"] = v;
   renderDepthTools(s);
@@ -7694,13 +7966,13 @@ async function drawDepthStrip(s, under = null) {
     map.bars.forEach((b, i) => {
       const v = (i + 0.5) / 64 * 100;
       const inside = v >= s.near && v <= s.far;
-      ctx.fillStyle = inside ? ink.getPropertyValue("--accent") : ink.getPropertyValue("--ink-faint");
+      ctx.fillStyle = inside ? ink.getPropertyValue("--lit") : ink.getPropertyValue("--ink-3");
       ctx.globalAlpha = inside ? 0.95 : 0.55;
       ctx.fillRect(x(i / 64 * 100), H - 1 - b * (H - 5), W / 64 - 1, 1 + b * (H - 5));
     });
     ctx.globalAlpha = 1;
   }
-  ctx.fillStyle = ink.getPropertyValue("--accent");
+  ctx.fillStyle = ink.getPropertyValue("--lit");
   ctx.globalAlpha = 0.16;
   ctx.beginPath();
   ctx.moveTo(s.near > 0 ? x(Math.max(0, s.near - fade)) : 0, H);
@@ -7775,6 +8047,8 @@ function savedEditTab() {
 
 function setEditTab(tab) {
   if (!EDIT_TABS.includes(tab)) throw new Error(`unknown editor tab ${tab}`);
+  openPresetPanel(false);
+  openGuidePanel(false);
   const was = editSession.tab;
   editSession.tab = tab;
   for (const k of EDIT_TABS) {
@@ -7831,7 +8105,7 @@ const EDIT_GROUPS_KEY = "pcls.editGroups";
 function restoreEditGroups() {
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem(EDIT_GROUPS_KEY) || "{}"); } catch { saved = {}; }
-  $$("#edit-modal details.edit-group[id]").forEach((d) => {
+  $$("#edit-modal :is(details.edit-group, details.edit-sub)[id]").forEach((d) => {
     if (d.id in saved) d.open = saved[d.id];
     d.addEventListener("toggle", () => {
       let now = {};
@@ -7862,12 +8136,12 @@ function renderMaskList() {
     rows.push(
       `<div class="mask-row${i === editSession.activeMask ? " active" : ""}` +
       `${m.enabled ? "" : " off"}" data-mask="${i}">` +
-      `<button class="mask-eye" data-mask-toggle="${i}" title="Show / hide this mask">` +
+      `<button class="mask-eye" data-mask-toggle="${i}" title="${m.enabled ? "Turn this layer off" : "Turn this layer on"}">` +
       `${icon(m.enabled ? "eyeOpen" : "eyeShut")}</button>` +
       `<span class="mask-icon">${icon("layers")}</span>` +
       `<span class="mask-name">${escapeHtml(maskLabel(m, i))}</span>` +
       `<span class="mask-hint">${hint}</span>` +
-      `<button class="mask-del" data-mask-del="${i}" title="Delete this mask">×</button></div>`
+      `<button class="mask-del" data-mask-del="${i}" title="Delete this layer">×</button></div>`
     );
   });
   list.innerHTML = rows.join("");
@@ -7926,6 +8200,7 @@ function renderMaskDetail() {
   const s = activeShape();
   const shaped = !!s.type;
   $("#mask-invert").classList.toggle("hidden", !shaped);
+  $("#mask-handles-note").classList.toggle("hidden", s.type !== "radial" && s.type !== "linear");
   $("#mask-feather-row").classList.toggle("hidden", !shaped || s.type === "range");
   $("#mask-invert").textContent = s.invert ? "Affect: outside" : "Affect: inside";
   $("#mask-invert").classList.toggle("active", !!s.invert);
@@ -7979,9 +8254,14 @@ function renderMaskParts(m) {
   const list = $("#mask-parts");
   const parts = m.parts || [];
   $("#mask-part-op").classList.toggle("hidden", !m.type);
-  $("#mask-part-add-label").textContent = m.type ? "Add shape" : "Add its first shape";
+  $("#mask-part-add-label").textContent = m.type ? "Add another shape" : "What it covers";
+  // Open while there is nothing yet, out of the way once there is; after that
+  // it is left as it was put.
+  const add = $("#mask-part-add"), had = add.dataset.layer === `${editSession.relPath}|${m.type ? "shaped" : "empty"}|${editSession.activeMask}`;
+  if (!had) add.open = !m.type;
+  add.dataset.layer = `${editSession.relPath}|${m.type ? "shaped" : "empty"}|${editSession.activeMask}`;
   if (!m.type) {
-    list.innerHTML = `<div class="mask-parts-empty">None yet: this layer acts nowhere until one is added.</div>`;
+    list.innerHTML = "";
     $$("#mask-part-add [data-add-part]").forEach((b) => { b.disabled = false; });
     return;
   }
@@ -8015,6 +8295,7 @@ function renderMaskParts(m) {
 
 // Any change to the selected mask's shape or strength: repaint and re-render.
 function maskChanged(immediate) {
+  if (editSession.tintLent) lendTint(true);
   renderMaskDetail();
   renderMaskList();
   drawOverlay();
@@ -8097,7 +8378,7 @@ const fx2px = (r, x) => r.x + x * r.w;
 const fy2px = (r, y) => r.y + y * r.h;
 
 // Masks are positioned against the *original* frame, because that is where they
-// are graded — crop later and a mask stays on the thing it was drawn on. The
+// are graded: crop later and a mask stays on the thing it was drawn on. The
 // overlay, though, sits on the cropped preview. maskRect answers "where would
 // the whole original frame be, given that the crop occupies `r`", so every
 // existing guide that measures against a rect keeps working unchanged.
@@ -8182,7 +8463,7 @@ function viewRoi() {
 
 // Where the *whole* photo would sit in viewport pixels at the current view.
 // Mask geometry is normalized, so every overlay coordinate keeps working when
-// zoomed — the parts outside the viewport simply fall off the canvas.
+// zoomed; the parts outside the viewport simply fall off the canvas.
 function overlayRect() {
   const img = $("#edit-img");
   if (!isZoomed()) {
@@ -8321,7 +8602,7 @@ function radialLocal(m, f) {
 // Painting fires pointermove far faster than the overlay can be redrawn, and a
 // synchronous redraw per event saturated the main thread: events then arrived
 // in bursts and the stroke appeared to leap sideways. Coalesce to one redraw
-// per animation frame — the browser never has more work queued than it can do.
+// per animation frame, so the browser never has more work queued than it can do.
 let overlayFrame = 0;
 function scheduleOverlay() {
   if (overlayFrame) return;
@@ -8376,8 +8657,8 @@ function drawOverlay() {
 
   // The checkbox is the only thing that decides this. It used to be overridden
   // while dragging or brushing, which made the control look dead: the red was
-  // there whether it was ticked or not. Arming the brush ticks it instead (see
-  // setEditTool), so what you see always matches what the box says.
+  // there whether it was ticked or not. A shape being made ticks it instead (see
+  // lendTint), so what you see always matches what the box says.
   const s = activeShape();
   const painting = s.type === "brush" && editSession.tool === "brush";
   if (editSession.showMask) {
@@ -8390,7 +8671,7 @@ function drawOverlay() {
   for (const other of maskShapes(m)) if (other !== s) drawMaskOutline(ctx, other, mr);
   drawMaskHandles(ctx, s, mr);
   // The wrap hides the system cursor for the brush, so this ring *is* the
-  // cursor — it has to stay up mid-stroke, which is exactly when you need it.
+  // cursor; it has to stay up mid-stroke, which is exactly when you need it.
   if (painting && editSession.hover) drawBrushCursor(ctx, mr);
   if (turned) ctx.restore();
 }
@@ -8413,7 +8694,7 @@ function cropRect() {
   return editSession.edit.crop || { x: 0, y: 0, w: 1, h: 1 };
 }
 
-// Aspect of the straightened, uncropped frame — the space a crop box lives in.
+// Aspect of the straightened, uncropped frame: the space a crop box lives in.
 // Deliberately not the displayed frame: with the tool off that is already
 // cropped, and every ratio computed from it would be wrong by the crop.
 function frameAspect() {
@@ -8593,7 +8874,7 @@ function drawBrushCursor(ctx, r) {
   ctx.arc(x, y, rad, 0, Math.PI * 2);
   ctx.stroke();
   ctx.lineWidth = 1.4;
-  ctx.strokeStyle = editSession.brush.erase ? "#ffd166" : "#ffffff";
+  ctx.strokeStyle = "#ffffff";
   ctx.setLineDash(editSession.brush.erase ? [5, 4] : []);
   ctx.beginPath();
   ctx.arc(x, y, rad, 0, Math.PI * 2);
@@ -8607,7 +8888,7 @@ function drawBrushCursor(ctx, r) {
   ctx.restore();
 }
 
-// Translucent red wash over the affected area — the same falloff the server
+// Translucent red wash over the affected area, with the same falloff the server
 // applies, approximated with canvas gradients.
 // A hard edge around the affected area, so the mask is readable whatever the
 // photo underneath is doing. For a brush this traces the painted strokes.
@@ -8643,7 +8924,7 @@ function drawMaskOutline(ctx, m, r) {
     }
   }
   // No brush case on purpose. A brush has no boundary to trace cheaply, and
-  // re-drawing its strokes here meant the painted area was rendered twice —
+  // re-drawing its strokes here meant the painted area was rendered twice:
   // once as the red tint and once in white on top of it. Worse, that second
   // pass replayed only the paint strokes, so erasing removed the red but left
   // a white ghost behind. The tint already shows the painted area, honouring
@@ -8662,7 +8943,7 @@ function drawMaskTint(ctx, m, r, W, H, alpha = 0.34, cheap = false) {
   if (!m.type) return;              // an empty layer selects nothing
   if (!tintCanvas) tintCanvas = document.createElement("canvas");
   // Built in CSS pixels, not device pixels. On a Retina display that is four
-  // times less area to rasterize and — the part that actually hurt — four
+  // times less area to rasterize and, the part that actually hurt, four
   // times less for the feather's blur filter to chew through. It is a soft
   // wash sitting under the photo; nobody can tell it is half resolution.
   tintCanvas.width = Math.max(1, Math.round(W));
@@ -8706,7 +8987,11 @@ function drawMaskTint(ctx, m, r, W, H, alpha = 0.34, cheap = false) {
   o.fillStyle = MASK_TINT;
   o.fillRect(0, 0, W, H);
   ctx.save();
-  // Light enough to judge the photo through it — lighter still while painting,
+  // On the photo alone: a crop cuts the frame that the mask was made in.
+  ctx.beginPath();
+  ctx.rect(r.x, r.y, r.w, r.h);
+  ctx.clip();
+  // Light enough to judge the photo through it; lighter still while painting,
   // where you need to see what you are covering.
   ctx.globalAlpha = alpha * (m.amount / 100);
   ctx.drawImage(tintCanvas, 0, 0, W, H);
@@ -8733,7 +9018,7 @@ function paintShapeLayer(o, s, r, cheap) {
 function paintMaskShape(o, m, r, inverted, cheap = false) {
   // `cheap` drops the feather while a stroke is in progress: blurring every
   // stroke on every frame was the bulk of the redraw, and the soft edge is
-  // only an indicator — the rendered photo shows the real falloff, and the
+  // only an indicator; the rendered photo shows the real falloff, and the
   // feathered tint comes back the moment the pointer lifts.
   const f = cheap ? 0 : Math.max(m.feather / 100, 0.001);
   if (m.type === "radial") {
@@ -8963,7 +9248,7 @@ function overlayDown(e) {
     // frame the masks use, so this branch has its own coordinates.
     const fv = evFracView(e);
     // Outside the box starts a fresh one, which is what dragging on a photo
-    // means everywhere else. Inside, the grips and the box itself take over —
+    // means everywhere else. Inside, the grips and the box itself take over,
     // except before there is a crop at all, when the box *is* the whole frame
     // and "move" would be a no-op drag over the entire photo. Then a drag
     // anywhere draws a new box; the corner grips still resize the frame edges.
@@ -9027,6 +9312,7 @@ function overlayDown(e) {
   }
   if (!drag) return;
   editSession.drag = drag;
+  if (editSession.tintLent) lendTint(true);
   $("#edit-overlay").setPointerCapture(e.pointerId);
   e.preventDefault();
   drawOverlay();
@@ -9258,18 +9544,11 @@ function bindMaskUi() {
       return;
     }
     const row = e.target.closest("[data-mask]");
-    if (row) selectMask(Number(row.dataset.mask));
-  });
-  // Double-clicking a mask's name renames it.
-  $("#mask-list").addEventListener("dblclick", (e) => {
-    const row = e.target.closest("[data-mask]");
-    const idx = row ? Number(row.dataset.mask) : -1;
-    const m = editSession.edit.masks[idx];
-    if (!m) return;
-    const name = prompt("Layer name:", maskLabel(m, idx));
-    if (name == null) return;
-    m.name = name.trim().slice(0, 40);
-    maskChanged(true);
+    if (!row) return;
+    selectMask(Number(row.dataset.mask));
+    // A double click goes on to the layer's name. Counted here, as choosing a
+    // layer rebuilds the list and a browser then sends no dblclick.
+    if (e.detail === 2 && activeMask()) $("#mask-name").select();
   });
 
   $("#mask-invert").addEventListener("click", () => {
@@ -9304,6 +9583,7 @@ function bindMaskUi() {
     if (!m) return;
     m.name = e.target.value.slice(0, 40);
     renderMaskList();          // not renderMaskDetail: that would fight the caret
+    syncSliderTarget();        // the heading over the sliders names the layer
     setEditDirty();
   });
   $("#mask-delete").addEventListener("click", () => deleteMask(editSession.activeMask));
@@ -9315,6 +9595,8 @@ function bindMaskUi() {
       if (!target) return;
       target[key] = parseFloat(e.target.value);
       $(`#mask-${key}-val`).textContent = fmtSlider(e.target, target[key]);
+      // Feather changes what is covered; the amount, how strong the layer is.
+      if (editSession.tintLent) lendTint(key === "feather");
       drawOverlay();
       setEditDirty();
       previewDuringDrag();
@@ -9349,7 +9631,7 @@ function bindMaskUi() {
     setEditTool(editSession.tool === "point" ? null : "point"));
   $("#point-remove").addEventListener("click", removePoint);
   $("#wb-reset").addEventListener("click", () => {
-    // Zeroes whatever the Color panel is showing, which is the mask's own pair
+    // Zeroes whatever the Colour panel is showing, which is the mask's own pair
     // while one is selected and the global one otherwise.
     const target = adjTarget();
     target.temp = 0;
@@ -9389,9 +9671,14 @@ function bindMaskUi() {
     drawOverlay();
   });
   $("#mask-show").addEventListener("change", (e) => {
-    editSession.showMask = e.target.checked;
-    drawOverlay();
+    editSession.tintLent = false;
+    showTint(e.target.checked);
   });
+  for (const touch of ["pointerdown", "input"]) {
+    $("#edit-tab-adjust").addEventListener(touch, (e) => {
+      if (e.target.closest("details.edit-group") && !e.target.closest("summary")) lendTint(false);
+    }, true);
+  }
 
   $$("#edit-modal .edit-zoom").forEach((b) =>
     b.addEventListener("click", () => setZoom(parseFloat(b.dataset.zoom))));
@@ -9476,7 +9763,7 @@ function nudgeBrushSize(delta) {
 // a full one, and overwriting was a modifier nobody can see. Which of the three
 // you were about to get depended on state the chip did not show. A row per slot
 // says what it holds, when it was put there, and carries its own save and clear
-// buttons — so every action is visible and none of them is a mode.
+// buttons, so every action is visible and none of them is a mode.
 
 // What is in a stash, for the row's label. Names the groups that are off
 // neutral rather than listing sliders: "light · colour · 2 masks" is what tells
@@ -9529,7 +9816,7 @@ function setSlots(list) {
 // and the marker goes away by itself, which is the honest answer and costs a
 // comparison the editor is already doing for the dirty flag.
 //
-// `slotTouch` breaks the tie when two slots hold the same thing — stash a
+// `slotTouch` breaks the tie when two slots hold the same thing: stash a
 // variant twice and both match, and the one you last acted on is the one you
 // mean. It is only a preference: the moment it stops matching, the scan decides.
 function markSlot() {
@@ -9552,18 +9839,18 @@ function renderSlots() {
   const list = $("#edit-slots");
   if (!list) return;
   const used = editSession.slots.filter(Boolean).length;
-  $("#slot-summary-state").textContent = used ? `· ${used} of ${EDIT_SLOTS}` : "";
+  $("#slot-summary-state").textContent = used ? `${used} of ${EDIT_SLOTS}` : "";
   list.innerHTML = Array.from({ length: EDIT_SLOTS }, (_, i) => {
     const sl = editSession.slots[i];
     const here = i === editSession.slotMark;
     // A slot you loaded or saved and have since edited away from. Nothing is
-    // written behind your back — this is the row saying so, and its save button
+    // written behind your back; this is the row saying so, and its save button
     // is how you fold the change back in.
     const stale = !here && sl && i === editSession.slotTouch;
     const cls = sl ? `filled${here ? " current" : stale ? " stale" : ""}` : "empty";
-    const what = sl ? slotSummary(editSession.slotEdits[i]) : "empty";
+    const what = sl ? slotSummary(editSession.slotEdits[i]) : "Empty";
     const when = here ? "on screen"
-      : stale ? "edited \u2014 not saved" : (sl ? slotAge(sl.saved_at) : "");
+      : stale ? "edited, not saved" : (sl ? slotAge(sl.saved_at) : "");
     const save = `<button class="slot-btn" data-slot-save="${i}" title="${
       sl ? `Overwrite slot ${i + 1} with what is on screen`
          : `Save what is on screen into slot ${i + 1}`}">${icon("save")}</button>`;
@@ -9612,8 +9899,8 @@ async function slotWrite(i, edit, name = editSession.slots[i]?.name || "", renam
     : edit ? `saved into slot ${i + 1}` : `slot ${i + 1} cleared`;
 }
 
-// Bring a stash back. Replaces the working edit outright — that is what a slot
-// is for — and leaves it unsaved, so Cancel still backs out to the photo as it
+// Bring a stash back. Replaces the working edit outright (that is what a slot
+// is for) and leaves it unsaved, so Cancel still backs out to the photo as it
 // is on disk.
 function slotLoad(i) {
   if (!editSession.slotEdits[i]) return;
@@ -9636,11 +9923,11 @@ function slotLoad(i) {
   setEditDirty();
   renderSlots();
   fetchEditPreview(true);
-  $("#edit-status").textContent = `slot ${i + 1} loaded — press Save to keep it`;
+  $("#edit-status").textContent = `Slot ${i + 1} loaded. Save keeps it on the photo.`;
 }
 
 function bindSlots() {
-  $("#edit-slots").addEventListener("click", (e) => {
+  $("#edit-slots").addEventListener("click", async (e) => {
     const save = e.target.closest("[data-slot-save]");
     if (save) { slotWrite(Number(save.dataset.slotSave), editPayload()); return; }
     const del = e.target.closest("[data-slot-del]");
@@ -9648,13 +9935,13 @@ function bindSlots() {
     const named = e.target.closest("[data-slot-name]");
     if (named) {
       const i = Number(named.dataset.slotName), sl = editSession.slots[i];
-      const name = prompt(`A name for slot ${i + 1}. An export with its versions names its file `
-        + `after the photo and this, as IMG_0001_${sl.name || "bw"}.jpg.`, sl.name || "");
-      if (name !== null) slotWrite(i, sl.edit, name.trim(), true);
+      const name = await askName(`Name slot ${i + 1}`, "An export with its versions names this one's file "
+        + `after the photo and the slot, as in IMG_0001_${sl.name || "bw"}.jpg.`, sl.name || "", "Name it");
+      if (name !== null) slotWrite(i, sl.edit, name, true);
       return;
     }
     // The row itself only ever loads. Saving is the button, always, full slot
-    // or empty — one action per control.
+    // or empty: one action per control.
     const row = e.target.closest("[data-slot]");
     if (row) slotLoad(Number(row.dataset.slot));
   });
@@ -9669,8 +9956,8 @@ function bindSlots() {
 // the panel, the hover preview, the thumbnails and Apply to more all agree.
 
 const PRESET_PART_LABELS = {
-  light: "Light", color: "Color", detail: "Detail & effects", ai_denoise: "AI denoise", creative: "Creative",
-  curve: "Tone curve", mixer: "Color mixer", grading: "Color grading", look: "Look",
+  light: "Light", color: "Colour", detail: "Detail & effects", ai_denoise: "AI denoise", creative: "Creative",
+  curve: "Tone curve", mixer: "Colour mixer", grading: "Colour grading", look: "Look",
   film: "Film", layers: "Layers", portrait: "Portrait (all faces)", crop: "Crop & straighten",
   lens: "Lens & perspective", watermark: "Watermark", auto_light: "Auto light",
   keep_light: "Keep brightness",
@@ -9685,7 +9972,7 @@ const PRESET_PART_GROUPS = [
 ];
 // Parts with no values, worked out from each photo on apply; "All" leaves them.
 const PRESET_FROM_PHOTO = ["auto_light", "keep_light"];
-const PRESET_THUMB_EDGE = 160;
+const PRESET_THUMB_EDGE = 360;
 const PRESET_HOVER_MS = 220;
 
 async function loadPresets() {
@@ -9698,7 +9985,7 @@ async function loadPresets() {
 
 function renderPresetOptions(selectId) {
   const opts = (list) => list.map((p) => {
-    // Flag the ones that carry local adjustments — those are the presets the
+    // Flag the ones that carry local adjustments: those are the presets the
     // add/replace choice actually matters for.
     const n = ((p.edit && p.edit.masks) || []).length;
     const suffix = n ? `  ·  ${n} mask${n === 1 ? "" : "s"}` : "";
@@ -9874,7 +10161,7 @@ function removeLivePreset() {
 function presetPanelOpen() { return !$("#preset-panel").classList.contains("hidden"); }
 
 function openPresetPanel(open) {
-  if (open) openGuidePanel(false);
+  if (open) { openGuidePanel(false); lendTint(false); }
   $("#preset-panel").classList.toggle("hidden", !open);
   $("#preset-open").setAttribute("aria-expanded", String(open));
   $("#preset-open").classList.toggle("active", open);
@@ -9898,13 +10185,12 @@ function renderPresetList() {
   const list = $("#preset-list");
   if (!list) return;
   const live = editSession.livePreset ? livePreset() : null;
+  // The picture is what a preset is chosen by; what it sets is in the hint.
   const row = (p) =>
-    `<div class="preset-item${live && live.id === p.id ? " active" : ""}" data-preset="${p.id}" ` +
-    `role="button" tabindex="0"${p.hint ? ` title="${escapeAttr(p.hint)}"` : ""}>` +
+    `<div class="preset-item${live && live.id === p.id ? " active" : ""}" data-preset="${p.id}" role="button" tabindex="0" ` +
+    `title="${escapeAttr([p.hint, `Sets: ${presetChips(p).join(", ")}`].filter(Boolean).join("\n"))}">` +
     `<img class="preset-thumb" data-preset-thumb="${p.id}" alt="" />` +
-    `<div class="preset-text"><span class="preset-name">${escapeHtml(p.name)}</span>` +
-    `<span class="preset-chips">${presetChips(p).map((c) =>
-      `<span class="preset-chip">${escapeHtml(c)}</span>`).join("")}</span></div>` +
+    `<span class="preset-name">${escapeHtml(p.name)}</span>` +
     (p.builtin ? "" : `<button class="mask-del" data-preset-del="${p.id}" title="Delete this preset">×</button>`) +
     `</div>`;
   list.innerHTML = presetSections().map((sec) =>
@@ -9957,7 +10243,10 @@ async function renderPresetThumbs() {
       presetThumbs.set(key, url);
     }
     const img = $(`#preset-list [data-preset-thumb="${p.id}"]`);
-    if (img) img.src = url;
+    if (img) {
+      img.onload = () => $("#preset-list").classList.toggle("tall", img.naturalHeight > img.naturalWidth);
+      img.src = url;
+    }
   }
 }
 
@@ -10001,7 +10290,8 @@ function presetHoverEnd() {
 
 async function deletePreset(id) {
   const preset = state.presets.find((p) => p.id === id);
-  if (!preset || !confirm(`Delete the preset "${preset.name}"?`)) return;
+  if (!preset || !(await sure(`Delete the preset "${preset.name}"?`, "Photos edited with it keep their edits.",
+      "Delete", { danger: true }))) return;
   const res = await fetch(`/api/presets/${encodeURIComponent(id)}`, { method: "DELETE" });
   if (!res.ok) throw new Error(`preset delete failed: ${res.status}`);
   state.presets = (await res.json()).presets || [];
@@ -10058,7 +10348,7 @@ async function confirmPresetSave() {
   const name = $("#preset-save-name").value.trim();
   if (!name) { $("#preset-save-status").textContent = "Give it a name."; $("#preset-save-name").focus(); return; }
   if (state.presets.some((p) => p.name === name)
-      && !confirm(`There is a preset called "${name}" already. Replace it?`)) return;
+      && !(await sure(`Replace "${name}"?`, "There is a preset with this name already.", "Replace", { danger: true }))) return;
   const res = await fetch("/api/presets", {
     ...JSON_POST, body: JSON.stringify({ name, edit: editBody(editSession.edit), parts: [...presetSave.parts] }),
   });
@@ -10071,9 +10361,6 @@ async function confirmPresetSave() {
 
 function bindPresets() {
   $("#preset-open").addEventListener("click", () => openPresetPanel(!presetPanelOpen()));
-  document.addEventListener("pointerdown", (e) => {
-    if (presetPanelOpen() && !e.target.closest("#preset-panel, #preset-open")) openPresetPanel(false);
-  });
   const list = $("#preset-list");
   list.addEventListener("click", (e) => {
     const del = e.target.closest("[data-preset-del]");
@@ -10129,7 +10416,7 @@ async function downloadSelection() {
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
-      alert("Download failed: " + errText(err, res));
+      tell("The photos were not saved", errText(err, res));
       return;
     }
     const info = await res.json();
@@ -10145,7 +10432,7 @@ async function downloadSelection() {
   }
 }
 
-// Says where the files went and offers to open it — a path in a toast you
+// Says where the files went and offers to open it; a path in a toast you
 // cannot act on is just trivia.
 function showDownloadToast(text, dir) {
   const el = $("#download-toast");
@@ -10297,7 +10584,7 @@ async function startOriginalsDelete() {
   const res = await fetch("/api/originals/delete", { ...JSON_POST, body: JSON.stringify(body) });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    alert("Could not start: " + errText(err, res));
+    tell("The delete did not start", errText(err, res));
     return;
   }
   setOriginalsStep("run");
@@ -10343,7 +10630,7 @@ function bindOriginals() {
   $("#delete-rejects-btn").addEventListener("click", () => {
     closeMenus();
     const rels = state.photos.filter((p) => p.decision === "reject").map((p) => p.rel_path);
-    if (!rels.length) { alert("No photo in this project is rejected."); return; }
+    if (!rels.length) { tell("Nothing to delete", "No photo in this project is rejected."); return; }
     openOriginalsModal(rels, `Delete the originals of ${plural(rels.length, "rejected photo")}`);
   });
   $("#originals-grid").addEventListener("click", (e) => {
@@ -10746,13 +11033,13 @@ async function runBulkApply(rels) {
     return;
   }
   const left = Object.keys(skipped).length;
-  if (left) alert(`${pluralPhrase(left, "photo has", "photos have")} nothing for some of the `
-                  + "automatic layers, so those layers were left out there.");
   closeBulkModal();
   clearSelection();
   recomputeFilter();
   renderMain();
   showUndoToast(`${done(plural(n, "photo"))}.`, () => restoreEdits(before));
+  if (left) tell("Some layers were left out", `${pluralPhrase(left, "photo has", "photos have")} nothing for some `
+    + "of the automatic layers, so those layers are not on them.");
 }
 
 // Photos as the server now has them, into the grid's copy (`edited_at` moves
@@ -10778,7 +11065,7 @@ function takeEdits(wire) {
 // the server handed them over before the change.
 async function restoreEdits(before) {
   const got = await bulkPost("/api/edit/restore", { photos: before });
-  if (got.error) { alert("Undo failed: " + got.error); return; }
+  if (got.error) { tell("The undo failed", got.error); return; }
   takeEdits(got.data.photos);
   recomputeFilter();
   renderMain();
@@ -10841,6 +11128,13 @@ function syncModalBoxes() {
   }).join("");
 }
 
+// What the app suggests and why, in a line.
+function suggestionHtml(photo) {
+  const s = photo.auto_suggestion;
+  return [s ? `Suggested: <b class="${s}">${AUTO_LABEL[s].toLowerCase()}</b>` : "",
+    escapeHtml(explainScores(photo).join(". "))].filter(Boolean).join(". ");
+}
+
 function renderModal() {
   const photo = state.filteredPhotos[state.modal.idx];
   if (!photo) { closeModal(); return; }
@@ -10852,19 +11146,18 @@ function renderModal() {
   syncModalOriginal();
   $("#modal-title").textContent = basename(shownRel);
   $("#modal-title").title = shownRel;
-  $("#modal-meta").textContent = `${state.modal.idx + 1} of ${state.filteredPhotos.length} · ${photo.scene}`;
+  $("#modal-meta").textContent = `${state.modal.idx + 1} of ${state.filteredPhotos.length}, ${sceneLabel(photo.scene)}`;
+  $("#modal-line").className = `decision-line ${photo.decision || ""}`;
   const cmp = $("#modal-compare");
   cmp.classList.toggle("hidden", !kind);
   cmp.classList.toggle("active", comparing);
-  cmp.textContent = kind === "hdr"
-    ? (comparing ? "showing: 0 EV original" : "showing: HDR merged")
-    : (comparing ? "showing: original" : "showing: edited");
+  cmp.setAttribute("aria-pressed", comparing);
+  cmp.textContent = kind === "hdr" ? "0 EV frame" : "Original";   // lit while it is what shows
   if (kind === "hdr") {
     // Preload the other version so the toggle is instant.
     new Image().src = "/img/" + enc(comparing ? photo.rel_path : photo.base) + `?edge=${screenEdge()}`;
   }
-  $$("#modal-decide .btn-decision").forEach((b) =>
-    b.classList.toggle("active", b.dataset.decision === photo.decision));
+  markDecision("#modal-decide", photo);
   $("#modal-marks").innerHTML = starsHtml(photo.rating, "stars clickable")
     + (photo.label ? `<span class="label-dot ${photo.label}" title="${LABEL_NAMES[photo.label]} label"></span>` : "");
   const ex = photo.exif || {};
@@ -10873,9 +11166,8 @@ function renderModal() {
     ex.camera, ex.lens, ex.focal, ex.aperture, ex.shutter, ex.iso_text,
   ].filter(Boolean).join("  ·  ");
   const s = photo.scores || {};
-  const eye = s.eye_open != null ? s.eye_open.toFixed(3) : "—";
-  const suggestion = photo.auto_suggestion ? `Suggested: ${AUTO_LABEL[photo.auto_suggestion] || photo.auto_suggestion}` : "";
-  $("#modal-scores").textContent = [suggestion, ...explainScores(photo)].filter(Boolean).join("  ·  ");
+  const eye = s.eye_open != null ? s.eye_open.toFixed(3) : "not read";
+  $("#modal-scores").innerHTML = suggestionHtml(photo);
   // The numbers the words come from, for whoever wants them.
   $("#modal-scores").title =
     `blur ${(s.blur ?? 0).toFixed(0)} (rank ${(s.blur_pct ?? 0).toFixed(2)}) · ` +
@@ -11147,6 +11439,24 @@ function decisionForKey(k) {
   return undefined;
 }
 
+// Tab goes round inside the dialog on top. Without this the focus walks on
+// through the page behind it, where nothing shows that it has it.
+const FOCUSABLE = "a[href], button, input, select, textarea, summary, [tabindex]:not([tabindex='-1'])";
+
+function tabInDialog(e) {
+  const height = (d) => Number(getComputedStyle(d).zIndex) || 0;
+  const top = [...$$(".scrim:not(.hidden)")].reduce((a, b) => (a && height(a) > height(b) ? a : b), null);
+  if (!top) return false;
+  const stops = [...top.querySelectorAll(FOCUSABLE)].filter((el) => !el.disabled && el.getClientRects().length);
+  const at = stops.indexOf(document.activeElement);
+  const leaving = e.shiftKey ? at <= 0 : at < 0 || at === stops.length - 1;
+  if (leaving && stops.length) {
+    e.preventDefault();
+    stops[e.shiftKey ? stops.length - 1 : 0].focus();
+  }
+  return true;
+}
+
 function bindKeys() {
   document.addEventListener("keydown", async (e) => {
     // A tour owns the keyboard while it is up: arrows and Enter walk it, Esc
@@ -11158,16 +11468,11 @@ function bindKeys() {
       e.preventDefault();
       return;
     }
-    // A question on screen takes Esc (the answer that changes nothing) and
-    // Enter (the primary one), and nothing else. First, as it sits above
-    // everything, Preferences included: one asked from there was left
-    // unanswered while Esc closed Preferences behind it.
-    if (!$("#choice-modal").classList.contains("hidden")) {
-      if (e.key === "Escape") answerChoice($("#choice-modal").dataset.escape);
-      else if (e.key === "Enter") answerChoice($("#choice-modal").dataset.enter);
-      e.preventDefault();
-      return;
-    }
+    // A question on screen comes first, as it sits above everything,
+    // Preferences included: one asked from there was left unanswered while Esc
+    // closed Preferences behind it.
+    if (!$("#choice-modal").classList.contains("hidden")) { choiceKey(e); return; }
+    if (e.key === "Tab" && !e.metaKey && !e.ctrlKey && !e.altKey && tabInDialog(e)) return;
     // Saving a preset: Esc backs out; typing its name must not reach the editor.
     if (!$("#preset-save-modal").classList.contains("hidden")) {
       if (e.key === "Escape") { $("#preset-save-modal").classList.add("hidden"); e.preventDefault(); }
@@ -11238,7 +11543,7 @@ function bindKeys() {
     const k = selectAll ? SELECT_ALL_KEY : e.key;
 
     // A text field owns its letters. Without this a filter box cannot be typed
-    // into at all, because "a" is pick and "r" is reject — which is exactly what
+    // into at all, because "a" is pick and "r" is reject, which is exactly what
     // happened to the class filter in the re-score dialog. Checkboxes, radios and
     // sliders are deliberately not counted: clicking one should not swallow the
     // grid shortcuts afterwards. Escape always gets through, so a dialog can
@@ -11264,7 +11569,7 @@ function bindKeys() {
       return;
     }
 
-    // The relink dialog (landing) — Esc only.
+    // The relink dialog (landing): Esc only.
     if (!$("#relink-modal").classList.contains("hidden")) {
       if (k === "Escape") { closeRelinkModal(); e.preventDefault(); }
       return;
@@ -11337,8 +11642,9 @@ function bindKeys() {
         e.preventDefault(); return;
       }
       if (k === "\\") {
-        $("#mask-show").checked = editSession.showMask = !editSession.showMask;
-        drawOverlay(); e.preventDefault(); return;
+        editSession.tintLent = false;
+        showTint(!editSession.showMask);
+        e.preventDefault(); return;
       }
       if (k === "|") {
         // One key for every mark on the photo: any up hides them all.
@@ -11417,7 +11723,7 @@ function bindKeys() {
 
     // grid mode
     if (!state.filteredPhotos.length) return;
-    const layout = LAYOUTS[state.pageSize];
+    const layout = gridShape();
     const cols = layout.cols;
     const i = state.cursorIdx;
 
@@ -11482,10 +11788,10 @@ async function leaveProject(next) {
   if (res.status === 409) {
     const err = await res.json();
     const what = err.detail.charAt(0).toUpperCase() + err.detail.slice(1);
-    alert(`${what}. Let it finish, or stop it, before leaving this project.`);
+    tell("This project is still busy", `${what}. Let it finish, or stop it, before leaving.`);
     return;
   }
-  if (!res.ok) { alert("Could not close the project: " + res.status); return; }
+  if (!res.ok) { tell("The project did not close", `The app answered with an error (${res.status}).`); return; }
   if (next) sessionStorage.setItem("pcls.openNext", next);
   location.reload();
 }
@@ -11531,7 +11837,7 @@ function histogramOf(url) {
 }
 
 function drawHistogram(bins) {
-  const cv = $("#insp-histogram"), g = cv.getContext("2d");
+  const cv = $("#insp-histogram"), g = cv.getContext("2d"), dx = cv.width / 255;
   g.clearRect(0, 0, cv.width, cv.height);
   if (!bins) return;
   // Scaled to the tallest bin short of the extremes, so a clipped white sky
@@ -11539,12 +11845,13 @@ function drawHistogram(bins) {
   let top = 1;
   for (const ch of ["r", "g", "b"]) for (let i = 1; i < 255; i++) top = Math.max(top, bins[ch][i]);
   g.globalCompositeOperation = "lighter";
-  for (const [ch, col] of [["r", "rgba(230,80,80,0.7)"], ["g", "rgba(80,200,110,0.7)"], ["b", "rgba(90,140,240,0.7)"]]) {
+  // Together the three add up to a grey, so only a cast has a colour.
+  for (const [ch, col] of [["r", "rgb(150,50,46)"], ["g", "rgb(36,118,56)"], ["b", "rgb(44,62,128)"]]) {
     g.fillStyle = col;
     g.beginPath();
     g.moveTo(0, cv.height);
-    for (let i = 0; i < 256; i++) g.lineTo(i, cv.height - Math.min(1, bins[ch][i] / top) * cv.height);
-    g.lineTo(255, cv.height);
+    for (let i = 0; i < 256; i++) g.lineTo(i * dx, cv.height - Math.min(1, bins[ch][i] / top) * cv.height);
+    g.lineTo(cv.width, cv.height);
     g.closePath();
     g.fill();
   }
@@ -11566,6 +11873,15 @@ async function nameLens(photo, shown) {
   shown();
 }
 
+// Reject, Review and Pick for one photo: what was decided is filled, and while
+// nothing is, what the app suggests has its colour.
+function markDecision(sel, p) {
+  $$(`${sel} .btn-decision`).forEach((b) => {
+    b.classList.toggle("active", b.dataset.decision === p.decision);
+    b.classList.toggle("suggested", !p.decision && b.dataset.decision === p.auto_suggestion);
+  });
+}
+
 function renderInspector() {
   if (!inspectorOn() || !$("#inspector").offsetParent) return;
   const p = state.filteredPhotos[state.cursorIdx];
@@ -11580,12 +11896,18 @@ function renderInspector() {
   const ex = p.exif || {};
   $("#insp-when").textContent = [ex.captured_at ? ex.captured_at.replace(/^(\d{4}):(\d\d):(\d\d)/, "$1-$2-$3") : "",
     p.edit ? "Edited" : ""].filter(Boolean).join("  ·  ");
-  $("#insp-suggestion").innerHTML = p.auto_suggestion
-    ? `<span class="auto-badge ${p.auto_suggestion}">${AUTO_LABEL[p.auto_suggestion]}</span>`
-      + `<span class="insp-badness" title="How bad it looks: lower is better">badness ${(p.scores?.badness ?? 0).toFixed(2)}</span>`
-    : "—";
-  $("#insp-reasons").innerHTML = explainScores(p).map((r) => `<li>${escapeHtml(r)}</li>`).join("");
-  $$("#insp-decide .btn-decision").forEach((b) => b.classList.toggle("active", b.dataset.decision === p.decision));
+  $("#insp-exposure").innerHTML = [ex.shutter, ex.aperture, ex.iso_text, ex.focal].filter(Boolean)
+    .map((v) => `<span>${escapeHtml(v)}</span>`).join("");
+  const hint = $("#insp-suggestion");
+  hint.closest(".insp-section").classList.toggle("hidden", !p.auto_suggestion);
+  hint.className = p.auto_suggestion || "";
+  hint.textContent = p.auto_suggestion ? AUTO_LABEL[p.auto_suggestion].toLowerCase() : "";
+  // The number the suggestion comes from goes last, for whoever wants it.
+  $("#insp-reasons").innerHTML = [...explainScores(p),
+    p.scores?.badness != null ? `Badness ${p.scores.badness.toFixed(2)}, lower is better` : ""]
+    .filter(Boolean).map((r) => `<li>${escapeHtml(r)}</li>`).join("");
+  markDecision("#insp-decide", p);
+  $("#insp-edit").textContent = p.edit ? "Open the edit" : "Edit";
   $("#insp-stars").innerHTML = starsHtml(p.rating, "stars clickable");
   $$("#insp-marks .label-chip").forEach((c) => c.classList.toggle("active", c.dataset.label === p.label));
   const faces = (p.faces || []).map((f, fi) => ({ f, fi, person: f.person_id ? state.peopleById.get(f.person_id) : null }))
@@ -11709,7 +12031,7 @@ function quickCurveInit() {
   quickCurve.widget = makeCurve(cv, {
     edit: () => quickCurve.edit,
     channel: () => "curve",
-    colour: () => curveState.accent,
+    colour: () => CURVE_CHANNELS[0].tint,
     faint: () => [],
     change() {
       const now = quickCurve.edit, was = quickCurve.loaded, to = {};
@@ -11808,7 +12130,7 @@ async function quickPump() {
     const got = await bulkPost("/api/edit/quick", { rel_paths: item.rels, ...item.change });
     if (got.error) {
       quickQueue.items = [];
-      alert("Quick edit failed: " + got.error);
+      tell("The quick edit failed", got.error);
       break;
     }
     takeEdits(got.data.photos);
@@ -11998,9 +12320,9 @@ function buildComparePanes() {
   wrap.dataset.n = compare.photos.length;
   wrap.classList.toggle("zoomed", compare.zoom);
   wrap.innerHTML = compare.photos.map((_, i) => `<section class="cmp-pane" data-i="${i}">
-      <header><span class="cmp-name"></span><span class="cmp-marks"></span><span class="cmp-decision"></span></header>
       <div class="cmp-view"><img alt="" draggable="false" /></div>
-      <footer class="cmp-why"></footer>
+      <div class="cmp-line"></div>
+      <footer><span class="cmp-name"></span><span class="cmp-marks"></span><span class="cmp-why"></span><span class="cmp-decision"></span></footer>
     </section>`).join("");
   wrap.querySelectorAll(".cmp-pane").forEach((pane, i) => {
     pane.addEventListener("pointerdown", () => setCompareActive(i));
@@ -12031,15 +12353,15 @@ function renderCompare() {
     pane.classList.toggle("active", i === compare.active);
     pane.querySelector(".cmp-name").textContent = basename(p.rel_path);
     pane.querySelector(".cmp-name").title = p.rel_path;
-    pane.querySelector(".cmp-marks").innerHTML = starsHtml(p.rating)
+    pane.querySelector(".cmp-marks").innerHTML = (p.rating ? starsHtml(p.rating) : "")
       + (p.label ? `<span class="label-dot ${p.label}"></span>` : "");
+    pane.querySelector(".cmp-line").className = `cmp-line ${p.decision || ""}`;
     const d = pane.querySelector(".cmp-decision");
     d.className = "cmp-decision" + (p.decision ? ` ${p.decision}` : "");
     d.textContent = p.decision ? AUTO_LABEL[p.decision] : "Undecided";
-    const suggestion = p.auto_suggestion ? `Suggested: ${AUTO_LABEL[p.auto_suggestion]}` : "";
-    pane.querySelector(".cmp-why").textContent = [suggestion, ...explainScores(p)].filter(Boolean).join("  ·  ");
+    pane.querySelector(".cmp-why").innerHTML = suggestionHtml(p);
   });
-  $("#compare-title").textContent = `Compare ${compare.photos.length}`;
+  $("#compare-title").textContent = `Comparing ${compare.photos.length} photos`;
   setBtnLabel($("#compare-zoom"), compare.zoom ? "Fit" : "100%");
 }
 
@@ -12384,7 +12706,7 @@ async function mergeWorkspace(source, target) {
   let pre;
   try {
     pre = await postJSON("/api/workspaces/merge/preview", { source, target });
-  } catch (e) { alert("Cannot merge: " + e.message); return; }
+  } catch (e) { tell("These workspaces cannot be merged", e.message); return; }
   const from = basename(source), into = basename(target);
   const n = pre.projects + pre.deleted;
   const lines = [
@@ -12410,10 +12732,10 @@ async function mergeWorkspace(source, target) {
   let out;
   try {
     out = await postJSON("/api/workspaces/merge", { source, target });
-  } catch (e) { alert("Merge failed: " + e.message); return; }
+  } catch (e) { tell("The workspaces were not merged", e.message); return; }
   const failed = out.results.filter((r) => r.error);
   if (failed.length) {
-    alert(`Not moved, so ${from} stays:\n\n` + failed.map((r) => `${r.name}: ${r.error}`).join("\n"));
+    tell(`${from} stays in the list`, "Not moved:\n\n" + failed.map((r) => `${r.name}: ${r.error}`).join("\n"));
   }
   workspaceState.list = out.workspaces || [];
   workspaceState.current = out.current;
@@ -12550,6 +12872,7 @@ function bindUi() {
   bindInspector();
   bindTopbar();
   bindMenu("#workspace-btn", "#workspace-menu");
+  bindMenu("#view-btn", "#view-menu");
   $("#landing-new-project").addEventListener("click", () => openWizard());
   $("#projects-sort").addEventListener("change", () => {
     try { localStorage.setItem("pcls.projectsSort", $("#projects-sort").value); } catch { /* private */ }
@@ -12571,6 +12894,8 @@ function bindUi() {
   bindSliderLooks();
   bindMenu("#more-btn", "#more-menu");
   bindGridHover();
+  bindSceneStrip();
+  bindFolds();
   bindKeysSheet();
   bindChanges();
   $$(".filter").forEach((b) => b.addEventListener("click", () => setFilter(b.dataset.filter)));
@@ -12794,8 +13119,10 @@ function bindUi() {
   });
   $("#relink-confirm").addEventListener("click", confirmRelink);
   $("#relink-project").addEventListener("change", (e) => relinkShow(relinkState.choices[+e.target.value]));
-  $("#wizard-close").addEventListener("click", () => {
-    if (confirm("Cancel project setup?")) closeWizard();
+  $("#wizard-close").addEventListener("click", async () => {
+    // Nothing is lost while no folder is chosen.
+    if (!$("#wiz-photo-dir").value.trim()
+        || await sure("Stop setting up this project?", "Nothing has been made yet.", "Stop", { no: "Keep going" })) closeWizard();
   });
   $("#wizard-back").addEventListener("click", () => {
     if (wizardState.step > 1) showWizardStep(wizardState.step - 1);
@@ -12812,7 +13139,7 @@ function bindUi() {
       if (!wizardState.photoInfo?.usable) return;
     }
     const ok = validateWizardStep(wizardState.step);
-    if (ok !== true) { alert(ok); return; }
+    if (ok !== true) { tell(ok); return; }
     if (wizardState.step < 3) showWizardStep(wizardState.step + 1);
   });
   $("#wizard-create").addEventListener("click", createProject);
@@ -12834,7 +13161,10 @@ function bindUi() {
   });
   $("#wiz-gap").addEventListener("input", (e) => {
     const v = parseInt(e.target.value, 10);
-    if (v >= 1) $("#wiz-gap-range").value = Math.min(180, v);
+    if (v >= 1) {
+      $("#wiz-gap-range").value = Math.min(180, v);
+      paintSlider($("#wiz-gap-range"));
+    }
     renderScenePreview();
   });
   $$("#wiz-scene-cards .option-card").forEach((card) => {
@@ -12857,7 +13187,7 @@ function bindUi() {
 // ---------- People modal ----------
 function openPeopleModal() {
   if (!state.people.length) {
-    alert("No people yet. Press group first.");
+    tell("No people yet", "Group faces, under People, finds who is in the photos.");
     return;
   }
   const list = $("#people-list");
@@ -12928,7 +13258,7 @@ function refreshPeopleSections() {
     card.querySelector(".priority-badge").textContent = `#${i + 1}`;
   });
   excludedWrap.querySelectorAll(".person-card").forEach((card) => {
-    card.querySelector(".priority-badge").textContent = "—";
+    card.querySelector(".priority-badge").textContent = "";
   });
   $("#active-count").textContent = activeWrap.children.length;
   $("#excluded-count").textContent = excludedWrap.children.length;
@@ -13015,7 +13345,7 @@ async function savePeople() {
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    alert("Save failed: " + errText(err, res));
+    tell("The names were not saved", errText(err, res));
     return;
   }
   const result = await res.json();
@@ -13047,7 +13377,7 @@ const CLUSTER_FIELDS = [
 
 async function openClusterModal() {
   const res = await fetch("/api/cluster/settings", { cache: "no-store" });
-  if (!res.ok) { alert("Could not read clustering settings: " + res.status); return; }
+  if (!res.ok) { tell("The grouping settings could not be read", `The app answered with an error (${res.status}).`); return; }
   const info = await res.json();
   clusterEdit.settings = { ...info.settings };
   clusterEdit.defaults = info.defaults;
@@ -13072,9 +13402,10 @@ function renderClusterModal() {
   $("#cl-subject-on").disabled = !clusterEdit.available;
   $("#cl-subject-fields").classList.toggle("disabled", !on);
   $$("#cl-subject-fields input").forEach((i) => { i.disabled = !on; });
+  paintSliders($("#cluster-modal"));
   $("#cl-subject-note").textContent = clusterEdit.available
     ? `Detected: ${clusterEdit.classes.join(", ")}. Appearance-based, so two
-       same-colour, same-shape subjects will land together — rename or hide a
+       same-colour, same-shape subjects will land together: rename or hide a
        group from the Subjects panel.`.replace(/\s+/g, " ")
     : "This project has no subject detection turned on, so there is nothing "
       + "detected to group. Turn it on from the Subjects panel (it re-scores).";
@@ -13112,7 +13443,7 @@ async function startCluster(settings) {
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    alert("Grouping failed: " + errText(err, res));
+    tell("The grouping did not start", errText(err, res));
     return;
   }
   $("#score-title").textContent = "Grouping…";
@@ -13144,7 +13475,7 @@ function pollClusterStatus() {
       if (s.error) {
         $("#score-progress").classList.add("hidden");
         $("#score-title").textContent = "Scoring photos…";
-        alert("Clustering failed: " + s.error);
+        tell("The grouping failed", s.error);
         return;
       }
       const prevScene = state.selectedScene;
@@ -13277,7 +13608,7 @@ function pollScoreStatus(mode = "rescore") {
       }
       if (s.error) {
         $("#score-progress").classList.add("hidden");
-        alert("Scoring failed: " + s.error);
+        tell("The scoring failed", s.error);
         return;
       }
       const prevScene = state.selectedScene;
@@ -13656,7 +13987,8 @@ async function browseWorkspaceFolder() {
   const result = res.ok ? await res.json() : {};
   if (!result.path) return null;
   const problem = workspaceProblem(await inspectFolder(result.path));
-  if (problem && !confirm(`${problem}\n\n${result.path}\n\nUse it anyway?`)) return null;
+  if (problem && !(await sure("Use this folder as a workspace?", `${problem}\n\n${result.path}`, "Use it anyway",
+      { danger: true }))) return null;
   return result.path;
 }
 
@@ -13702,7 +14034,8 @@ async function addWorkspace() {
 
 async function forgetWorkspace() {
   if (!workspaceState.current) return;
-  if (!confirm(`Remove this workspace from the list?\n${workspaceState.current}\n\n(The folder and its projects are NOT deleted.)`)) return;
+  if (!(await sure(`Take ${basename(workspaceState.current)} off the list?`,
+      `${workspaceState.current}\n\nThe folder and its projects stay as they are.`, "Take off the list"))) return;
   const res = await fetch("/api/workspaces/forget", {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ dir: workspaceState.current }),
@@ -13775,34 +14108,41 @@ function renderProjectGrid(projects) {
     : by === "photos" ? b.photos - a.photos
     : (b.opened_at || "").localeCompare(a.opened_at || "") || a.name.localeCompare(b.name));
 
-  for (const p of sorted) {
+  wrap.classList.toggle("few", sorted.length <= 3);
+  for (const [i, p] of sorted.entries()) {
+    // The one last worked on is the one most likely wanted, so it is shown large.
+    const lead = i === 0 && by === "opened" && sorted.length > 3 && p.opened_at && p.photos_exist;
     const card = document.createElement("div");
-    card.className = "project-card" + (p.photos_exist ? "" : " missing")
+    card.className = "project-card" + (lead ? " lead" : "") + (p.photos_exist ? "" : " missing")
       + (projectSel.dirs.has(p.project_dir) ? " selected" : "");
-    const pct = p.photos ? (100 * p.decided / p.photos) : 0;
-    const counts = p.project_missing ? "Not found"
-      : p.scored_at
-      ? `${plural(p.photos, "photo")}${p.picks ? ` · ${plural(p.picks, "pick")}` : ""}`
-      : "Not scored yet";
+    card.title = [p.photo_dir, p.location === "photos" ? "The project is kept with its photos" : "",
+                  p.scored_at && !p.project_missing ? `${p.decided} of ${p.photos} decided` : ""]
+      .filter(Boolean).join("\n");
+    const left = p.photos - p.decided;
+    const facts = p.project_missing ? "Not found"
+      : !p.scored_at ? "Not scored yet"
+      : [plural(p.photos, "photo"), p.picks ? plural(p.picks, "pick") : "",
+         !p.photos ? "" : left === 0 ? "all decided" : left === p.photos ? "" : `${left} left`].filter(Boolean).join(", ");
     const cover = p.cover
       ? `<img loading="lazy" alt="" src="/api/projects/cover?project_dir=${encodeURIComponent(p.project_dir)}&rel=${encodeURIComponent(p.cover)}" />`
       : `<span class="project-cover-empty">${icon("folder")}</span>`;
+    const lost = p.project_missing || !p.photos_exist;
     card.innerHTML = `
       <span class="project-cover">${cover}</span>
+      ${p.strip ? stripSvg(p.strip, lead ? 480 : 220) : ""}
       <span class="project-body">
-        <span class="project-name">${escapeHtml(p.name)}</span>
-        <span class="project-meta">${counts}</span>
-        ${p.project_missing ? "" : `<span class="project-progress" title="${p.decided} of ${p.photos} decided"><i style="width:${pct.toFixed(1)}%"></i></span>
-        <span class="project-foot"><span>${p.decided} of ${p.photos} decided</span><span>${sinceText(p.opened_at)}</span></span>`}
-        <span class="project-path" title="${escapeHtml(p.photo_dir || "")}">${icon("folder")} ${escapeHtml(basename(p.photo_dir || ""))}</span>
-        <span class="project-where">${p.location === "photos" ? "Kept with the photos" : "In the workspace"}</span>
-        ${p.project_missing || !p.photos_exist ? `<span class="project-missing"${p.drive_missing
-            ? ` title="On ${escapeHtml(p.drive_missing)}, which is not connected"` : ""}>${icon("warning")} ${p.drive_missing
+        <button type="button" class="project-name">${escapeHtml(p.name)}</button>
+        <span class="project-meta">${facts}</span>
+        ${lost ? `<span class="project-missing"${p.drive_missing
+            ? ` title="On ${escapeHtml(p.drive_missing)}, which is not connected"` : ""}>${icon("warning")} <span>${p.drive_missing
             ? "Drive not connected." : p.project_missing ? "Photo folder moved." : "Photos not found."} `
-            + `Click to ${p.project_missing ? "find it" : "re-link"}.</span>` : ""}
+            + `Click to ${p.project_missing ? "find it" : "re-link"}.</span></span>`
+          : `<span class="project-foot"><span>${sinceText(p.opened_at)}</span>${
+              p.location === "photos" ? "<span>With its photos</span>" : ""}</span>`}
       </span>
       <button class="project-del" type="button" aria-label="Delete this project"
         title="Delete this project (photos are kept)">${icon("trash")}</button>`;
+    // The name is the button, for the keyboard; the whole card takes the click.
     card.addEventListener("click", () => {
       if (projectSel.on) {
         if (projectSel.dirs.has(p.project_dir)) projectSel.dirs.delete(p.project_dir);
@@ -13859,7 +14199,8 @@ async function moveProjects(dirs, location, workspace = workspaceState.current) 
   const moved = out.results.filter((r) => r.moved_to).length;
   const failed = out.results.filter((r) => r.error);
   if (failed.length) {
-    alert(`Moved ${plural(moved, "project")}. Not moved:\n\n`
+    tell(`${pluralPhrase(failed.length, "project was", "projects were")} not moved`,
+      (moved ? `${plural(moved, "project")} moved. These did not:\n\n` : "")
       + failed.map((r) => `${r.name}: ${r.error}`).join("\n"));
   } else if (moved) {
     showLandingToast(`Moved ${plural(moved, "project")} `
@@ -13896,7 +14237,7 @@ async function mergeSelectedProjects() {
   let plan;
   try {
     plan = await postJSON("/api/projects/merge/preview", { project_dirs: dirs });
-  } catch (e) { alert("Cannot merge: " + e.message); return; }
+  } catch (e) { tell("These projects cannot be merged", e.message); return; }
   const lines = [
     `A new project over ${plan.root}, with ${plural(plan.photos, "photo")}`
       + ` (the projects have ${plan.source_photos.toLocaleString()} together), scored afresh.`,
@@ -13907,18 +14248,13 @@ async function mergeSelectedProjects() {
   if (plan.still_scanned.length) lines.push(`Left out of a project but scanned in the merged one: ${plan.still_scanned.join(", ")}. Leave them out again with More → Folders.`);
   for (const n of plan.notes) lines.push(n.charAt(0).toUpperCase() + n.slice(1) + ".");
   lines.push("People names are made again. The original projects are kept.");
-  const go = await askChoice("Merge projects", lines.join("\n\n"), [
-    { id: "cancel", label: "Cancel" },
-    { id: "merge", label: "Merge", primary: true },
-  ]);
-  if (go !== "merge") return;
-  const name = prompt("Name of the merged project", plan.names.join(" + "));
+  const name = await askName("Merge projects", lines.join("\n\n"), plan.names.join(" + "), "Merge");
   if (name === null) return;
   try {
     await postJSON("/api/projects/merge", {
-      project_dirs: dirs, name: name.trim(), workspace_dir: workspaceState.current,
+      project_dirs: dirs, name, workspace_dir: workspaceState.current,
     });
-  } catch (e) { alert("Merge failed: " + e.message); return; }
+  } catch (e) { tell("The projects were not merged", e.message); return; }
   setProjectSelecting(false);
   showOpenProgress("Merging projects…");
 }
@@ -13955,21 +14291,17 @@ async function setProjectLocation(location) {
 async function deleteProject(p) {
   if (p.project_missing) {
     // Nothing on disk to rename: its photo folder, project inside, moved away.
-    if (!confirm(`Remove "${p.name}" from the list?\n\nIts photo folder is no longer at\n${p.photo_dir}\n`
-      + "and nothing is deleted. If the folder turns up, open the project from it again.")) return;
+    if (!(await sure(`Take "${p.name}" off the list?`, `Its photo folder is no longer at\n${p.photo_dir}\n\n`
+      + "Nothing is deleted. If the folder turns up, open the project from it again.", "Take off the list"))) return;
     await postJSON("/api/projects/delete", { project_dir: p.project_dir });
     await loadWorkspaceProjects();
     await renderRecents();
     return;
   }
-  const ok = confirm(
-    `Delete the project "${p.name}"?\n\n` +
-    `Your photos are NOT touched — nothing under\n${p.photo_dir}\nis modified or removed.\n\n` +
-    `The project folder is renamed to "${p.name}.deleted-…" and disappears from ` +
-    `this list. Decisions and edits stay inside it, so you can restore the ` +
-    `project later by renaming the folder back.`
-  );
-  if (!ok) return;
+  if (!(await sure(`Delete the project "${p.name}"?`,
+      `Your photos are not touched: nothing under\n${p.photo_dir}\nis changed or removed.\n\n`
+      + `The project's folder is renamed to "${p.name}.deleted-…" and leaves this list. Decisions and edits stay `
+      + "inside it, so renaming the folder back restores the project.", "Delete project", { danger: true }))) return;
   const res = await fetch("/api/projects/delete", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -13977,7 +14309,7 @@ async function deleteProject(p) {
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    alert("Delete failed: " + errText(err, res));
+    tell("The project was not deleted", errText(err, res));
     return;
   }
   const { name } = await res.json();
@@ -13986,10 +14318,10 @@ async function deleteProject(p) {
   toastProjectDeleted(p.name, name);
 }
 
-// A quiet confirmation that says where the folder went — the undo is a rename,
+// A quiet confirmation that says where the folder went: the undo is a rename,
 // so the new name is the only thing the user needs.
 function toastProjectDeleted(oldName, newName) {
-  showLandingToast(`Deleted "${oldName}" — folder renamed to ${newName}`);
+  showLandingToast(`Deleted "${oldName}". Its folder is now called ${newName}.`);
 }
 
 function showLandingToast(text) {
@@ -14114,7 +14446,8 @@ async function relinkOthers(rep) {
     items: rep.others.map((o) => ({ project_dir: o.project_dir, new_photo_dir: o.new_photo_dir })),
   });
   const failed = out.results.filter((r) => r.error);
-  if (failed.length) alert("Not re-linked:\n\n" + failed.map((r) => `${r.name}: ${r.error}`).join("\n"));
+  if (failed.length) tell(`${pluralPhrase(failed.length, "project was", "projects were")} not re-linked`,
+    failed.map((r) => `${r.name}: ${r.error}`).join("\n"));
   else showLandingToast(`Re-linked ${plural(out.results.length + 1, "project")}`);
 }
 
@@ -14125,7 +14458,7 @@ async function locateWorkspace(old) {
   let out;
   try {
     out = await postJSON("/api/workspaces/relocate", { old, new: dir });
-  } catch (e) { alert("Could not use that folder: " + e.message); return; }
+  } catch (e) { tell("That folder cannot be used", e.message); return; }
   workspaceState.list = out.workspaces || [];
   workspaceState.current = out.current;
   workspaceState.missing = workspaceState.missing.filter((w) => w !== old);
@@ -14239,7 +14572,7 @@ async function renderRecents() {
   for (const r of recents) {
     const item = document.createElement("div");
     item.className = "recent-item";
-    const opened = r.opened_at ? new Date(r.opened_at).toLocaleString() : "—";
+    const opened = r.opened_at ? new Date(r.opened_at).toLocaleString() : "";
     const isProject = r.kind === "project" && r.project_dir;
     const name = r.name || basename(r.photo_dir || r.project_dir || "");
     const pathLine = isProject
@@ -14381,38 +14714,125 @@ async function openLegacyDb(entry) {
 
 // ---------- inline help ----------
 const HELP_CONTENT = {
+  "suggestions": `
+    <h3>How suggestions are made</h3>
+    <p>Each photo is compared with the others in its scene: how sharp it is, how
+    far its brightness is from the rest, and whether somebody's eyes are shut.
+    With subject detection on, a missing, small or off-centre subject counts
+    against it too.</p>
+    <p>The best 30% are suggested as Pick, the worst 30% as Reject, the rest as
+    Review. The photo info panel lists what counted for each one. Nothing is
+    decided until you decide it.</p>
+    <p class="note">In numbers, badness = (1 − sharpness rank) + 0.3 × how many
+    standard deviations its brightness is off + 1 if eyes are shut.</p>`,
   "scene-grouping": `
     <h3>How scenes are grouped</h3>
-    <p><b>By folder</b>: each subdirectory under your photo folder
-    becomes one scene. Use this if you organized shots into folders.</p>
-    <p><b>By time gap</b>: reads EXIF capture time and starts a new scene
-    after a configurable gap. Good for an unsorted dump.</p>
-    <p><b>Folder, then time</b>: each subfolder, split wherever you paused
-    for longer than the gap (<i>reception · 1</i>, <i>reception · 2</i>). For
-    folders that still run for hours.</p>
-    <p>You can switch any time without re-scoring; only auto-suggestions are
-    recomputed within each new scene.</p>`,
+    <p><b>By folder</b>: each folder inside your photo folder is a scene. For
+    shoots you have already sorted.</p>
+    <p><b>By time gap</b>: a new scene starts wherever you stopped shooting for
+    longer than the gap. For an unsorted memory card.</p>
+    <p><b>Folder, then time</b>: each folder, split wherever you paused
+    (<i>reception · 1</i>, <i>reception · 2</i>). For folders that still run for
+    hours.</p>
+    <p>Switch whenever you like. Your decisions stay, and only the suggestions
+    are worked out again, since they compare photos within a scene.</p>`,
   "people": `
-    <h3>Drag to set priority, click <i>Exclude</i> to ignore</h3>
-    <p>The top of the <b>Active</b> list is the highest priority. With the
-    grid's sort set to <b>People</b>, photos containing higher-priority people
-    come first within each scene; set to <b>Time</b>, the grid keeps shooting
-    order.</p>
-    <p>Clicking <b>Exclude</b> on a cluster moves it to the Excluded section.
-    Excluded clusters are ignored for sorting and filtering, and their face
-    crops are hidden in the grid — but the photos themselves still show.</p>
-    <p>Re-grouping resets labels and priorities because
-    face indices change. Decisions per photo are kept.</p>`,
+    <h3>Put people in order, or leave them out</h3>
+    <p>With the grid sorted by <b>People</b>, photos of whoever is higher in the
+    <b>Active</b> list come first in each scene. Sorted by <b>Time</b>, the grid
+    keeps shooting order.</p>
+    <p><b>Exclude</b> takes somebody out of sorting and filtering and hides their
+    face in the grid. Their photos still show.</p>
+    <p>Grouping the faces again clears the names and the order. Decisions are
+    kept.</p>`,
   "hdr": `
     <h3>HDR brackets</h3>
-    <p>Auto-exposure brackets are detected from EXIF — frames shot close
-    together, at different exposures, of the same composition — and merged
-    into one photo with exposure fusion.</p>
-    <p>A merged result is scored and culled as a single photo; its source
-    frames stay on disk but are not shown in the grid.</p>
-    <p>If detection got something wrong, select frames and <b>Group</b> or
-    <b>Ungroup</b> them, then <b>Apply</b> to re-merge and re-score. A bracket
-    holds 3–9 frames.</p>`,
+    <p>Frames of the same view, shot close together at different exposures, are
+    found from the camera's data and merged into one photo.</p>
+    <p>The merged photo is scored and culled like any other. Its source frames
+    stay on disk and are not shown in the grid.</p>
+    <p>If something was put together wrongly, select the frames, <b>Group</b> or
+    <b>Ungroup</b> them, then <b>Apply</b> to merge and score again. A bracket
+    has 3 to 9 frames.</p>`,
+  "layers": `
+    <h3>Layers</h3>
+    <p>A layer is a part of the photo with sliders of its own. Choose what the
+    sliders act on at the top: the whole photo, or one layer.</p>
+    <p>A layer can be made of several shapes. Each one <b>adds</b> to it, is
+    <b>subtracted</b> from it, or <b>intersects</b> it, which keeps only where
+    both are. A tonal range that intersects an object selects just its bright
+    or its dark parts.</p>
+    <p>What a shape covers is tinted red while you make it, until you touch one
+    of the layer's sliders. <b>Show mask</b> keeps the tint on.</p>
+    <p>Ranges and distances are measured on the ungraded photo, so a selection
+    does not move as you change the exposure through it.</p>`,
+  "mixer": `
+    <h3>Colour mixer</h3>
+    <p>Eight ranges of hue, blended into each other, so there is no seam between
+    orange and yellow. Near-greys are left alone: their hue is noise, and moving
+    it would speckle a plain wall.</p>`,
+  "picked": `
+    <h3>Picked colours</h3>
+    <p>One colour taken off the photo rather than a slice of the circle: a clear
+    blue can take the sky and leave a grey-blue cloud.</p>
+    <p>What it catches is read off the photo as shot, so changing the white
+    balance later leaves it be. Each one works on what the ones before it
+    made.</p>`,
+  "grading": `
+    <h3>Colour grading</h3>
+    <p>A hue and a strength for the shadows, the midtones and the highlights.
+    The hue is an angle on the wheel, so it can be typed: click its number.
+    Adding colour never moves brightness.</p>`,
+  "look": `
+    <h3>Looks</h3>
+    <p>A colour table under every slider, as a profile sits under Lightroom's.
+    Import a .cube file, or match this photo's colours to another frame of the
+    same scene, such as one from a second camera. For the whole photo only.</p>`,
+  "film": `
+    <h3>Film</h3>
+    <p>The film's response curve, the way its dyes tint each other, light that
+    bleeds warm around bright points, and grain in three crystal sizes. All of
+    it is sized to the frame, so the thumbnail and the export look alike, and
+    the grain can keep off skin.</p>
+    <p>The stocks <b>from film datasheets</b> come as a soft scan or as a print
+    on paper, which is punchier and makes dark photos darker. The curve and
+    colour sliders start at zero on these and add to the stock.</p>`,
+  "heal": `
+    <h3>Which tool to use</h3>
+    <p><b>Spot</b> and <b>Heal</b> borrow grain from a matching place nearby (the
+    dashed mark) and blend it in. Right for dust, spots, a stray hair, a wire
+    against the sky.</p>
+    <p><b>AI fill</b> draws what belongs there: skin, fabric, grass, hair. It is
+    a 28 MB download on first use.</p>
+    <p><b>Generative</b> redraws larger areas with a diffusion model. It is slow,
+    and a 1.9 GB download you choose to make.</p>
+    <p><b>Clone</b> copies from a place you choose.</p>
+    <p>All of it runs before every other adjustment.</p>`,
+  "portrait": `
+    <h3>Portrait</h3>
+    <p>The sliders act on every face found, sized to each, so a headshot and a
+    group photo get the same look. A face can also have settings of its own:
+    choose it above the sliders, or click it on the photo.</p>`,
+  "face-shape": `
+    <h3>Face shape</h3>
+    <p>Moves the points of the face itself. Nothing is painted in, and the
+    background beside a moved jaw stretches with it.</p>`,
+  "body-shape": `
+    <h3>Body shape</h3>
+    <p>Moves the body under each face by its joints. What is close behind it
+    stretches too, so a straight line there can bend.</p>`,
+  "lens": `
+    <h3>Lens and perspective</h3>
+    <p>Undoes what the lens and the camera's angle did, before everything else.
+    Masks and repairs are placed on the corrected picture, so set these
+    first.</p>`,
+  "slots": `
+    <h3>Slots</h3>
+    <p>Versions of this photo, kept on disk. Saving into a slot changes nothing
+    about the photo, and loading one only changes what is on screen until you
+    press Save.</p>
+    <p>An export with <b>Versions</b> ticked writes each slot as a file of its
+    own, with the slot's name or number after the photo's.</p>`,
 };
 
 function openHelp(key, anchor) {
@@ -14460,7 +14880,7 @@ function bindHelp() {
 
 // ---------- quit ----------
 async function quitApp() {
-  if (!confirm("Quit Pickapicka?\n\nYour decisions and saved edits are kept.")) return;
+  if (!(await sure("Quit Pickapicka?", "Your decisions and saved edits are kept.", "Quit"))) return;
   await decisionSaves;
   await flushViewSave();
   const post = (force) => fetch("/api/quit", {
@@ -14471,10 +14891,10 @@ async function quitApp() {
   if (res.status === 409) {
     const err = await res.json();
     const what = err.detail.charAt(0).toUpperCase() + err.detail.slice(1);
-    if (!confirm(`${what}. Quit anyway? It stops where it is.`)) return;
+    if (!(await sure("Quit anyway?", `${what}. It stops where it is.`, "Quit anyway", { danger: true }))) return;
     res = await post(true);
   }
-  if (!res.ok) { alert("Could not quit: " + res.status); return; }
+  if (!res.ok) { tell("Pickapicka did not quit", `The app answered with an error (${res.status}).`); return; }
   $("#quit-screen").classList.remove("hidden");
 }
 
@@ -14664,12 +15084,12 @@ async function installUpdate() {
   if (res.status === 409) {
     const err = await res.json();
     const what = err.detail.charAt(0).toUpperCase() + err.detail.slice(1);
-    if (!confirm(`${what}. Update anyway? It stops where it is.`)) return;
+    if (!(await sure("Update anyway?", `${what}. It stops where it is.`, "Update anyway", { danger: true }))) return;
     res = await post(true);
   }
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    alert("Could not start the update: " + errText(err, res));
+    tell("The update did not start", errText(err, res));
     return;
   }
   // Back into this project afterwards, the way switching projects comes back.
@@ -14954,7 +15374,7 @@ const KEYMAP = {
     ]},
   ],
   compare: [
-    { group: "Choose", note: "Acts on the active pane, framed in blue.", keys: [
+    { group: "Choose", note: "Acts on the active pane, the one framed in white.", keys: [
       { k: ["Tab"], alt: "a click", label: "Next pane", bar: "Pane" },
       { k: ["←", "→"], label: "The photo before or after, in the active pane", bar: "Swap" },
       { k: ["P"], label: "Pick", bar: true },
@@ -15020,9 +15440,9 @@ function renderKeybars() {
     const ctx = bar.dataset.context;
     const items = KEYMAP[ctx].flatMap((g) => g.keys).filter((e) => e.bar);
     bar.classList.toggle("collapsed", collapsed);
-    bar.innerHTML = (collapsed ? "" : items.map((e) =>
+    bar.innerHTML = `<span class="kb-items">` + (collapsed ? "" : items.map((e) =>
       `<span class="kb-item">${keyCaps(e.k)}<span>${escapeHtml(e.bar === true ? e.label : e.bar)}</span></span>`).join(""))
-      + `<span class="kb-spacer"></span>`
+      + `</span>`
       + `<button type="button" class="kb-all" title="Every shortcut (?)">${keyCaps(["?"])}<span>All shortcuts</span></button>`
       + `<button type="button" class="kb-toggle" title="${collapsed ? "Show the key bar" : "Hide the key bar"}">${collapsed ? "Show keys" : "Hide"}</button>`;
     bar.querySelector(".kb-all").addEventListener("click", () => openKeysSheet(ctx));
@@ -15070,10 +15490,16 @@ function bindKeysSheet() {
     b.addEventListener("click", () => { $("#keys-sheet").dataset.ctx = b.dataset.ctx; renderKeysSheet(b.dataset.ctx); }));
   $("#keys-close").addEventListener("click", closeKeysSheet);
   $("#keys-sheet").addEventListener("click", (e) => { if (e.target.id === "keys-sheet") closeKeysSheet(); });
-  $("#keys-tour").addEventListener("click", () => {
-    const ctx = $("#keys-sheet").dataset.ctx;
+  $("#keys-tour").addEventListener("click", async () => {
+    const tour = $("#keys-sheet").dataset.ctx === "editor" ? "editor" : "main";
     closeKeysSheet();
-    startTour(ctx === "editor" ? "editor" : "main");
+    // A tour points at its own screen's controls, so that screen comes up first.
+    const screen = tour === "editor" ? "edit" : "cull";
+    await goToModule(screen);
+    if (currentModule() !== screen) return;      // stayed with the edit
+    if (tour === "main" && state.modal.open) closeModal();
+    if (tour === "main" && compareOpen()) closeCompare();
+    startTour(tour);
   });
 }
 
@@ -15086,15 +15512,15 @@ function bindKeysSheet() {
 const TOURS = {
   main: [
     { title: "Welcome to Pickapicka",
-      body: "A one-minute tour of the culling screen. Replay it any time from the <b>?</b> button or the <kbd>?</kbd> key, which also lists every shortcut." },
+      body: "A one-minute tour of the culling screen. The <kbd>?</kbd> key brings it back at any time, with every shortcut." },
     { target: "#scene-list", title: "Scenes",
-      body: "Your photos, grouped into scenes by folder or by time gaps. Work through them one at a time; the bar under each shows how far you are." },
-    { target: () => $(".tile .tile-img"), title: "Every photo has a suggestion",
-      body: "The tag on the photo is the app's suggestion, from sharpness, exposure and closed eyes; <b>badness</b> under it is how bad it looks, lower is better. Click a photo, or press <kbd>Enter</kbd>, to see it large." },
-    { target: () => $(".tile .tile-action-bar"), title: "Decide",
-      body: "<b>Reject</b> <kbd>R</kbd> · <b>Review</b> <kbd>V</kbd> · <b>Pick</b> <kbd>P</kbd>. The keys act on the highlighted photo and move on to the next; the arrow keys move without deciding, and <kbd>U</kbd> clears a decision. The bar along the bottom always shows the keys for where you are." },
-    { target: () => $(".tile .tile-edit-btn"), title: "Edit",
-      body: "Opens the editor (<kbd>E</kbd>): light and colour, masks, lens and perspective, looks, healing, and portrait retouching." },
+      body: "Your photos, grouped by folder or by the pauses in your shooting. The strip under each has a tick for every photo: green for a pick, amber for review, red for a reject, grey while it is undecided." },
+    { target: () => $(".tile:not(.focused) .tile-hint")?.closest(".tile") || $(".tile"), title: "Every photo has a suggestion",
+      body: "Until you decide, a word under the photo says what the app would do, going by sharpness, exposure and closed eyes. The photo info panel says why. Click a photo, or press <kbd>Enter</kbd>, to see it large." },
+    { target: () => $(".tile.focused .tile-action-bar"), title: "Decide",
+      body: "<b>Reject</b> <kbd>R</kbd>, <b>Review</b> <kbd>V</kbd> or <b>Pick</b> <kbd>P</kbd>. The buttons are on the photo you are on or point at. A key also moves on to the next photo; the arrow keys move without deciding, and <kbd>U</kbd> clears a decision. The line along the bottom always shows the keys for where you are." },
+    { target: () => $(".tile.focused .tile-edit-btn"), title: "Edit",
+      body: "Opens the editor (<kbd>E</kbd>): light and colour, layers, lens and perspective, looks, healing, and portrait retouching." },
     { target: "#filter-row", title: "Filters",
       body: "Show only what is left to decide, or only your picks, to check a scene before you leave it." },
     { target: "#cols-toggle", title: "How many at once",
@@ -15104,27 +15530,29 @@ const TOURS = {
     { target: "#export-picks-btn", title: "Export your picks",
       body: "Writes every photo marked Pick to a folder, edits applied and camera details kept." },
     { target: "#topbar .tb-tabs", title: "Projects, Cull and Edit",
-      body: "<b>Projects</b> goes back to the start screen (everything you decided is already saved), <b>Cull</b> is this screen, and <b>Edit</b> opens the highlighted photo in the editor. The project's name, top left, switches to another project; the power button, top right, quits the app, since closing the browser tab leaves it running." },
+      body: "<b>Projects</b> goes back to the start screen (everything you decided is already saved), <b>Cull</b> is this screen, and <b>Edit</b> opens the photo you are on in the editor. The project's name, top left, switches to another project; the power button, top right, quits the app." },
     { target: "#tour-main-btn", title: "That's it",
-      body: "Press <kbd>?</kbd> for every keyboard shortcut and to replay this tour. The editor has its own tour the first time you open it." },
+      body: "Every keyboard shortcut is here, and this tour. The editor has its own tour the first time you open it." },
   ],
   editor: [
     { title: "The editor",
-      body: "Everything here is non-destructive: your original file is never changed. A short tour of what is where." },
+      body: "Your original file is never changed: an edit is a list of settings kept beside it. A short tour of what is where." },
     { target: ".edit-canvas-wrap", title: "The photo",
       body: "Shown as it will export. Scroll to zoom, drag to pan, hold <kbd>C</kbd> to see the original, and <kbd>F</kbd> switches between fit and 100%." },
-    { target: ".edit-actionbar", title: "Auto and undo",
-      body: "<b>Auto</b> sets a starting tone. <kbd>⌘Z</kbd> / <kbd>Ctrl+Z</kbd> undoes and <kbd>⇧⌘Z</kbd> / <kbd>Ctrl+Y</kbd> redoes. <b>Reset</b> clears what the tab below is working on." },
+    { target: ".edit-actionbar", title: "A quick start",
+      body: "<b>Auto</b> sets a starting tone. <b>Like last photo</b> gives this one the edit you saved last, matched to its light. <b>Reset</b> clears the chosen layer, or the whole edit when none is chosen. <kbd>⌘Z</kbd> or <kbd>Ctrl+Z</kbd> takes back any step." },
     { target: "#preset-open", title: "Presets",
-      body: "A preset carries the parts you ticked when you saved it, and applying one sets those and leaves the rest of the edit alone. Hover one to see it on the photo; once applied, <b>Amount</b> sets how much of it." },
+      body: "A preset carries the parts you ticked when you saved it. Applying one sets those and leaves the rest of the edit alone. Hover one to see it on the photo; once applied, <b>Amount</b> sets how much of it." },
     { target: "#edit-tabbtn-adjust", title: "Adjust",
-      body: "Pick what the sliders act on first: the whole photo, or a layer, which is part of it made of shapes (an object you click on, a distance, a radial, gradient, brush, tonal range or an automatic Subject, Background or Skin selection, each added or taken out). The sliders below are then that one's." },
+      body: "Choose what the sliders act on first: the whole photo, or a layer, which is a part of it. A layer can be an object you click on, a distance, a range of tones, an ellipse, a gradient, a brush stroke, or the subject, background or skin found for you." },
     { target: "#edit-tabbtn-retouch", title: "Retouch",
-      body: "Heal dust and small things, fix red eyes, and the portrait tools: smooth skin, soften lines, whiten teeth and eyes, reshape a face." },
+      body: "Heal dust and small things, fix red eyes, and the portrait tools: smooth skin, soften lines, open shut eyes, tidy hair and clothes, shape a face or a body." },
     { target: "#edit-tabbtn-geometry", title: "Geometry",
       body: "Crop and straighten, correct the lens, and stand leaning buildings up with <b>Upright</b>." },
     { target: "#edit-tabbtn-output", title: "Output",
-      body: "The watermark, and saved versions of this photo's edit. A dot on a tab says it holds something; Adjust counts its layers." },
+      body: "Saved versions of this photo's edit, and the watermark. A dot on a tab says it holds something; Adjust counts its layers." },
+    { target: "#guide-open", title: "Guides",
+      body: "Methods to follow on your own photo, one step at a time." },
     { target: "#edit-save", title: "Save",
       body: "Keeps the edit on this photo. <b>Cancel</b> throws the changes away. <b>Apply to more…</b> gives other photos this edit, each matched to this one's light." },
   ],
@@ -15136,7 +15564,7 @@ function tourSeen(name) {
 }
 
 function maybeStartTour(name) {
-  if (!tourSeen(name)) startTour(name);
+  if (!tourSeen(name) && tourState.name !== name) startTour(name);
 }
 
 function tourTarget(step) {
@@ -15223,7 +15651,6 @@ function bindTour() {
   $("#tour-back").addEventListener("click", () => tourStep(-1));
   $("#tour-skip").addEventListener("click", endTour);
   $("#tour-main-btn").addEventListener("click", () => openKeysSheet(keyContext()));
-  $("#tour-editor-btn").addEventListener("click", () => openKeysSheet("editor"));
   window.addEventListener("resize", () => {
     if (tourState.name) placeTour(tourTarget(tourState.steps[tourState.i]));
   });
@@ -15315,7 +15742,7 @@ function layerStep(group, label, field, step) {
   };
 }
 
-// A step on one zone of Color Grading. Its hue is arithmetic, and shows nothing
+// A step on one zone of Colour grading. Its hue is arithmetic, and shows nothing
 // until Strength is up, so a button may set it (`hue` works it out, or is left
 // out where the choice is the user's); the Strength, which is the judgement, stays
 // with them. While another zone is picked the step points at the zone buttons, for
@@ -15387,7 +15814,7 @@ const GUIDES = [
         channel: "curve_g",
         target: ".edit-curve-wrap" },
       { title: "Shift yellows and greens",
-        body: "Yellows and greens are the key film colours. Shift their <b>Hue</b> and <b>Saturation</b> in the <b>Color Mixer</b> to mute digital greens and warm the yellows.",
+        body: "Yellows and greens are the key film colours. Shift their <b>Hue</b> and <b>Saturation</b> in the <b>Colour mixer</b> to mute digital greens and warm the yellows.",
         layer: "photo",
         band: "yellow",
         target: ["#hsl-bands", "#hsl-fields"] },
@@ -15510,7 +15937,7 @@ const GUIDES = [
         channel: "curve",
         target: ".edit-curve-wrap" },
       { title: "Tint with R, G and B curves",
-        body: "Add colour to highlights, midtones or shadows with the <b>R</b>, <b>G</b> and <b>B</b> curves rather than the Color Mixer, which bands skies and water more easily.",
+        body: "Add colour to highlights, midtones or shadows with the <b>R</b>, <b>G</b> and <b>B</b> curves rather than the Colour mixer, which bands skies and water more easily.",
         layer: "photo",
         channel: "curve_b",
         channels: ["curve_r", "curve_g", "curve_b"],
@@ -15595,7 +16022,7 @@ function renderGuideList() {
     `<div class="guide-item-text">` +
     `<span class="guide-item-name">${escapeHtml(g.name)}</span>` +
     `<span class="guide-item-desc">${escapeHtml(g.desc)}</span></div>` +
-    `<button type="button" class="primary" data-guide-start="${g.id}">Start</button>` +
+    `<button type="button" data-guide-start="${g.id}">Start</button>` +
     `</div>`).join("");
 }
 
@@ -15790,10 +16217,10 @@ function revealGuideStep(step) {
   const tabEl = els[0].closest(".edit-tab[data-tab]");
   if (tabEl && editSession.tab !== tabEl.dataset.tab) setEditTab(tabEl.dataset.tab);
   for (const el of els) {
-    const grp = el.closest("details.edit-group");
-    if (grp && !grp.open) {
-      grp.open = true;
-      if (grp.id === "edit-curve-group") drawCurve();
+    for (let d = el.closest("details"); d; d = d.parentElement.closest("details")) {
+      if (d.open) continue;
+      d.open = true;
+      if (d.id === "edit-curve-group") drawCurve();
     }
   }
 }
@@ -16007,9 +16434,6 @@ function assertGuideTargets() {
 function bindGuides() {
   assertGuideTargets();
   $("#guide-open").addEventListener("click", () => openGuidePanel(!guidePanelOpen()));
-  document.addEventListener("pointerdown", (e) => {
-    if (guidePanelOpen() && !e.target.closest("#guide-panel, #guide-open")) openGuidePanel(false);
-  });
   $("#guide-list").addEventListener("click", (e) => {
     const btn = e.target.closest("[data-guide-start]");
     if (btn) startGuide(btn.dataset.guideStart);
@@ -16058,7 +16482,7 @@ const wizardState = {
 
 function openWizard({ first = false } = {}) {
   if (!workspaceState.current) {
-    alert("Add a workspace first (a folder to hold your projects).");
+    tell("Add a workspace first", "A workspace is the folder your projects are kept in.");
     return;
   }
   wizardState.step = 1;
@@ -16077,6 +16501,7 @@ function openWizard({ first = false } = {}) {
   $("#wiz-project-name").value = "";
   $("#wiz-gap").value = 30;
   $("#wiz-gap-range").value = 30;
+  paintSlider($("#wiz-gap-range"));
   $("#wiz-gap-row").style.display = "none";
   wizardState.shots = null;
   wizardState.shotsKey = "";
@@ -16148,7 +16573,6 @@ function setWizardSceneMode(mode) {
 // scoring pairs RAW and JPEG); the split for any gap is then worked out here,
 // on every slider move, with the same rule as scenes.group_by_time_gap: sort by
 // time, and start a new scene where the pause is longer than the gap.
-const SCENE_COLOURS = ["#5b8def", "#46a758", "#d4a02c", "#c56bd6", "#e0735b", "#3fb8c4", "#a3a3b8"];
 
 async function loadWizardShots() {
   const path = $("#wiz-photo-dir").value.trim();
@@ -16212,9 +16636,9 @@ function folderPreview(shots) {
       + `<p class="sp-note">By time gap would split them where you paused.</p>`;
   }
   const max = Math.max(...folders.map((f) => f.count));
-  const rows = folders.slice(0, 10).map((f, i) =>
-    `<div class="sp-row"><span class="sp-name">${escapeHtml(f.name === "(none)" ? "(loose photos)" : f.name)}</span>`
-    + `<span class="sp-bar"><i style="width:${(100 * f.count / max).toFixed(1)}%;background:${SCENE_COLOURS[i % SCENE_COLOURS.length]}"></i></span>`
+  const rows = folders.slice(0, 10).map((f) =>
+    `<div class="sp-row"><span class="sp-name">${escapeHtml(f.name === "(none)" ? "Loose photos" : f.name)}</span>`
+    + `<span class="sp-bar"><i style="width:${(100 * f.count / max).toFixed(1)}%"></i></span>`
     + `<span class="sp-count">${f.count}</span></div>`).join("");
   const more = folders.length > 10 ? `<p class="sp-note">and ${folders.length - 10} more</p>` : "";
   return `<p class="sp-head">Your photos would make <b>${plural(folders.length, "scene")}</b>, one per folder:</p>`
@@ -16233,10 +16657,10 @@ function folderTimePreview(shots) {
   });
   const total = rows.reduce((n, r) => n + r.runs.length, 0);
   const split = rows.filter((r) => r.runs.length > 1).length;
-  const list = rows.slice(0, 10).map((r, i) =>
-    `<div class="sp-row"><span class="sp-name">${escapeHtml(r.name === "(none)" ? "(loose photos)" : r.name)}</span>`
+  const list = rows.slice(0, 10).map((r) =>
+    `<div class="sp-row"><span class="sp-name">${escapeHtml(r.name === "(none)" ? "Loose photos" : r.name)}</span>`
     + `<span class="sp-bar sp-runs">${r.runs.map((n) =>
-      `<i style="flex:${n} 1 0;background:${SCENE_COLOURS[i % SCENE_COLOURS.length]}"></i>`).join("")}</span>`
+      `<i style="flex:${n} 1 0"></i>`).join("")}</span>`
     + `<span class="sp-count" title="${plural(r.runs.length, "scene")}">${r.total}</span></div>`).join("");
   const more = rows.length > 10 ? `<p class="sp-note">and ${rows.length - 10} more folders</p>` : "";
   return `<p class="sp-head">At a ${gap}-minute gap your photos make <b>${plural(total, "scene")}</b>`
@@ -16264,16 +16688,17 @@ function timeGapPreview(shots) {
   const unit = (W - BREAK * (groups.length - 1)) / weights.reduce((a, b) => a + b, 0);
   let x = 0, svg = "";
   groups.forEach((g, i) => {
-    const w = weights[i] * unit, col = SCENE_COLOURS[i % SCENE_COLOURS.length];
-    svg += `<rect x="${x.toFixed(1)}" y="8" width="${Math.max(w, 1).toFixed(1)}" height="28" rx="4" fill="${col}" opacity="0.14"/>`;
+    const w = weights[i] * unit;
+    svg += `<g><rect x="${x.toFixed(1)}" y="8" width="${Math.max(w, 1).toFixed(1)}" height="28" />`;
     const dur = Math.max(g.end - g.start, 1);
     for (const t of g.times) {
       const cx = x + (g.end === g.start ? w / 2 : ((t - g.start) / dur) * w);
-      svg += `<circle cx="${cx.toFixed(1)}" cy="22" r="3" fill="${col}"/>`;
+      svg += `<circle cx="${cx.toFixed(1)}" cy="22" r="3"/>`;
     }
+    svg += "</g>";
     x += w;
     if (i < groups.length - 1) {
-      svg += `<line x1="${(x + BREAK / 2).toFixed(1)}" y1="4" x2="${(x + BREAK / 2).toFixed(1)}" y2="40" stroke="#6d6d7c" stroke-dasharray="3 3"/>`;
+      svg += `<line x1="${(x + BREAK / 2).toFixed(1)}" y1="4" x2="${(x + BREAK / 2).toFixed(1)}" y2="40" stroke-dasharray="3 3"/>`;
       x += BREAK;
     }
   });
@@ -16289,7 +16714,7 @@ function timeGapPreview(shots) {
   return `<p class="sp-head">At a ${gap}-minute gap your photos make <b>${plural(groups.length, "scene")}</b>.</p>`
     + `<svg class="sp-timeline" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">${svg}</svg>`
     + `<div class="sp-axis"><span>${fmtClock(times[0])}</span>`
-    + `<span>each colour is one scene · dashed lines are pauses, cut out</span>`
+    + `<span>each block is one scene; dashed lines are pauses, cut out</span>`
     + `<span>${fmtClock(times[times.length - 1])}</span></div>`
     + `<p class="sp-note">${detail}</p>${untimed}`;
 }
@@ -16376,23 +16801,23 @@ function renderWizardSummary() {
     ["Project name", $("#wiz-project-name").value],
     ["Saved in", wizardTargetDir()],
     ["Photos", $("#wiz-photo-dir").value],
-    ["JPEG subfolder", $("#wiz-jpeg-subdir").value || "(none)"],
-    ["RAW subfolder", $("#wiz-raw-subdir").value || "(none)"],
+    ["JPEG subfolder", $("#wiz-jpeg-subdir").value],
+    ["RAW subfolder", $("#wiz-raw-subdir").value],
     ["Scene grouping", sceneGroupingLabel(
       { mode: wizardState.sceneMode, gap_minutes: parseInt($("#wiz-gap").value, 10) || 30 }, true)],
     ["Subject detection", wizardState.subjectPreset || "off"],
   ];
-  $("#wiz-summary").innerHTML = items
+  $("#wiz-summary").innerHTML = items.filter(([, v]) => v)
     .map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`)
     .join("");
 }
 
 function validateWizardStep(n) {
   if (n === 1) {
-    return $("#wiz-photo-dir").value.trim() !== "" || "Pick a photo folder.";
+    return $("#wiz-photo-dir").value.trim() !== "" || "Choose a photo folder first";
   }
   if (n === 2) {
-    if (!$("#wiz-project-name").value.trim()) return "Enter a project name.";
+    if (!$("#wiz-project-name").value.trim()) return "Give the project a name";
     return true;
   }
   return true;
@@ -16421,7 +16846,7 @@ async function createProject() {
   $("#wizard-create").textContent = "Create project";
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    alert("Could not create project: " + errText(err, res));
+    tell("The project was not made", errText(err, res));
     return;
   }
   showOpenProgress("Creating project…");
@@ -16486,7 +16911,7 @@ function pollOpenStatus() {
           openRelinkModal(s.needs_relink);   // photos moved → offer to re-link
         } else {
           $("#landing-status").textContent = s.error;
-          alert("Open failed: " + s.error);
+          tell("The project did not open", s.error);
         }
         return;
       }
@@ -16513,7 +16938,7 @@ async function bootMain() {
   renderSidebar();
   renderPeopleChips();
   syncSceneGroupingControls();
-  // A remembered scene can be gone — rescored, regrouped, or renamed — so fall
+  // A remembered scene can be gone (rescored, regrouped or renamed), so fall
   // back to the first one. The page is only restored within the scene it was
   // counted in; anywhere else the number would point at unrelated photos.
   const scene = state.byScene.has(view.scene) ? view.scene : state.sceneOrder[0];
@@ -16586,7 +17011,7 @@ async function applySceneGrouping() {
   $("#score-progress").classList.add("hidden");
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    alert("Scene grouping failed: " + errText(err, res));
+    tell("The scenes were not regrouped", errText(err, res));
     return;
   }
   await bootMain();

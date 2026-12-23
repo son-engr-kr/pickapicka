@@ -310,7 +310,8 @@ def projects() -> None:
     """Every project the app knows of, with its photo and decision counts."""
     with connect(None, need_project=False) as link:
         found = link.get("/api/projects/all")
-    emit({"projects": [{k: v for k, v in c.items() if k != "cover"} | {"open": c["project_dir"] == found["open"]}
+    emit({"projects": [{k: v for k, v in c.items() if k not in ("cover", "strip")}
+                       | {"open": c["project_dir"] == found["open"]}
                        for c in found["projects"]]})
 
 

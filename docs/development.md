@@ -77,6 +77,18 @@ matches the same part of the whole render, that a neutral setting is a genuine
 no-op, that grain does not change size with the render resolution. Those are the
 things that broke in practice.
 
+## Changing a screen
+
+The page is `src/pickapicka/web/`: `index.html`, `style.css` and `app.js`, plain
+and without a build step, read from disk on each request, so a reload shows a
+change. What it looks like, and the rules it keeps to, are in
+[docs/design.md](design.md).
+
+The pictures in the README, the guides and on the website are 1440 by 828 at a
+scale of 5/3, of a made-up shoot: public-domain photos of Yellowstone, nearly all
+by the National Park Service, from Wikimedia Commons. A new picture keeps to
+photos that anybody may use, and shows nobody who could be recognised.
+
 ## The makers' lens corrections
 
 `lensdata.py` reads the correction a RAW file carries. No maker documents its
@@ -146,8 +158,8 @@ default is the ANSI code page too (cp949 on a Korean system).
 A release is cut by pushing a `v*` tag. Two GitHub Actions fire on it and
 both attach their output to the **same** GitHub Release:
 
-- **Build macOS app** — builds the `.app` and packages a `.pkg`.
-- **Build Windows app** — builds the PyInstaller bundle and wraps it in an
+- **Build macOS app** builds the `.app` and packages a `.pkg`.
+- **Build Windows app** builds the PyInstaller bundle and wraps it in an
   Inno Setup installer (`setup.exe`).
 
 ```bash
@@ -158,7 +170,7 @@ git push origin main v0.1.4
 ```
 
 The tag push triggers both workflows; build artifacts publish to the
-GitHub Release automatically — no manual upload. To dry-run a platform build
+GitHub Release automatically, with no manual upload. To dry-run a platform build
 *without* cutting a release, use **Actions → Build … app → Run workflow**
 (workflow_dispatch); it uploads an artifact instead of publishing a release.
 
@@ -167,7 +179,7 @@ GitHub Release automatically — no manual upload. To dry-run a platform build
 The landing page at <https://son-engr-kr.github.io/pickapicka/> lives in
 `site/`: `index.html` and `style.css` are the page, and `build.py` fills in the
 latest release (version, date, a direct link and size for each installer) and
-copies in the screenshots, icons and font from the rest of the repository, so
+copies in the screenshots, icons and fonts from the rest of the repository, so
 none of them is kept twice. It uses only the standard library:
 
 ```bash

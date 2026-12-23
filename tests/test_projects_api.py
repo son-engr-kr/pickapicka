@@ -61,6 +61,24 @@ def test_move_into_the_photos_and_find_it_after_the_folder_moves(app, tmp_path) 
     assert userstate.known_projects() == [str(new_dir)]
 
 
+def test_a_card_has_its_decisions_in_shooting_order(app, tmp_path) -> None:
+    shoot, ws = tmp_path / "trip", tmp_path / "ws"
+    shoot.mkdir()
+    userstate.add_workspace(ws)
+    _project(ws / "trip", shoot, [
+        {"rel_path": "b.jpg", "captured_at": "2026-05-02T10:00:03", "decision": "reject"},
+        {"rel_path": "z.jpg", "captured_at": "2026-05-02T10:00:01", "decision": "pick"},
+        {"rel_path": "n.jpg", "decision": "review"},                     # no time: after the ones with one
+        {"rel_path": "a.jpg", "captured_at": "2026-05-02T10:00:02", "decision": None},
+        {"rel_path": "m.jpg", "captured_at": None},
+    ])
+    _project(ws / "empty", shoot)
+    cards = {c["name"]: c for c in _route(app, "/api/workspaces/projects", "GET")(workspace=str(ws))["projects"]}
+    assert cards["trip"]["strip"] == "puruv"
+    assert cards["empty"]["strip"] == ""
+    assert len(cards["trip"]["strip"]) == cards["trip"]["photos"]
+
+
 def test_merge_preview(app, tmp_path) -> None:
     photos = tmp_path / "photos"
     for n in ("a/1.jpg", "b/2.jpg", "c/3.jpg"):

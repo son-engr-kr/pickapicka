@@ -3,7 +3,7 @@
 **[son-engr-kr.github.io/pickapicka](https://son-engr-kr.github.io/pickapicka/)** · [Download](https://son-engr-kr.github.io/pickapicka/#download)
 
 Cull and edit a shoot on your own machine. Scores every frame for sharpness and
-exposure, groups them into scenes, suggests what to keep — then gives you a
+exposure, groups them into scenes and suggests what to keep, then gives you a
 non-destructive editor for the ones you do.
 
 Built for post-shoot triage on a few hundred to a few thousand frames. Runs
@@ -19,20 +19,25 @@ https://github.com/user-attachments/assets/0e347ade-1275-46f8-acc5-1e2b6cb20fc5
 
 
 
-[![Video guide: getting started with v0.9.0 (2:51)](docs/images/guide.jpg)](https://youtu.be/y_Lt25yDufM)
+[![Video guide: getting started (2:51)](docs/images/guide.jpg)](https://youtu.be/y_Lt25yDufM)
 
-![The grid](docs/images/grid.jpg)
+Both videos were recorded before the app got the look below, so some buttons have
+moved since.
+
+![The culling screen: nine photos of a scene with a line under each in the colour of its decision, the scenes on the left, the photo's details on the right](docs/images/grid.jpg)
 
 Decide with one key per frame, filter by decision, and let the per-scene
-suggestion do the first pass. Subject detection puts the frames that missed the
-car at the bottom, and measures sharpness on the car rather than on the whole
-frame.
+suggestion do the first pass. The line over the photos is the scene, a tick a
+photo: green picked, amber to review, red rejected, grey still to do. Subject
+detection puts the frames that missed the car at the bottom, and measures
+sharpness on the car rather than on the whole frame.
 
-![The editor](docs/images/editor.jpg)
+![The editor: a bighorn ram with two layers in the list, and the sliders beside it](docs/images/editor.jpg)
 
-Exposure through to a tone curve, local adjustments on radial, gradient and
-brush masks, crop and straighten, film emulation, watermarks — all
-non-destructive, and all previewed at the resolution you will export at.
+Exposure through to a tone curve, layers that act on whatever you click, on a
+person or on what is far away, portrait retouching, crop and straighten, film
+emulation, watermarks: all non-destructive, and all previewed at the resolution
+you will export at.
 
 ## Install
 
@@ -61,7 +66,7 @@ Installing from source, and the CLI, are in [docs/install.md](docs/install.md).
 
 ## First run
 
-`pickapicka serve` opens a landing page. The first time, it asks where to keep your
+`pickapicka serve` opens the start screen. The first time, it asks where to keep your
 projects, a workspace folder kept apart from your photos, and offers a default.
 Then create a project by name, point it at your photos (the wizard says how many
 it found there), and say what the shoot is *of* if it has a subject. Scoring
@@ -81,7 +86,8 @@ closes the old one. `pickapicka serve` from a terminal runs until it is stopped.
 **One window, three places**: a bar across the top names the project (click it
 to switch to another) and has three tabs, **Projects**, **Cull** and **Edit**,
 with what is running in the background, Export, Preferences and help beside
-them.
+them. The interface is plain grey, so that nothing beside a photo changes how
+its colours read ([why it looks as it does](docs/design.md)).
 
 **Culling**: per-frame blur and exposure scores, per-scene pick/review/reject
 suggestions, scenes by folder or by EXIF time gap, one-key decisions, focus
@@ -90,15 +96,19 @@ auto-merge, subject and face grouping, and a mark on photos where somebody has
 their eyes shut.
 → [docs/culling.md](docs/culling.md)
 
-**Editing**: AI denoise on the RAW itself, a RAW's lens corrected the way its
-camera does it, the full slider set plus a tone curve, up to 16 layers each built
-from shapes that add, subtract and intersect, crop and straighten, defocus and
-motion and bloom and mosaic, film emulation built as a chain rather than a
-filter, watermarks from EXIF templates, presets that carry only the parts you
-tick, and twenty looks to start from (pastel, cinematic, film, black and white,
-comic and more) that leave each photo's brightness as it was. Finish one photo of
-a series and the rest take its edit, each with its exposure and white balance
-matched to it. Somebody blinked: they get their own eyes back from another frame.
+**Editing**: AI denoise on the RAW itself, highlights brought back from what the
+RAW holds past white, a RAW's lens corrected the way its camera does it, the full
+slider set plus a tone curve. Up to 16 layers, each built from shapes that add,
+subtract and intersect: an object you click, a range of distances, people, their
+skin, hair or clothes, tones, a gradient, a brush. For portraits, skin, wrinkles
+and stray hair, creases in clothes, the shape of face and body, a person at a
+time where you want it; and somebody who blinked gets their own eyes back from
+another frame. Crop and straighten, defocus and motion and bloom and mosaic, film
+emulation built as a chain rather than a filter, watermarks from EXIF templates,
+presets that carry only the parts you tick, and twenty looks to start from
+(pastel, cinematic, film, black and white, comic and more) that leave each
+photo's brightness as it was. Finish one photo of a series and the rest take its
+edit, each with its exposure and white balance matched to it.
 → [docs/editing.md](docs/editing.md)
 
 **With an AI assistant**: Claude Code or another assistant that runs commands
@@ -125,8 +135,9 @@ In the viewer: a click zooms to 100% there · scroll or pinch zooms · drag pans
 `F` fit ↔ 100% · `+` `-` zoom · `Tab` hide the bars · `S` straighten (drag
 along a line that should be level)
 
-In the editor: `O` `D` `R` `G` `B` add an object, depth, radial, gradient or brush
-mask · `\` show the mask · `Del` remove it · `C` hold the original · `F` fit ↔ 100% ·
+In the editor: `N` a new layer · `O` `D` `R` `G` `B` add an object, depth, radial,
+gradient or brush mask to it · `\` show the mask · `Del` remove it · `L` the edit
+of the photo saved last · `C` hold the original · `F` fit ↔ 100% ·
 `⌘Z` / `Ctrl+Z` undo · `⇧⌘Z` / `Ctrl+Y` redo
 
 A bar along the bottom of the culling screen, the viewer and the editor shows
@@ -139,22 +150,28 @@ screen; the shortcut list replays it.
 
 numpy, OpenCV and Pillow for the pipeline; `onnxruntime` with YOLOX-tiny
 (Apache-2.0) for subject detection; `insightface` for faces, and MediaPipe's face
-mesh (Apache-2.0) for their eyes; scikit-learn for the grouping; FastAPI and
-vanilla JS for the interface; rawpy for RAW, and
+mesh (Apache-2.0) for their eyes; [SAM 2.1](https://github.com/facebookresearch/sam2)
+and [Depth Anything V2](https://github.com/DepthAnything/Depth-Anything-V2) for
+masks from a click and by distance, and
+[RTMPose](https://github.com/open-mmlab/mmpose) for a body's joints (all
+Apache-2.0); scikit-learn for the grouping; FastAPI and vanilla JS for the
+interface; rawpy for RAW, and
 [RawNIND](https://github.com/trougnouf/rawnind_jddc)'s UtNet2 by Benoit Brummer
 and Christophe De Vleeschouwer (CC BY 4.0) to denoise it.
 
-No PyTorch, no framework in the browser, no network.
+No PyTorch, and no framework in the browser. Models are downloaded once, when
+something first needs them, and run on your computer.
 
 ## Docs
 
-- [Install and run](docs/install.md) — every install route, the CLI
-- [Culling](docs/culling.md) — scoring, scenes, subjects, people
-- [Editing](docs/editing.md) — the pipeline and every stage in it
-- [Projects and files](docs/projects.md) — layouts, RAW, persistence
+- [Install and run](docs/install.md): every install route, the CLI
+- [Culling](docs/culling.md): scoring, scenes, subjects, people
+- [Editing](docs/editing.md): the pipeline and every stage in it
+- [Projects and files](docs/projects.md): layouts, RAW, persistence
 - [With an AI assistant](docs/assistant.md): the command line an assistant works with
-- [Development](docs/development.md) — tests, releasing
+- [Development](docs/development.md): tests, releasing
+- [Design](docs/design.md): what the interface looks like, and why
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE).

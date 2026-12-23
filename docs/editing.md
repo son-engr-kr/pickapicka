@@ -3,19 +3,17 @@
 Non-destructive throughout: the original file is never written to, and
 adjustments bake in only on export or download.
 
-![The editor](images/editor.jpg)
+![The editor: a bighorn ram with two layers in the list, and the sliders beside it](images/editor.jpg)
 
 ## Adjustments
 
-- **In-app photo editing**: adjust any photo right from the picking screen —
+- **In-app photo editing**: adjust any photo right from the picking screen:
   Exposure, Contrast, Highlights/Shadows/Whites/Blacks, Levels (Black point,
-  White point, Gamma), Temperature/Tint,
-  Vibrance/Saturation/Clean, Texture/Clarity/Dehaze/Denoise/Sharpen/Vignette, and a
-  draggable **tone curve**,
-  with a live before/after preview and an **Auto** button. Fully
-  non-destructive — originals are never modified; adjustments bake in only on
-  export. Save **global presets** and **apply an edit/preset to many photos at
-  once** (a whole scene, all picks, or a hand-picked selection).
+  White point, Gamma), Temperature/Tint, Vibrance/Saturation/Clean,
+  Texture/Clarity/Dehaze/Denoise/Sharpen/Vignette, and a draggable **tone
+  curve**, with the original a key away (hold `C`) and an **Auto** button. Save
+  **presets**, and **give an edit or a preset to many photos at once** (a whole
+  scene, all picks, or a hand-picked selection).
 - **Highlights and Shadows by area.** Both change the light of whole areas
   rather than of single tones: how bright an area is comes from an edge-keeping
   blur of the photo (a guided filter), and every pixel in it is multiplied by the
@@ -37,17 +35,17 @@ adjustments bake in only on export or download.
   and the settled preview in tens, sized to the canvas you are looking at; the
   photos either side are decoded ahead, so stepping to the next one is
   immediate. Export grades a frame in bands on four threads.
-- **Edits are not lost by leaving.** Moving to the next or previous photo
-  (`←` `→`, or the filmstrip) with something unsaved asks whether to save,
-  discard or keep editing, so a stray arrow does not rewrite the photo; `Enter`
-  answers Save, and the editor says so beside Save. Closing with `Esc` or `×`
-  while something is unsaved asks the same;
-  **Cancel** asks before discarding; and the browser warns before a reload or a
-  closed tab would drop an unsaved edit.
+- **Edits are not lost by leaving.** Moving to the next or previous photo (`←`
+  `→`, or the filmstrip) with something unsaved asks whether to save, discard
+  or keep editing, so a stray arrow does not rewrite the photo; `Enter` answers
+  Save, and the photo saved is named beside the button. Closing with `Esc` or
+  `×` while something is unsaved asks the same; **Cancel** asks before
+  discarding; and the browser warns before a reload or a closed tab would drop
+  an unsaved edit.
 - **White balance by click.** Temperature and Tint are channel gains rather
   than a Kelvin conversion, and the eyedropper beside them solves the pair for
-  you: click something that ought to be grey — a white wall, a shirt, a grey
-  card — and the values that make it grey land on the sliders. Two properties
+  you: click something that ought to be grey (a white wall, a shirt, a grey
+  card) and the values that make it grey land on the sliders. Two properties
   are worth knowing. It reads the **ungraded original**, so the answer is
   absolute and replaces whatever is set rather than stacking onto it; and when
   the cast is further than the sliders reach (the gains stop at 1.25/0.75, about
@@ -255,17 +253,19 @@ Two stages that fix the captured image rather than interpret it, and they run
 
 ### Clothes wrinkles
 
-- **Clothes wrinkles** takes the creases out of what somebody wears. The slider is how
-  much of them goes, for everyone or for the face you clicked.
-- **What it takes.** A crease is light and shade on cloth of one colour, wider than the
-  weave and narrower than the body under it. That band of the brightness is smoothed,
-  and nothing else is: no colour moves, and nothing is painted in.
-- **What stays.** The weave, stitching, and the wide shading that shows the shape of a
-  shoulder or a sleeve. A print, a badge, a button or a zip is told by its steep edges
-  or by its colour, and stands out from the cloth as it did.
-- **What to look out for.** A deep fold gets shallower and does not go. A quilted jacket
-  loses some of its padding, and a stripe or a rib in the cloth's own colour fades with
-  the creases, since both are only light and shade: lower the slider for those.
+- **Clothes wrinkles** takes the creases out of what somebody wears. The slider
+  is how much of them goes, for everyone or for the face you clicked.
+- **What it takes.** A crease is light and shade on cloth of one colour, wider
+  than the weave and narrower than the body under it. That band of the
+  brightness is smoothed, and nothing else is: no colour moves, and nothing is
+  painted in.
+- **What stays.** The weave, stitching, and the wide shading that shows the
+  shape of a shoulder or a sleeve. A print, a badge, a button or a zip is told
+  by its steep edges or by its colour, and stands out from the cloth as it did.
+- **What to look out for.** A deep fold gets shallower and does not go. A
+  quilted jacket loses some of its padding, and a stripe or a rib in the
+  cloth's own colour fades with the creases, since both are only light and
+  shade: lower the slider for those.
 - The clothes are the segmenter's, from the head to the feet, and belong to the face
   they lie under; between two people, to the nearer one. Without a face nobody's are
   found. It needs no new model, and the creases are looked for once per photo and
@@ -470,6 +470,8 @@ Two stages that fix the captured image rather than interpret it, and they run
 
 ## Objects and distances
 
+![One click on an owl selects all of it, down to the tip of its tail, and leaves the branch it sits on](images/select.jpg)
+
 - **Object** (`O`) selects whatever you click: a car, a tree, the sky, one person
   of three. Click a part that was left out to add it, `Alt`-click one that does
   not belong to take it away (**Add** and **Take away** in the panel do the same
@@ -531,16 +533,23 @@ Two stages that fix the captured image rather than interpret it, and they run
   perspective) moves the whole frame, the repairs and portrait retouching are
   already placed where they act, and the watermark is a stamp on the frame.
 - **A layer is a set of shapes with one set of sliders.** **New layer** (`N`)
-  makes an empty one; **Add shape** puts things in it: an object, a range of
-  distances, a radial, a gradient, a brush, a tonal range, or an automatic
-  Subject, Background, Skin, Face, Hair or Clothes selection. The list names
-  layers by their place, not by what is in them; the layer's **Shapes** list
-  says that. So "the subject, minus a brushed-out hand" or "a gradient, but only
-  over the ellipse" is one layer, Lightroom's mask components.
+  makes an empty one and asks what it covers: an object, a range of distances, a
+  tonal range, a radial, a gradient, a brush, or an automatic Subject,
+  Background, Skin, Face, Hair or Clothes selection. **Add another shape** puts
+  more into it. The list names layers by their place, and a double-click on one
+  gives it a name of its own; what is in it is listed under its name. So "the
+  subject, minus a brushed-out hand" or "a gradient, but only over the ellipse"
+  is one layer, Lightroom's mask components.
+- **What a shape covers is tinted red while you make it.** The tint goes as soon
+  as you touch one of the layer's sliders, which is judged on the photo, or leave
+  the layer, and comes back when you change the shape again. **Show mask** (`\`)
+  overrules it: ticked it stays on, over every layer while the whole photo is
+  picked, and cleared it stays off until the next shape.
 - **Each shape after the first says how it meets the ones above it**: **Add**
   (the union, the larger alpha wins), **Subtract** (taken out, `a × (1 − b)`)
   or **Intersect** (only the overlap, `a × b`). The choice sits on the shape's
-  row and can be changed at any time; the one beside Add shape is for the next.
+  row and can be changed at any time; the one under *Add another shape* is for
+  the next.
 - **Narrowing a layer to some tones is a Range that intersects it.** Edits made
   before shapes stacked carried that range on the layer itself; the editor
   shows it as the same Range shape, last in the stack, and renders it the same.
@@ -587,12 +596,13 @@ Two stages that fix the captured image rather than interpret it, and they run
   - The boxes round detected objects were found on the uncorrected picture, so
     they can sit a percent or two off.
 - **Lens**, by hand and on top of that: **distortion** (+ straightens barrel, −
-  pincushion), **colour fringing**, as red/cyan and blue/yellow or estimated from
-  the photo, and **vignetting** with its midpoint. This vignetting is the
-  correction that makes a flat wall come out flat. The creative vignette under Effects is a
-  separate thing, applied last. Distortion and fringing share one resampling
-  pass, and the frame keeps its size: correcting barrel drops the outermost
-  ring, and pincushion is scaled to fit rather than leaving black corners.
+  pincushion), **colour fringing**, as red/cyan and blue/yellow or estimated
+  from the photo, and **vignetting** with its midpoint. This vignetting is the
+  correction that makes a flat wall come out flat. The creative vignette under
+  Effects is a separate thing, applied last. Distortion and fringing share one
+  resampling pass, and the frame keeps its size: correcting barrel drops the
+  outermost ring, and pincushion is scaled to fit rather than leaving black
+  corners.
 - **Upright** reads the photo's own lines. **Level** straightens the horizon,
   and it does so through **Straighten**, which crops to the largest level
   rectangle instead of needing a zoom. **Vertical** also makes leaning verticals
@@ -695,8 +705,9 @@ Two stages that fix the captured image rather than interpret it, and they run
   fraction of the way to white or black, so the darkest moved furthest, and its
   grey guard read HLS saturation, which inflates in the dark: Blue +10 lifted a
   dark blue-grey shadow three times as far as the sky. Now Blue +10 moves that
-  shadow by about a twentieth of what it did (CIELAB difference 5.9 to 0.3), and a mid sky about 0.9 stops either
-  way at +-100 (what process 1's +100 did to it).
+  shadow by about a twentieth of what it did (CIELAB difference 5.9 to 0.3),
+  and a mid sky about 0.9 stops either way at +-100 (what process 1's +100 did
+  to it).
 - A **layer has its own mixer** (see Layers): the colour mixer is a statement
   about a colour, and a layer says where. It used to be the photo's alone, which
   left no way to turn one colour in one place.
@@ -740,7 +751,7 @@ Two stages that fix the captured image rather than interpret it, and they run
 
 ## Clean colour
 
-- **Clean**, 0 to 100, in the Color panel and Quick edit, on every layer, and
+- **Clean**, 0 to 100, in the Colour panel and Quick edit, on every layer, and
   per band and per picked colour in the mixer. It takes each colour's
   opposite out of it: the yellow from a muddy sky, the red from dull water, the
   magenta from olive leaves.
@@ -924,26 +935,27 @@ where noise actually lives, and negative texture can be brushed onto skin alone.
 
 ## Film emulation
 
-- **Film emulation** is the chain, not a filter. A "film look" shipped as a colour
-  LUT plus white noise reads as a filter because that is what it is. This builds
-  the effects in the order the physics happens: a characteristic (Hurter-Driffield)
-  response applied to **log exposure** and anchored on mid grey, with independent
-  toe and shoulder; a **dye-density crosstalk matrix** in density space, which is
-  what produces the shadow/highlight colour crossover a per-channel curve cannot;
-  **halation**, light scattering off the film base and re-exposing from behind,
-  read from the red channel because red is what gets through to the base, and
-  weighted red-first because that layer sits deepest: a bright edge bleeds warm
-  and a red tail light most of all, as a tight ring round a light and a wider
-  haze, added in linear light so it shows on a night background; its **colour** runs from
-  deep red to yellow and its **threshold** says how bright a light has to be to
-  bleed, down to a haze over everything bright; and **grain** fixed against the
-  frame, correlated rather than per-pixel, the same size whether it is rendered
-  as a thumbnail or at 1:1, and the same grain every time so the preview is the
-  export. The grain mixes three crystal sizes rather than one, can give each dye
-  layer its own (**colour**), peaks where **tone** puts it (shadows to
-  highlights), and **Protect skin** keeps it off faces and necks found by the
-  face model, so a portrait is not gritty. Seven stocks plus a Default button,
-  each one click, then seventeen parameters underneath.
+- **Film emulation** is the chain, not a filter. A "film look" shipped as a
+  colour LUT plus white noise reads as a filter because that is what it is.
+  This builds the effects in the order the physics happens: a characteristic
+  (Hurter-Driffield) response applied to **log exposure** and anchored on mid
+  grey, with independent toe and shoulder; a **dye-density crosstalk matrix**
+  in density space, which is what produces the shadow/highlight colour
+  crossover a per-channel curve cannot; **halation**, light scattering off the
+  film base and re-exposing from behind, read from the red channel because red
+  is what gets through to the base, and weighted red-first because that layer
+  sits deepest: a bright edge bleeds warm and a red tail light most of all, as
+  a tight ring round a light and a wider haze, added in linear light so it
+  shows on a night background; its **colour** runs from deep red to yellow and
+  its **threshold** says how bright a light has to be to bleed, down to a haze
+  over everything bright; and **grain** fixed against the frame, correlated
+  rather than per-pixel, the same size whether it is rendered as a thumbnail or
+  at 1:1, and the same grain every time so the preview is the export. The grain
+  mixes three crystal sizes rather than one, can give each dye layer its own
+  (**colour**), peaks where **tone** puts it (shadows to highlights), and
+  **Protect skin** keeps it off faces and necks found by the face model, so a
+  portrait is not gritty. Seven stocks plus a Default button, each one click,
+  then seventeen parameters underneath.
 - **Stocks from film datasheets**: Natural 160, 400 and 800, Everyday 200 and
   Vivid 100 are Kodak colour negatives computed from their published curves
   (spectral sensitivities and characteristic curves, anchored at each sheet's
@@ -953,29 +965,29 @@ where noise actually lives, and negative texture can be brushed onto skin alone.
   printed on Endura Premier paper from that paper's datasheet: punchy with deep
   blacks, and a photo darker than mid grey gets darker still. Picking a stock
   sets the curve and colour sliders to zero, where they leave it as it is, and
-  from there they add to it; grain, halation and strength stay. On a stock
-  the film runs in the order it happens: halation is light inside the
-  emulsion, so it goes on before the negative; grain goes into each dye
-  layer's density, as strong as that layer's granularity at that density;
-  then the scan or the print shows it through its own curve. So a scan's
-  grain carries on into the highlights and a print's fades toward paper white
-  and black, the blue record (yellow dye) is the coarsest, and the stocks
-  differ: Vivid 100 about half as grainy as Natural 400, Natural 800 about
-  half as much again. Granularity against density is published only for
-  Kodak's VISION3 motion picture stocks, so each stock borrows the nearest
-  one's curves (a stand-in, and named as one), and the stocks are scaled by
-  the Print Grain Index on their sheets through an assumed law; how grainy
-  overall stays the slider. Grain only adds fluctuation about the curves,
-  which are averages, so raising it never tints the photo. Tone tilts a
-  stock's own grain towards the shadows or the highlights, and colour says
-  how much of each layer's grain is its own (how the layers' grain correlates
-  in a scan is not published; all their own looks like a digital sensor's
-  colour noise). The tables are baked by `tools/film_stocks/bake.py`, which
-  stops unless each stock passes its ISO 5800 speed check, Kodak's grey-card
-  aim, an ordered grey axis and a check of the tables against the model; the
-  source data and its MIT licence are in `tools/film_stocks/NOTICE.md`. Reading behind it: Newson/Delon/Galerne (CGF 2017) on
-  resolution-independent grain, Norkin/Birkbeck (DCC 2018) and AV1 §7.18.3 on
-  autoregressive grain synthesis.
+  from there they add to it; grain, halation and strength stay. On a stock the
+  film runs in the order it happens: halation is light inside the emulsion, so
+  it goes on before the negative; grain goes into each dye layer's density, as
+  strong as that layer's granularity at that density; then the scan or the
+  print shows it through its own curve. So a scan's grain carries on into the
+  highlights and a print's fades toward paper white and black, the blue record
+  (yellow dye) is the coarsest, and the stocks differ: Vivid 100 about half as
+  grainy as Natural 400, Natural 800 about half as much again. Granularity
+  against density is published only for Kodak's VISION3 motion picture stocks,
+  so each stock borrows the nearest one's curves (a stand-in, and named as
+  one), and the stocks are scaled by the Print Grain Index on their sheets
+  through an assumed law; how grainy overall stays the slider. Grain only adds
+  fluctuation about the curves, which are averages, so raising it never tints
+  the photo. Tone tilts a stock's own grain towards the shadows or the
+  highlights, and colour says how much of each layer's grain is its own (how
+  the layers' grain correlates in a scan is not published; all their own looks
+  like a digital sensor's colour noise). The tables are baked by
+  `tools/film_stocks/bake.py`, which stops unless each stock passes its ISO
+  5800 speed check, Kodak's grey-card aim, an ordered grey axis and a check of
+  the tables against the model; the source data and its MIT licence are in
+  `tools/film_stocks/NOTICE.md`. Reading behind it: Newson/Delon/Galerne (CGF
+  2017) on resolution-independent grain, Norkin/Birkbeck (DCC 2018) and AV1
+  §7.18.3 on autoregressive grain synthesis.
 
 ## Watermarks and shooting info
 
@@ -1006,10 +1018,10 @@ eyes, body shape) with its size, its licence and whether it is here.
   background with its progress; one that stops (a dropped connection, a server
   error) says why, and **Try again** picks up where it stopped. Every file is
   checked against its pinned SHA-256 and thrown away if it does not match.
-- AI denoise, AI fill and Generative fill can be switched **off**. A feature that is off,
-  or whose model is not here, stays where it is in the editor; using it opens
-  the download, or asks to switch it back on. Deleting a model leaves what it
-  already made in your photos as it is.
+- AI denoise, AI fill and Generative fill can be switched **off**. A feature
+  that is off, or whose model is not here, stays where it is in the editor;
+  using it opens the download, or asks to switch it back on. Deleting a model
+  leaves what it already made in your photos as it is.
 - **Between fills** says whether Generative fill stays loaded after a fill,
   so the next starts at once, or is freed, giving its memory back for about
   five seconds more a fill. **Automatic**, the default, keeps it loaded only
@@ -1049,8 +1061,9 @@ eyes, body shape) with its size, its licence and whether it is here.
   Lightroom. Process 2 put exposure in stops of light (process 1 doubled the
   gamma-encoded value per unit, about 2.2 stops at mid grey) and changed the
   colour mixer's luminance (see Colour mixer). An edit made before keeps
-  process 1 and renders exactly as it did; the header says **Old process** and
-  **Update** moves it across, converting exposure so mid grey stays put.
+  process 1 and renders exactly as it did; the bar under the photo says **Old
+  process · Update**, and a click there moves it across, converting exposure so
+  mid grey stays put.
   Process 3 changed only the film: the grain in three sizes, with colour, tone
   and Protect skin, and a halation driven by red light and added in linear
   light, with colour, threshold, a ring and a stronger top end; the datasheet
@@ -1062,37 +1075,40 @@ eyes, body shape) with its size, its licence and whether it is here.
   the old maths and shows the badge. One that does not looks the same at either,
   so it shows none, and moves up by itself when film, a tone slider or a preset is
   put on it. New edits, Auto and a reset are made at the current process.
-- **Four tabs, one open at a time**: **Adjust**, then what is done to the
-  photo itself, **Retouch** (heal and red eye, portrait) and **Geometry** (crop
-  and straighten, lens and perspective), and **Output** (watermark, slots).
+- **Four tabs, one open at a time**, down the right edge: **Adjust**, then what
+  is done to the photo itself, **Retouch** (heal and red eye, portrait) and
+  **Geometry** (crop and straighten, lens and perspective), and **Output**
+  (watermark, slots).
   Adjust starts with what its sliders act on: **Whole photo**, or one of its
   layers. With the whole photo picked it has every section, light and colour
   through the tone curve, colour mixer, grading, detail, creative effects,
   look and film; with a layer picked it shows that layer's shapes and the
   sections a layer can carry (light, colour, detail, creative), under a heading
-  naming it. Undo, Auto, Reset and the presets stay above the tabs, Save and
-  Cancel below. A tab that holds something shows a dot, Adjust the number of
-  layers, so a crop or a heal is not forgotten behind a tab nobody opened.
+  naming it. Auto, Like last photo and Reset stay above the sliders, Save and
+  Cancel below them, and undo and the original are under the photo. A tab that
+  holds something shows a dot, Adjust the number of layers, and so does a closed
+  section, so a crop or a heal is not forgotten behind something nobody opened.
   Leaving a tab puts its tool down, and the editor opens on the tab it was left
-  on.
+  on. **Presets** and **Guides**, at the two ends of the same column, open over
+  the whole panel.
+- **A slider says whether it was moved**: its track is lit from zero to where it
+  stands, and its number is bright. A double-click on a slider puts it back.
 - **A panel as wide as you want it**: drag the divider between the photo and the
   adjustments (or focus it and use the arrow keys); double-click it for the
-  default width. The width is kept for next time. Save, Cancel and Apply to
-  more sit under the adjustments, so the photo runs to the bottom of the
-  window.
+  default width. The width is kept for next time.
 - **RAW support**: RAW files are first-class in the grid. When a shot exists as
   both a RAW and a JPEG, the RAW is preferred; edit it and export a JPEG.
-  Grid, editor and export all show the same decode — camera white balance, no
-  auto-brightening — so a tile is a small version of the file you will get, not
+  Grid, editor and export all show the same decode (camera white balance, no
+  auto-brightening), so a tile is a small version of the file you will get, not
   the camera's own rendering of the shot. That decode is cached per RAW inside
   the project on the first scan, which is why a RAW shoot takes a little longer
   to score and nothing after that.
 
 ## Slots
 
-Six stashes per photo, on the **Output** tab. Each row says what it
-holds — `light · colour · 2 masks` — and when it was put there, and carries its
-own controls:
+Six stashes per photo, on the **Output** tab. Each row says what it holds
+(`light · colour · 2 masks`) and when it was put there, and carries its own
+controls:
 
 | Control | What it does |
 | --- | --- |
@@ -1103,19 +1119,19 @@ own controls:
 
 One action per control, on purpose. The first version of this panel was a row of
 numbered chips where a click meant *save* on an empty slot and *load* on a full
-one, with overwrite hidden behind ⌥ — which of the three you got depended on
+one, with overwrite hidden behind ⌥: which of the three you got depended on
 state the chip did not show, and overwriting was undiscoverable. A row per slot
 costs a little height and removes the mode.
 
 The slot the working edit currently matches is marked **on screen**; once you
-move a slider away from it, it says **edited — not saved** instead. Both are
+move a slider away from it, it says **edited, not saved** instead. Both are
 recomputed from the values rather than remembered, so neither can claim
 something the pixels do not, and when two slots hold the same thing the one you
 last saved into or loaded wins the marker.
 
 **Nothing is written behind your back.** Editing after loading a slot does not
-update that slot, and it is the `edited — not saved` line that says so. Auto-
-saving would be the one behaviour that defeats the feature: the stash you came
+update that slot, and it is the "edited, not saved" line that says so.
+Auto-saving would be the one behaviour that defeats the feature: the stash you came
 back to would be overwritten by the experiment you were trying to be able to
 abandon. Folding a change in is the save button on that row.
 
@@ -1127,7 +1143,7 @@ Three properties are what make them worth using while experimenting:
 - **They are written to `picks.json` immediately**, so they outlive *Cancel*,
   closing the editor, and quitting the app. Backing out of a dead end costs one
   click rather than the whole grade.
-- **They carry the whole edit** — masks, curves, film, watermark, crop — because
+- **They carry the whole edit** (masks, curves, film, watermark, crop), because
   they are the same dict the photo stores.
 
 An empty rack is not stored at all, so a photo you have never stashed anything
@@ -1166,14 +1182,14 @@ that are a look rather than a correction of this photo: the tone curves, the
 colour mixer and the grading wheels, and film for the film looks. None
 carries Light, so the Exposure slider stays where it was, and all of them
 carry **Keep brightness** (below), so the photo's brightness does too. The two
-black and white looks carry Color for its Saturation, which also puts
+black and white looks carry Colour for its Saturation, which also puts
 Temperature and Tint at zero. Moody, Heritage, Noir, Anime and Comic carry
 Detail & effects for clarity, texture or a vignette, and so set sharpening and
 noise reduction too; the five with a glow carry Creative. Hovering one says
 what it is for.
 
-- **Saving** (**Presets** above the tabs, then *Save this edit as a preset*)
-  lists every part: Light, Color, Tone curve, Color mixer, Color grading,
+- **Saving** (**Presets** at the top of the column of tabs, then **Save this
+  edit…**) lists every part: Light, Colour, Tone curve, Colour mixer, Colour grading,
   Detail & effects, Creative, Look, Film, Layers, Portrait (all faces), Crop &
   straighten, Lens & perspective, Watermark, Auto light and Keep brightness.
   *Modified* (the default) ticks every part this edit sets; crop, lens and the
@@ -1209,19 +1225,19 @@ what it is for.
   looks moved the median by 0.03 stops on average with it, where their curves
   alone moved it by up to a fifth of a stop. It is measured on the photo's own
   grade without its layers, and costs about 30 ms an apply.
-- **The preset just applied** shows a chip beside **Presets** for as long as
-  the edit is exactly as it left it: **Amount** (0 to 200) moves every value
+- **The preset just applied** shows above the sliders for as long as the edit is
+  exactly as it left it: **Amount** (0 to 200) moves every value
   from where the photo had it towards the preset's, and **Remove** goes back to
   the edit from before. Clicking another preset meanwhile *replaces* it;
   **Shift**-click lays the new one over it. Any other change makes the preset
-  part of the edit and the chip goes; undoing back to it brings the chip back.
+  part of the edit and the line goes; undoing back to it brings the line back.
 - What Amount cannot scale is set as stored whenever it is above 0: a look, a
   film stock, a crop, a blur's angle, sharpening's radius, detail and masking.
   A look's and a film's own strength scale up to 100 and no further, as those
   are blends.
-- **The list** shows each preset as it would land on this photo, with a chip
-  per part it carries ("Mixer · 3 bands", "1 layer"), and hovering one shows it
-  on the photo until the pointer moves off.
+- **The list** is pictures: each preset as it would land on this photo.
+  Hovering one shows it on the photo itself until the pointer moves off, and
+  says what it carries ("Mixer · 3 bands", "1 layer").
 - **Apply to more** takes a preset too, and lays it on each photo's own edit by
   the same rules (each with its own auto tone and its own automatic layers), and
   can save the result as a version in a slot instead (see *Slots*). It is also
@@ -1229,12 +1245,12 @@ what it is for.
   **Apply an edit…** in the bar that appears.
 - **Before it is applied**, when any of the photos already has an edit, the
   dialog lists them, each with what this would take from it ("replaces Tone
-  curve, Color mixer") or "on top of its edit" when it takes nothing. **Only
+  curve, Colour mixer") or "on top of its edit" when it takes nothing. **Only
   the other N** leaves them out; **Apply to all** goes ahead. The check works
   this out without reading the photos, so Keep brightness is not counted (it only
   bends the curve under what it lands on), Auto light counts as replacing Light
   wherever the photo has Exposure, Contrast, Whites or Blacks set, and matching
-  a series as replacing Light and Color wherever it has Exposure or Temperature
+  a series as replacing Light and Colour wherever it has Exposure or Temperature
   and Tint.
 - **While it runs** the dialog counts the photos, a few to a request; a look
   that keeps the brightness takes about half a second a photo (275 picks of a
@@ -1251,14 +1267,14 @@ two frames a few seconds apart the light on a face can differ by a stop, and a
 camera on auto white balance settles somewhere else. So those two are set from
 each photo's own light, and the rest is copied.
 
-- **From the editor**: **Apply to more…** takes the edit as it is on screen, saved or
-  not. **From the grid**: select the photos, **Apply an edit…**, and pick the
-  finished one by its picture; those in the selection come first, then the
-  scene's, the last edited first.
+- **From the editor**: **Apply to more…** takes the edit as it is on screen,
+  saved or not. **From the grid**: select the photos, **Apply an edit…**, and
+  pick the finished one by its picture; those in the selection come first, then
+  the scene's, the last edited first.
 - **One photo at a time**: **Like last photo** (`L`) in the editor gives the open
   photo the edit of the one you saved last, matched to its light. It takes the
   place of the look the photo had, keeps its crop, lens and repairs, and shows
-  a chip with **Remove**, as a preset does.
+  above the sliders with **Remove**, as a preset does.
 - **Copy** lists the parts the finished edit sets. All are ticked but the crop, the
   lens and the watermark, which are usually a photo's own, and the heals, which
   are worth ticking when they are dust on the sensor: that is at the same place in
@@ -1293,7 +1309,7 @@ separating a warm subject from cool surroundings, leading the eye across a
 landscape, or retouching a natural portrait), kept in the editor so a recipe does
 not have to be remembered.
 
-Press **Guides** in the action bar beside **Auto**, pick a guide from the list,
+Press **Guides**, at the foot of the column of tabs, pick a guide from the list,
 and press **Start**. Each step opens the right tab and panel, highlights the
 control to use, and sits beside the adjustments panel without covering or
 dimming the photo.

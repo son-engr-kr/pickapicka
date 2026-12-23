@@ -3,32 +3,50 @@
 Getting from a card full of frames to the ones worth keeping. The grid is the
 whole job: decide, filter, move on.
 
-![The grid](images/grid.jpg)
+![The culling screen: nine photos of a scene with a line under each in the colour of its decision, the scenes on the left, the photo's details on the right](images/grid.jpg)
 
 ## The screen
 
-- **The top bar** is on every screen: the project's name (a menu of recent
-  projects to switch to), the tabs **Projects**, **Cull** and **Edit**, a note
-  of anything running in the background (an export, a re-score, face
-  grouping), Export and `?`. The viewer and the editor open under it, so the
-  tabs always say where you are; leaving the editor by a tab asks first about
-  an unsaved edit.
-- **The sidebar** lists the scenes first, each with how much is left and how
-  many picks, and below them the grouping, People and Subjects.
+- **The top bar**: the project's name (a menu of recent projects to switch to),
+  the tabs **Projects**, **Cull** and **Edit**, a note of anything running in
+  the background (an export, a re-score, face grouping), Export, `?`,
+  Preferences and Quit. The editor opens under it, so the tabs always say where
+  you are, and leaving the editor by a tab asks first about an unsaved edit. The
+  viewer and Compare cover it, which leaves the photo the height.
+- **The line of decisions**: a shoot is drawn as one line, a tick a photo in the
+  order they were taken, green for a pick, amber for review, red for a reject
+  and grey while undecided. The whole shoot's is at the top of the sidebar, each
+  scene has its own under its name, and so has each project on the start screen,
+  so how far along something is, and where its good stretches are, is seen
+  without reading a number. The scene's line above the grid can be clicked: it
+  marks what is on screen and takes you to the photo you click. The same colour
+  runs under a photo wherever it is shown.
+- **The sidebar** starts with the whole shoot, then lists the scenes, each with
+  how many are left or picked. People, Subjects and Grouping are folded away
+  below them.
 - **Scene previews**: up to four small photos under each scene, so a scene is
-  known by what is in it rather than by its number. Its picks come first
-  (outlined); until there are four, the rest are the best-looking photo
-  (lowest badness) of each stretch of the scene's time, leaving out rejects.
-  Clicking one opens the scene with the cursor on it. Preferences → General
-  turns them off.
-- **The filter bar** above the grid shows each filter with how many photos it
-  would show in this scene.
-- **The grid scrolls.** 1, 2, 4 or 8 per screen sets the tile size; the arrow
-  keys scroll a row at a time to keep the cursor in view, `[` `]` move a
-  screen, and the header says which photos are showing ("61–68 of 734"). Only
+  known by what is in it rather than by its number. Its picks come first; until
+  there are four, the rest are the best-looking photo (lowest badness) of each
+  stretch of the scene's time, leaving out rejects. In the scene that is open,
+  clicking one puts the cursor on that photo. Preferences → Screen turns them
+  off.
+- **The row above the grid** has the filters, each with how many photos it would
+  show in this scene, stars, colour label and order, how many photos are on
+  screen, focus peaking, Compare, the info panel, and **More** for what acts on
+  a whole scene or project. In a narrower window stars, label and order go
+  behind a button.
+- **The grid scrolls.** 1, 2, 4 or 8 per screen sets how large photos are, and
+  the grid then picks the rows and columns that show them largest: upright
+  photos stand four in a row, and 8 shows nine when three rows of three make
+  them larger. The arrow keys scroll a row at a time to keep the cursor in view,
+  `[` `]` move a screen, and the scene's line says which photos are showing
+  ("61–68 of 734"). Only
   the rows on screen are built, so a scene of thousands scrolls as smoothly as
   one of twenty. Thumbnails are made in the background as soon as a project
   opens, so a fresh shoot does not show black tiles for long.
+- **A tile** shows its photo, its decision, stars and label, and nothing else
+  until you are on it: then it has the decision buttons and a way into the
+  editor. One not decided yet says what is suggested in one word ("Pick?").
 - **The info panel** (`I`) beside the grid shows the highlighted photo's
   histogram, the suggestion and why in words, its faces, and the camera and
   exposure, with the decision buttons and Quick edit (see *Deciding*). It
@@ -40,48 +58,51 @@ whole job: decide, filter, move on.
   save it first. Preferences can turn
   the filmstrip off, which gives its height to the photo.
 - **Zoom in the viewer**: a click goes to 100% where it lands and a second one
-  back to fit; scroll or pinch zooms about the pointer (up to 400%), `+` and `-`
-  zoom about the middle, `F` or `Z` toggles fit and 100%, and a drag pans.
-  Fit / 100% / 200% and the current scale are in the top bar. The zoom and the
-  place are kept as you move to the next photo, so a burst is checked frame
-  after frame at the same spot. `Tab` hides every bar, leaving only the photo
-  (the keys still decide and move), which matters most for a portrait frame on
-  a landscape screen.
+  back to fit; scroll or pinch zooms about the pointer (up to 400%), `+` and
+  `-` zoom about the middle, `F` or `Z` toggles fit and 100%, and a drag pans.
+  Fit / 100% / 200% and the current scale are in the bar below the photo. The
+  zoom and the place are kept as you move to the next photo, so a burst is
+  checked frame after frame at the same spot. `Tab` hides every bar, leaving
+  only the photo (the keys still decide and move), which matters most for a
+  portrait frame on a landscape screen.
 - **The original in the viewer** (`C`): held, it shows an edited photo as it
   was before the edit until the key is released, as in the editor; a quick
   tap leaves the original up until the next press. The original is the whole
   frame, uncropped, and zoomed in it is lined up on the edited frame at the
   same scale, so the same detail stays in the same place. On an HDR merge
-  the original is its 0 EV frame. The button next to Loupe does the same with
-  a click.
+  the original is its 0 EV frame. The button left of Fit does the same with a
+  click.
 
 - **Scoring shows how long is left**: the steps (find photos, score, group
   faces, open), how many are done, the time left, and **Stop**. Stopping a new
   project leaves nothing listed (its RAW previews stay cached for the next
   try); stopping a re-score leaves the project as it was.
-- **Preferences** (the gear, or `⌘,`) hold the app's settings (key bar, info
-  panel, loupe, what is behind photos, the tours), the workspaces, and a way to
-  each of the project's own settings.
+- **Preferences** (the gear, or `⌘,`) hold the app's settings (updates, sound,
+  the tours), what is on the screen (the key bar, the info panel and the
+  filmstrip and their sizes, the loupe, how dark it is behind photos), the
+  workspaces, the AI models, and a way to each of the project's own settings.
 
 ## Scoring and suggestions
 
 - **Per-photo scoring**: Laplacian blur, brightness exposure, optional
-  closed-eye detection. Face detection can be switched off per project from the
-  re-score dialog — on a shoot where every person is a bystander, clustering them
+  closed-eye detection. Face detection can be switched off per project in *More
+  → Re-score…*: on a shoot where every person is a bystander, clustering them
   into People and penalising their closed eyes is just noise.
-- **Eyes shut**: each photo's larger faces are looked at once, in the background
-  as the project opens, and a photo where one has its eyes shut gets a mark on
-  its tile and a ring round that face. The info panel says whose they are and the
-  **Eyes shut** filter lists the photos. Looking down is the same picture from the
-  front, so it says "shut or looking down", and it is a mark to look by: it never
-  changes a score or a suggestion.
+- **Eyes shut**: each photo's larger faces are looked at once, in the
+  background as the project opens, and a photo where one has its eyes shut gets
+  a mark on its tile and a ring round that face. The info panel says whose they
+  are and the **Eyes shut** filter lists the photos. Looking down is the same
+  picture from the front, so it says "shut or looking down", and it is a mark
+  to look by: it never changes a score or a suggestion.
   - On 1,659 of the larger faces in real shoots it marked 53, two of them open
-    eyes that were out of focus and two that could not be told either way. It is
-    weakest on a face that is blurred or leans over a long way. Faces under 100 px
-    across, and faces less than half as wide as the photo's widest, are left alone.
+    eyes that were out of focus and two that could not be told either way. It
+    is weakest on a face that is blurred or leans over a long way. Faces under
+    100 px across, and faces less than half as wide as the photo's widest, are
+    left alone.
   - It takes about 20 ms a photo, and a 7 MB model that is downloaded the first
     time a project with faces is opened.
-  - Those eyes can be opened: see *Open eyes* in [editing](editing.md#open-eyes).
+  - Those eyes can be opened: see *Open eyes* in
+    [editing](editing.md#open-eyes).
 - **Per-scene auto-suggestion**: top 30% pick / middle review / bottom 30%
   reject, normalized within each scene.
 
@@ -92,7 +113,7 @@ whole job: decide, filter, move on.
   wherever you paused for longer than the gap, as `reception · 1`,
   `reception · 2` (a folder that stays one scene keeps its plain name), for
   folders that still run for hours. Switch any time without re-scoring, from
-  the *Group scenes* panel in the sidebar. The new-project wizard previews each
+  *Grouping* in the sidebar. The new-project wizard previews each
   on the chosen folder before anything is scored: the scenes each subfolder
   would make, a timeline of the shoot that re-splits as you drag the gap
   slider, or each folder cut into its scenes; it suggests folder, then time
@@ -142,32 +163,34 @@ keys for where you are, `?` lists every one (also in the
 - **Stars and colour labels**, set apart from the decision, with Lightroom's
   keys: `1`–`5` stars and `0` none, `6`–`9` a red, yellow, green or blue label
   (the same key again removes it). They show on the tiles, the filmstrip, the
-  viewer and the info panel, where they can be clicked, and the filter bar
-  filters on them. Exports carry them as `xmp:Rating` and `xmp:Label`, which
-  Lightroom and Bridge read, and the EXIF Rating Windows shows; a copied
+  viewer and the info panel, where they can be clicked, and the row above the
+  grid filters on them. Exports carry them as `xmp:Rating` and `xmp:Label`,
+  which Lightroom and Bridge read, and the EXIF Rating Windows shows; a copied
   original gets them in its own XMP, its image data untouched. The number keys
   used to be aliases for the decisions: those are `P`, `R` and `V` (and `A`).
+![Compare: four frames of a fox pouncing into snow, two picked, one to review, one rejected](images/compare.jpg)
+
 - **Compare** (`C`): two to four photos side by side, the selection or the
   highlighted photo and the next. One pane is active (`Tab` or a click); the
   arrows swap its photo for the one before or after, and the decision, star and
   label keys act on it. `Z`, or a click, takes every pane to 100% at the same
   place, and dragging one pans them all, to see which frame of a burst is
   sharpest. `Esc` returns to the grid on the active photo.
-- **Quick edit**, Lightroom's Quick Develop, without opening the editor: `.`
-  and `,` brighten or darken by a third of a stop, `>` and `<` by a stop, in
-  the grid and in the viewer. The info panel has the rest under **Quick edit**:
-  Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Black point, White
-  point, Gamma, Temperature, Tint, Clarity, Vibrance, Saturation, Clean and
-  Straighten,
-  each with `«` `‹` `›` `»` (a stop and a third of one for Exposure, 10 and 2
-  levels for Black and White point, 20 and 5 for the others, as Lightroom's
-  are; 1° and 0.1° for Straighten, the editor slider's own steps), its name to
-  set it back to 0, and **Auto** for each photo's own auto tone (exposure,
-  contrast, whites and blacks only; the editor's Auto starts the edit over).
-  Above them is the **tone curve**, the editor's, drawn after the levels with
-  their triangles under it: dragging a point or a triangle sets it on every
-  photo the step would act on, and the rows follow.
-- **Straightening** in the viewer: `S` (or **Straighten** in its bar), then
+- **Quick edit**, what Lightroom calls Quick Develop, without opening the
+  editor: `.` and `,` brighten or darken by a third of a stop, `>` and `<` by a
+  stop, in the grid and in the viewer. The info panel has the rest under
+  **Quick edit**: Exposure, Contrast, Highlights, Shadows, Whites, Blacks,
+  Black point, White point, Gamma, Temperature, Tint, Clarity, Vibrance,
+  Saturation, Clean and Straighten, each with `«` `‹` `›` `»` (a stop and a
+  third of one for Exposure, 10 and 2 levels for Black and White point, 20 and
+  5 for the others, as Lightroom's are; 1° and 0.1° for Straighten, the editor
+  slider's own steps), its name to set it back to 0, and **Auto** for each
+  photo's own auto tone (exposure, contrast, whites and blacks only; the
+  editor's Auto starts the edit over). Above them is the **tone curve**, the
+  editor's, drawn after the levels with their triangles under it: dragging a
+  point or a triangle sets it on every photo the step would act on, and the
+  rows follow.
+- **Straightening** in the viewer: `S` (or the level in its bar), then
   drag along a line in the photo that should be level, or upright, and the
   photo turns by what it is off, as Lightroom's Straighten tool does. The
   angle is read off the photo as it is shown, already straightened, so a
@@ -191,8 +214,9 @@ keys for where you are, `?` lists every one (also in the
 The keyboard cursor follows the mouse only when the mouse moves: a pointer
 resting on the grid does not pull the cursor when the page turns under it.
 
-- **Bulk actions**: reject all undecided in a scene; export to a folder
-  (preserving structure, flattened, or one folder per combination of people).
+- **Bulk actions**: *More → Reject undecided* for a scene you are done with;
+  export to a folder (preserving structure, flattened, or one folder per
+  combination of people).
 - **What an export writes**: from all scenes, the one open, or the scenes you
   tick (each with how many photos it adds), and of them the picks, everything
   not rejected, or all. The count follows the choice. The folder is a dated one
@@ -232,25 +256,27 @@ resting on the grid does not pull the cursor when the page turns under it.
   no edits, exported as a full-size JPEG with all its metadata, is copied byte
   for byte instead.
 - **Download the selection** (`D`): saves the selected photos straight to your
-  Downloads folder — no dialog. Edits are baked and RAW is rendered, so what
-  lands there is the photo as you graded it, as a full-size JPEG with its
-  metadata, under Export's file size limit. One photo goes in loose, several go into a dated subfolder; nothing
-  already there is ever overwritten.
+  Downloads folder, without a dialog. Edits are baked and RAW is rendered, so
+  what lands there is the photo as you graded it, as a full-size JPEG with its
+  metadata, under Export's file size limit. One photo goes in loose, several go
+  into a dated subfolder; nothing already there is ever overwritten.
 
 ## Filtering and picking up where you left off
 
-- **Filter by decision or by edited**: alongside all/undecided/pick/review/reject
-  there is `edited`, which shows only the photos you have actually graded —
-  useful for a last pass over your own work, or for finding what still needs it.
+- **Filter by decision or by edited**: alongside
+  all/undecided/pick/review/reject there is **Edited**, which shows only the
+  photos you have actually graded: useful for a last pass over your own work,
+  or for finding what still needs it.
 - **Reopens where you left it**: the scene, filter, grid layout and the photo
   you were on are remembered per project, and the full-screen viewer reopens if
   that is where you were. It is the photo that is kept, not just the page, so
   with the Undecided filter (where each decision takes a photo out of the list)
   you land back on the right shot. Saved as you move, and once more on leaving
   the project, quitting or closing the tab. Stored per project in the app's
-  `state.json` (see [projects.md](projects.md#where-the-app-keeps-its-own-files));
-  a scene that has since been regrouped away falls back to the first one, and a
-  photo no longer in the filter falls back to its page.
+  `state.json` (see
+  [projects.md](projects.md#where-the-app-keeps-its-own-files)); a scene that
+  has since been regrouped away falls back to the first one, and a photo no
+  longer in the filter falls back to its page.
 - **Project history**: recent folders are remembered so you can reopen them
   from the landing page.
 
@@ -261,13 +287,13 @@ resting on the grid does not pull the cursor when the page turns under it.
   this says *what* is sharp, which is the real question when one frame nailed
   the headlight and the next nailed the badge. Sharpness is measured as how
   much an edge collapses under a small extra blur, which is independent of how
-  much contrast it has — so a hard-lit but defocused boundary is not mistaken
+  much contrast it has, so a hard-lit but defocused boundary is not mistaken
   for a sharp one, and a frame with nothing in focus lights up nothing.
   Sensitivity is tight / normal / loose.
 - **Loupe** (`L`): in the single-photo viewer, hovering shows a live magnified
   panel of whatever is under the cursor, parked in the letterbox margin so it
   stays off the photo (and dodging to the other side when it can't). 1:1 / 2:1 /
-  4:1 against the source pixels, nearest-neighbour — the point is to see the
+  4:1 against the source pixels, nearest-neighbour: the point is to see the
   softness, not to smooth it away. It is for the fitted photo, and steps aside
   while the viewer is zoomed; the scroll wheel zooms the photo, and the loupe's
   magnification is the 1:1 / 2:1 / 4:1 buttons.
@@ -279,23 +305,24 @@ missing the subject sort down, and sharpness is measured on the subject rather
 than on the whole frame.
 
 - **Subject detection (cars, pets, anything COCO)**: tell a project what it is
-  a shoot *of* — at creation, or any time afterwards: *↻ rescore* asks, since
-  changing it is what a re-score is for — and object detection joins the scoring — frames missing the
-  subject sort down, prominence counts, and **sharpness is measured on the
-  subject instead of the whole frame** (so a panned or bokeh'd shot of a tack-
-  sharp car stops reading as blurry). Boxes overlay the grid and viewer with
-  `B`, and you can filter by class. Uses YOLOX-tiny (Apache-2.0) on the
-  `onnxruntime` already in the stack — no PyTorch; ~20 MB downloaded on first
-  use.
+  a shoot *of*, at creation or any time afterwards (*More → Re-score…* asks,
+  since changing it is what a re-score is for), and object detection joins the
+  scoring: frames missing the subject sort down, prominence counts, and
+  **sharpness is measured on the subject instead of the whole frame** (so a
+  panned or bokeh'd shot of a tack-sharp car stops reading as blurry). Boxes
+  overlay the grid and viewer with `B`, and you can filter by class. Uses
+  YOLOX-tiny (Apache-2.0) on the `onnxruntime` already in the stack, with no
+  PyTorch; about 20 MB downloaded on first use.
 - **Subject grouping**: look-alike subjects are grouped so you can filter to
   "just this car". Unlike the person clusters this is *appearance*-based
   (colour and how it sits on the shape), because no reliable consumer vehicle
-  re-identification model exists — two same-colour, same-shape cars will land in
-  one group, and groups are renameable/hideable for exactly that reason. It can
+  re-identification model exists: two same-colour, same-shape cars will land in
+  one group, and **Rename or hide…** is there for exactly that reason. It can
   be switched off, and switching it off clears what it produced.
-- **Grouping settings** (⚙ next to *↻ group*): both passes are configurable per
-  project and remembered — how close two faces must be to count as one person
-  and the fewest faces that make one, and for subjects the same plus a minimum
+- **Grouping settings** (the gear next to *Group again*, under People): both
+  passes are configurable per project and remembered: how close two faces must
+  be to count as one person and the fewest faces that make one, and for subjects
+  the same plus a minimum
   size and confidence so background traffic is ignored. Loosening the subject
   distance from 0.15 to 0.45 on the same shoot goes from 1 group to 3, so it is
   worth a try when the grouping looks wrong. Settings survive a re-score.
@@ -304,24 +331,24 @@ than on the whole frame.
 
 - **Face clustering**: detects faces with `insightface` and clusters them
   per-person via DBSCAN on embeddings.
-- **Drag-and-drop people priority**: rank face clusters by importance. The
-  grid's **Sort** switch picks the order within each scene: **Time** (the
-  default) is shooting order, and **People** puts photos containing
-  higher-priority people first. People order pulls a burst apart wherever its
-  frames see different people, which is why it is not the default. The choice
-  is remembered per project with the filter and layout.
+- **Drag-and-drop people priority**: rank face clusters by importance, in
+  **Names and order…**. **Time** and **People** above the grid pick the order
+  within each scene: Time (the default) is shooting order, and People puts
+  photos containing higher-priority people first. People order pulls a burst
+  apart wherever its frames see different people, which is why it is not the
+  default. The choice is remembered per project with the filter and layout.
 - **Exclude clusters**: hide irrelevant clusters (background people, false
   positives) from sorting and chips.
 
 ## Scoring and grouping are one button
 
-- **One button for scoring and grouping**: *↻ rescore* opens a dialog asking
-  what to detect, then scores and groups in one run. Scoring recomputes face
-  embeddings, which discards every group, so grouping follows automatically
-  rather than leaving a project with faces and nobody grouped into them. *↻
-  group* on its own re-groups without re-scoring, which is what you want after
-  changing a grouping setting. The Subjects ⚙ is for renaming and hiding groups
-  and never re-scores — doing so would throw away the names you just typed.
+- **One button for scoring and grouping**: *More → Re-score…* opens a dialog
+  asking what to detect, then scores and groups in one run. Scoring recomputes
+  face embeddings, which discards every group, so grouping follows automatically
+  rather than leaving a project with faces and nobody grouped into them. *Group
+  again*, under People, re-groups without re-scoring, which is what you want
+  after changing a grouping setting. *Rename or hide…*, under Subjects, never
+  re-scores: doing so would throw away the names you just typed.
 
 ## HDR brackets
 

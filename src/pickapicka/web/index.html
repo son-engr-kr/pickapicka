@@ -6,7 +6,8 @@
   <title>Pickapicka</title>
   <link rel="icon" type="image/png" sizes="32x32" href="/static/icons/favicon-32.png" />
   <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png" />
-  <!-- The name's typeface, as in the app icon; the intro shows it first thing. -->
+  <!-- The interface's typeface, and the name's, which the intro shows first thing. -->
+  <link rel="preload" href="/static/fonts/Archivo.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="preload" href="/static/fonts/Poppins-SemiBold.ttf" as="font" type="font/ttf" crossorigin />
   <link rel="stylesheet" href="/static/style.css" />
 </head>
@@ -35,7 +36,10 @@
        are in, what is running, and the way out. -->
   <header id="topbar">
     <div class="tb-left">
-      <span class="tb-mark" aria-hidden="true"><svg class="brand-glyph"><use href="#brand-mark"/></svg></span>
+      <button id="about-btn" class="tb-brand" type="button" title="Version and updates" aria-label="Pickapicka: version and updates">
+        <span class="tb-mark" aria-hidden="true"><svg class="brand-glyph"><use href="#brand-mark"/></svg></span>
+        <span class="tb-brand-name">Pickapicka</span>
+      </button>
       <div class="menu-wrap" id="project-switcher">
         <button id="project-btn" type="button" aria-haspopup="menu" aria-expanded="false"
                 title="Switch project"><span id="project-name"></span></button>
@@ -51,27 +55,66 @@
     <div class="tb-right">
       <button id="update-btn" class="hidden" type="button"></button>
       <span id="activity" class="hidden" role="status"><span class="tb-spinner"></span><span id="activity-text"></span></span>
-      <button id="export-picks-btn" class="primary" title="Copy all PICK photos to a folder" disabled data-icon="folder">Export picks</button>
-      <button id="about-btn" type="button" data-icon="info" title="Version and updates" aria-label="Version and updates"></button>
+      <button id="export-picks-btn" class="primary" disabled>Export picks</button>
+      <button id="tour-main-btn" type="button" data-icon="help" title="Keyboard shortcuts and the guided tour (?)" aria-label="Keyboard shortcuts"></button>
       <button id="prefs-btn" type="button" data-icon="settings" title="Preferences" aria-label="Preferences"></button>
-      <button id="tour-main-btn" class="tour-btn" type="button" title="Keyboard shortcuts and the guided tour (?)" aria-label="Keyboard shortcuts">?</button>
       <button type="button" class="quit-btn" data-icon="power" title="Quit Pickapicka" aria-label="Quit"></button>
     </div>
   </header>
+
+  <!-- ==================== start screen ==================== -->
   <div id="landing" class="hidden">
-    <div class="landing-shell">
-      <header class="landing-header">
-        <div class="landing-brand">
-          <h1>Pickapicka</h1>
-          <p class="landing-tagline">Score your photos for blur, exposure, and faces — then cull &amp; edit fast.</p>
+    <div class="start">
+      <!-- First launch only: nothing is set up until a workspace is chosen, so
+           the start screen explains what one is before asking for it. -->
+      <section class="onboard hidden" id="onboard">
+        <div>
+        <ol class="onboard-steps">
+          <li class="active">Projects folder</li>
+          <li>First project</li>
+        </ol>
+        <h1 class="onboard-title">First, choose where to keep your projects</h1>
+        <p class="onboard-lead">
+          Your photos are never moved, renamed or changed. The app keeps its own
+          work (your picks, edits and thumbnails) in a separate
+          <b>projects folder</b>, with one subfolder per shoot. The app calls
+          this folder a <b>workspace</b>.
+        </p>
+        <div class="onboard-choice" id="onboard-choice">
+          <div class="onboard-choice-label">Recommended</div>
+          <code class="onboard-path" id="onboard-default"></code>
+          <div class="onboard-actions">
+            <button type="button" class="primary" id="onboard-use-default">Use this folder</button>
+            <button type="button" id="onboard-choose">Choose a different folder…</button>
+          </div>
         </div>
-        <div class="landing-actions-bar">
+        <div class="onboard-choice onboard-warning hidden" id="onboard-warning" role="alert">
+          <p><span data-icon="warning"></span><span id="onboard-warning-text"></span></p>
+          <code class="onboard-path" id="onboard-warning-path"></code>
+          <div class="onboard-actions">
+            <button type="button" class="primary" id="onboard-choose-again">Choose another folder…</button>
+            <button type="button" id="onboard-use-anyway">Use it anyway</button>
+          </div>
+        </div>
+        <div class="onboard-status" id="onboard-status"></div>
+        <ul class="onboard-tips">
+          <li>Pick a drive with room to spare: thumbnails and previews are stored here.</li>
+          <li>Keep it apart from your photos. Don't choose a photo folder, or a folder inside one.</li>
+          <li>You can add more projects folders later, for example one per drive.</li>
+        </ul>
+        </div>
+        <div class="explainer-mount" id="onboard-explainer"></div>
+      </section>
+
+      <section id="projects-card">
+        <header class="start-head">
+          <h1>Projects <span class="start-count" id="workspace-proj-count"></span></h1>
           <!-- Where the projects are kept: set once, switched rarely, so it is
                a menu rather than the first thing on the page. -->
           <div class="menu-wrap" id="workspace-card">
-            <button type="button" id="workspace-btn" data-icon="folder" aria-haspopup="menu" aria-expanded="false">Workspace</button>
+            <button type="button" id="workspace-btn" class="quiet" data-icon="folder" aria-haspopup="menu" aria-expanded="false">Workspace</button>
             <div id="workspace-menu" class="menu workspace-menu hidden">
-              <p class="landing-hint">
+              <p class="note">
                 A workspace is the folder your projects are kept in, one subfolder per
                 project. Keep it apart from your photos: they stay wherever they are,
                 and a project only points at them.
@@ -82,157 +125,101 @@
                 <button id="workspace-forget" type="button" title="Remove this workspace from the list" data-icon="close" aria-label="Remove from the list"></button>
               </div>
               <div class="workspace-path" id="workspace-path"></div>
-              <button id="workspace-add" class="browse-btn" type="button" data-icon="plus">Add workspace…</button>
+              <button id="workspace-add" type="button" data-icon="plus">Add workspace…</button>
             </div>
           </div>
+          <span class="spacer"></span>
+          <select id="projects-sort" class="bare" aria-label="Order" title="Order">
+            <option value="opened">Last opened</option>
+            <option value="name">Name</option>
+            <option value="photos">Most photos</option>
+          </select>
+          <button type="button" id="projects-find" class="quiet" title="Look in a folder or drive for projects kept with their photos">Find projects…</button>
+          <button type="button" id="projects-select" class="quiet">Select</button>
           <button type="button" class="primary" id="landing-new-project" data-icon="plus">New project</button>
-        </div>
-      </header>
-
-      <!-- First launch only: nothing is set up until a workspace is chosen, so
-           the landing explains what one is before asking for it. -->
-      <section class="landing-card onboard hidden" id="onboard">
-        <ol class="onboard-steps">
-          <li class="active"><span class="onboard-num">1</span>Projects folder</li>
-          <li><span class="onboard-num">2</span>First project</li>
-        </ol>
-        <h2 class="onboard-title">First, choose where to keep your projects</h2>
-        <p class="onboard-lead">
-          Your photos are never moved, renamed or changed. The app keeps its own
-          work (your picks, edits and thumbnails) in a separate
-          <b>projects folder</b>, with one subfolder per shoot. The app calls
-          this folder a <b>workspace</b>.
-        </p>
-        <div class="explainer-mount" id="onboard-explainer"></div>
-        <div class="onboard-choice" id="onboard-choice">
-          <div class="onboard-choice-label">Recommended</div>
-          <code class="onboard-path" id="onboard-default"></code>
-          <div class="onboard-actions">
-            <button type="button" class="primary" id="onboard-use-default">Use this folder</button>
-            <button type="button" id="onboard-choose">Choose a different folder…</button>
-          </div>
-        </div>
-        <div class="onboard-warning hidden" id="onboard-warning" role="alert">
-          <p><span data-icon="warning"></span><span id="onboard-warning-text"></span></p>
-          <code class="onboard-path" id="onboard-warning-path"></code>
-          <div class="onboard-actions">
-            <button type="button" class="primary" id="onboard-choose-again">Choose another folder…</button>
-            <button type="button" id="onboard-use-anyway">Use it anyway</button>
-          </div>
-        </div>
-        <ul class="onboard-tips">
-          <li>Pick a drive with room to spare: thumbnails and previews are stored here.</li>
-          <li>Keep it apart from your photos. Don't choose a photo folder, or a folder inside one.</li>
-          <li>You can add more projects folders later, for example one per drive.</li>
-        </ul>
-        <div class="onboard-status" id="onboard-status"></div>
-      </section>
-
-      <section id="projects-card">
-        <div class="projects-head">
-          <h2>Projects <span class="count-pill" id="workspace-proj-count"></span></h2>
-          <label class="projects-sort">Sort
-            <select id="projects-sort">
-              <option value="opened">Last opened</option>
-              <option value="name">Name</option>
-              <option value="photos">Most photos</option>
-            </select>
-          </label>
-          <button type="button" id="projects-find" title="Look in a folder or drive for projects kept with their photos">Find projects…</button>
-          <button type="button" id="projects-select">Select</button>
-        </div>
+        </header>
         <div class="projects-banner hidden" id="projects-banner" role="status"></div>
         <div class="projects-selbar hidden" id="projects-selbar">
           <span id="projects-selcount">Click projects to select them.</span>
           <button type="button" id="projects-merge">Merge…</button>
           <button type="button" id="projects-to-photos">Move into photo folders</button>
           <button type="button" id="projects-to-workspace">Move to workspace…</button>
-          <button type="button" id="projects-select-done">Done</button>
+          <button type="button" id="projects-select-done" class="primary">Done</button>
         </div>
         <div id="workspace-projects" class="project-grid"></div>
       </section>
 
-      <section class="landing-card">
-        <details id="landing-other">
-          <summary>Open a project folder directly · recent projects</summary>
-          <div class="start-cards" style="margin-top:12px;">
-            <button class="start-card" id="start-open" type="button">
-              <span class="start-icon" data-icon="open"></span>
-              <span class="start-title">Open project folder</span>
-              <span class="start-sub">Reopen any project folder, even outside a workspace.</span>
-            </button>
-          </div>
-          <h3 class="landing-subhead">Recent</h3>
+      <details id="landing-other" class="fold">
+        <summary>Open a project from any folder</summary>
+        <div class="start-other">
+          <p class="note">A project folder opens from wherever it is, in a workspace or not.</p>
+          <button id="start-open" type="button" data-icon="open">Choose a project folder…</button>
+          <h3>Opened lately</h3>
           <div id="landing-recents"></div>
-        </details>
-      </section>
+        </div>
+      </details>
       <span id="landing-status"></span>
       <div id="landing-toast" class="hidden"></div>
     </div>
   </div>
 
-  <div id="wizard" class="hidden">
-    <div class="wizard-shell">
-      <header class="wizard-header">
+  <div id="wizard" class="scrim hidden" role="dialog" aria-modal="true" aria-labelledby="wizard-title">
+    <div class="dlg wide wizard-dlg">
+      <header class="dlg-head">
         <h2 id="wizard-title">New project</h2>
         <span id="wizard-step-indicator">Step 1 of 3</span>
-        <button id="wizard-close" type="button" title="Cancel" data-icon="close" aria-label="Close"></button>
+        <button id="wizard-close" class="dlg-close" type="button" title="Cancel" data-icon="close" aria-label="Close"></button>
       </header>
-      <div class="wizard-body">
+      <div class="dlg-body">
         <section class="wizard-step" data-step="1">
-          <h3>1. Where are the photos?</h3>
-          <p class="wizard-hint">
+          <h3>Where are the photos?</h3>
+          <p class="dlg-lead">
             Choose the folder of one shoot, such as a wedding or a trip.
             Subfolders inside it are included, and each one can become a scene.
             RAW files count too; when a shot has both a RAW and a JPEG, the RAW
             is used. Nothing in the folder is changed.
           </p>
-          <div class="landing-row">
-            <label for="wiz-photo-dir">Photo folder</label>
-            <input type="text" id="wiz-photo-dir" placeholder="/path/to/photos" spellcheck="false" />
-            <button type="button" class="browse-btn" id="wiz-photo-browse">Browse…</button>
+          <div class="field">
+            <label class="field-name" for="wiz-photo-dir">Photo folder</label>
+            <div class="field-set">
+              <input type="text" id="wiz-photo-dir" class="path-input" placeholder="/path/to/photos" spellcheck="false" />
+              <button type="button" id="wiz-photo-browse">Browse…</button>
+            </div>
           </div>
           <div class="folder-info" id="wiz-photo-info"></div>
-          <details class="landing-advanced">
-            <summary>Advanced (separate RAW / JPEG folders)</summary>
-            <div class="landing-row">
-              <label>JPEG subfolder</label>
-              <input type="text" id="wiz-jpeg-subdir" placeholder="(leave empty unless JPEGs live in a subfolder)" />
-              <span class="landing-help">If JPEGs live under <code>JPEG/</code>, enter that name.</span>
-            </div>
+          <details class="fold wizard-more">
+            <summary>RAW and JPEG in separate folders</summary>
             <pre class="wiz-tree">shoot/            ← the photo folder
   JPEG/           ← JPEG subfolder: JPEG
     ceremony/
   RAW/            ← RAW subfolder: RAW
     ceremony/</pre>
-            <div class="landing-row">
-              <label>RAW subfolder</label>
-              <input type="text" id="wiz-raw-subdir" placeholder="(leave empty if RAWs sit next to the JPEGs)" />
-              <span class="landing-help">If RAWs live under <code>RAW/</code>, enter that name.</span>
+            <div class="field">
+              <label class="field-name" for="wiz-jpeg-subdir">JPEG subfolder</label>
+              <input type="text" id="wiz-jpeg-subdir" placeholder="Leave empty unless the JPEGs are in one" />
+            </div>
+            <div class="field">
+              <label class="field-name" for="wiz-raw-subdir">RAW subfolder</label>
+              <input type="text" id="wiz-raw-subdir" placeholder="Leave empty if the RAWs sit next to the JPEGs" />
             </div>
           </details>
         </section>
 
         <section class="wizard-step hidden" data-step="2">
-          <h3>2. Name the project &amp; group scenes</h3>
-          <p class="wizard-hint">
-            The project is created inside your current workspace. Just give it a
-            name — no need to pick a folder.
-            <button type="button" class="linkish explainer-open">What is a project?</button>
-          </p>
-          <div class="landing-row">
-            <label>Project name</label>
-            <input type="text" id="wiz-project-name" placeholder="wedding-2025" />
+          <h3>Name it, and group the scenes</h3>
+          <div class="field top">
+            <label class="field-name" for="wiz-project-name">Project name</label>
+            <div class="field-set">
+              <input type="text" id="wiz-project-name" placeholder="wedding-2025" />
+              <span class="note">Kept in <code id="wiz-target-hint">&lt;workspace&gt;/&lt;name&gt;/</code>, inside your workspace.
+                <button type="button" class="linkish explainer-open">What is a project?</button></span>
+            </div>
           </div>
-          <p class="landing-help" style="padding-left:120px;">
-            Creates <code id="wiz-target-hint">&lt;workspace&gt;/&lt;name&gt;/</code>
-          </p>
-          <div class="section-label" style="margin-top:14px;">Group scenes</div>
-          <p class="wizard-hint wiz-sub">
-            Photos are culled one scene at a time: the suggestions compare each
+          <h4>Scenes</h4>
+          <p class="dlg-lead">
+            Photos are culled one scene at a time, and a suggestion compares a
             photo with the others in its scene, so a scene should be one moment
-            or setting. You can switch this later from the sidebar without
-            re-scoring.
+            or setting. You can change this later without re-scoring.
           </p>
           <div class="option-cards" id="wiz-scene-cards">
             <button class="option-card active" type="button" data-value="folder">
@@ -280,47 +267,44 @@
               <span class="option-sub">Each subfolder, split wherever you paused. For folders like ceremony/ that still run for hours.</span>
             </button>
           </div>
-          <p class="landing-help wiz-scene-note" id="wiz-scene-note"></p>
+          <p class="note wiz-scene-note" id="wiz-scene-note"></p>
           <!-- The grouping, played out on this folder's own photos. -->
           <div class="scene-preview" id="wiz-scene-preview"></div>
-          <div class="landing-row wiz-gap-row" id="wiz-gap-row" style="display:none;">
-            <label for="wiz-gap-range">Pause that starts a new scene</label>
+          <div class="field wiz-gap-row" id="wiz-gap-row" style="display:none;">
+            <label class="field-name" for="wiz-gap-range">A pause this long starts a new scene</label>
             <input type="range" id="wiz-gap-range" min="1" max="180" step="1" value="30" />
             <input type="number" id="wiz-gap" value="30" min="1" max="1440" aria-label="Gap in minutes" />
-            <span class="unit">min</span>
+            <span class="note">min</span>
           </div>
 
-          <div class="section-label" style="margin-top:14px;">What is this a shoot of?</div>
+          <h4>What the photos are of</h4>
           <div class="option-cards" id="wiz-subject-cards">
             <button class="option-card active" type="button" data-value="">
               <span class="option-title">Just photos</span>
-              <span class="option-sub">No subject detection. Scoring uses whole-frame sharpness and exposure, plus faces.</span>
+              <span class="option-sub">Sharpness and exposure over the whole frame, plus faces.</span>
             </button>
             <button class="option-card" type="button" data-value="vehicle">
-              <span class="option-title">Cars / vehicles</span>
-              <span class="option-sub">Detects cars, trucks, buses and motorcycles: sharpness is measured on the car, and frames without one sort down.</span>
+              <span class="option-title">Cars and vehicles</span>
+              <span class="option-sub">Cars, trucks, buses and motorcycles: sharpness is measured on the car, and frames without one sort down.</span>
             </button>
             <button class="option-card" type="button" data-value="pet">
               <span class="option-title">Pets</span>
-              <span class="option-sub">Same idea for dogs, cats, birds and horses.</span>
+              <span class="option-sub">The same for dogs, cats, birds and horses.</span>
             </button>
           </div>
-          <p class="landing-help">
-            Downloads a ~20 MB detection model on first use. You can change this
-            any time from the Subjects panel (it re-scores).
-          </p>
+          <p class="note">Cars and pets download a 20 MB model the first time. You can change this later with a re-score.</p>
         </section>
 
         <section class="wizard-step hidden" data-step="3">
-          <h3>3. Ready to create?</h3>
-          <p class="wizard-hint">
-            Review the settings. The first run scores every photo and clusters
-            faces, which can take a few minutes for a thousand photos.
+          <h3>Ready to create?</h3>
+          <p class="dlg-lead">
+            The first run scores every photo and groups faces, which can take a
+            few minutes for a thousand photos.
           </p>
-          <dl class="wizard-summary" id="wiz-summary"></dl>
+          <dl class="facts" id="wiz-summary"></dl>
         </section>
       </div>
-      <footer class="wizard-footer">
+      <footer class="dlg-foot">
         <button id="wizard-back" type="button">Back</button>
         <span class="spacer"></span>
         <button id="wizard-next" type="button" class="primary">Next</button>
@@ -329,171 +313,71 @@
     </div>
   </div>
 
+  <!-- ==================== culling ==================== -->
   <aside id="sidebar">
-    <!-- The scenes are where you go next, so they come first; the settings
-         that shape them follow, folded until wanted. -->
-    <section class="side-scenes">
-      <header>
-        <h1>Scenes</h1>
-        <div id="overall-progress"></div>
-      </header>
-      <ul id="scene-list"></ul>
-    </section>
-    <details class="side-section" id="scene-grouping-section">
-      <summary><span>Group scenes</span><span id="scene-grouping-now" class="side-now"></span>
-        <button class="help-btn" type="button" data-help="scene-grouping" title="What is this?">?</button></summary>
+    <!-- How far the whole shoot is, then the scenes, which are where you go
+         next; what shapes and narrows them follows, folded. -->
+    <div class="side-shoot">
+      <div id="overall-progress"></div>
+      <div id="project-strip"></div>
+    </div>
+    <ul id="scene-list" aria-label="Scenes"></ul>
+    <div class="side-folds">
+      <details class="fold" id="people-section" open>
+        <summary>People <span class="fold-now" id="people-now"></span></summary>
+        <div id="people-chips"></div>
+        <div class="fold-tools">
+          <button id="people-cluster-btn" type="button" class="quiet">Group again</button>
+          <button id="people-manage-btn" type="button" class="quiet">Names and order…</button>
+          <button id="cluster-settings-btn" type="button" class="quiet" data-icon="settings" aria-label="Grouping settings"></button>
+        </div>
+      </details>
+      <details class="fold" id="subject-section">
+        <summary>Subjects <span class="fold-now" id="subject-now"></span></summary>
+        <div id="subject-classes"></div>
+        <div id="subject-groups"></div>
+        <div class="fold-tools">
+          <button id="subject-settings-btn" type="button" class="quiet">Rename or hide…</button>
+        </div>
+      </details>
+      <details class="fold" id="scene-grouping-section">
+        <summary>Grouping <span id="scene-grouping-now" class="fold-now"></span>
+          <button class="help-btn" type="button" data-help="scene-grouping" title="What is this?" aria-label="How scenes are grouped">?</button></summary>
         <div id="scene-grouping">
-          <div class="option-cards" id="scene-mode-cards">
+          <div class="option-cards stack" id="scene-mode-cards">
             <button class="option-card" type="button" data-value="folder"
               title="Each subfolder under your photo folder becomes one scene. Use this if the shots are already organised into folders.">
-              <span class="option-icon">
-                <svg viewBox="0 0 36 24" width="36" height="24" aria-hidden="true">
-                  <rect x="1" y="6" width="10" height="12" rx="1" fill="none" stroke="currentColor" stroke-width="1.2"/>
-                  <rect x="13" y="6" width="10" height="12" rx="1" fill="none" stroke="currentColor" stroke-width="1.2"/>
-                  <rect x="25" y="6" width="10" height="12" rx="1" fill="none" stroke="currentColor" stroke-width="1.2"/>
-                  <circle cx="6" cy="12" r="1" fill="currentColor"/>
-                  <circle cx="18" cy="12" r="1" fill="currentColor"/>
-                  <circle cx="30" cy="12" r="1" fill="currentColor"/>
-                </svg>
-              </span>
-              <span class="option-title">By folder</span>
-              <span class="option-sub">Each subfolder = a scene</span>
+              <span class="option-title">Folder</span>
+              <span class="option-sub">Each subfolder is a scene</span>
             </button>
             <button class="option-card" type="button" data-value="time_gap"
-              title="Reads EXIF capture time and starts a new scene after a long pause. Good for an unsorted dump.">
-              <span class="option-icon">
-                <svg viewBox="0 0 40 24" width="40" height="24" aria-hidden="true">
-                  <line x1="1" y1="20" x2="39" y2="20" stroke="currentColor" stroke-width="1"/>
-                  <circle cx="4" cy="20" r="2" fill="currentColor"/>
-                  <circle cx="7" cy="20" r="2" fill="currentColor"/>
-                  <circle cx="10" cy="20" r="2" fill="currentColor"/>
-                  <circle cx="22" cy="20" r="2" fill="currentColor"/>
-                  <circle cx="25" cy="20" r="2" fill="currentColor"/>
-                  <circle cx="34" cy="20" r="2" fill="currentColor"/>
-                  <text x="14" y="11" font-size="6" fill="currentColor" opacity="0.7">gap</text>
-                </svg>
-              </span>
-              <span class="option-title">By time gap</span>
-              <span class="option-sub">EXIF capture-time clusters</span>
+              title="Reads the capture time and starts a new scene after a long pause. Good for an unsorted dump.">
+              <span class="option-title">Time gap</span>
+              <span class="option-sub">A new scene after a pause</span>
             </button>
             <button class="option-card" type="button" data-value="folder_time"
               title="Each subfolder, split where you paused for longer than the gap: for folders that still run for hours.">
-              <span class="option-icon">
-                <svg viewBox="0 0 40 24" width="40" height="24" aria-hidden="true">
-                  <rect x="1" y="4" width="17" height="16" rx="1" fill="none" stroke="currentColor" stroke-width="1.2"/>
-                  <rect x="22" y="4" width="17" height="16" rx="1" fill="none" stroke="currentColor" stroke-width="1.2"/>
-                  <circle cx="5" cy="12" r="1.3" fill="currentColor"/><circle cx="8" cy="12" r="1.3" fill="currentColor"/>
-                  <circle cx="14" cy="12" r="1.3" fill="currentColor"/>
-                  <path d="M11 7v10" stroke="currentColor" stroke-dasharray="1.5 1.5"/>
-                  <circle cx="27" cy="12" r="1.3" fill="currentColor"/><circle cx="34" cy="12" r="1.3" fill="currentColor"/>
-                  <path d="M30.5 7v10" stroke="currentColor" stroke-dasharray="1.5 1.5"/>
-                </svg>
-              </span>
               <span class="option-title">Folder, then time</span>
-              <span class="option-sub">Subfolders split at pauses</span>
+              <span class="option-sub">Subfolders, split at pauses</span>
             </button>
           </div>
           <div id="scene-gap-row" class="hidden">
-            <label for="scene-gap">Gap</label>
+            <label for="scene-gap">Pause of</label>
             <input type="number" id="scene-gap" value="30" min="1" />
-            <span class="unit">minutes</span>
+            <span>minutes</span>
           </div>
         </div>
-    </details>
-    <div id="people-section">
-      <div id="people-section-head">
-        <h2>People</h2>
-        <button id="people-cluster-btn" data-icon="refresh">group</button>
-        <button id="cluster-settings-btn" data-icon="settings" title="Clustering settings" aria-label="Clustering settings"></button>
-        <button id="people-manage-btn" data-icon="person" title="Edit labels &amp; priorities" aria-label="Edit labels and priorities"></button>
-      </div>
-      <div id="people-chips"></div>
+      </details>
     </div>
-    <div id="subject-section" class="hidden">
-      <div id="subject-section-head">
-        <h2>Subjects</h2>
-        <button id="subject-settings-btn" data-icon="settings" title="Rename or hide subject groups" aria-label="Rename or hide subject groups"></button>
-      </div>
-      <div id="subject-classes"></div>
-      <div id="subject-groups"></div>
-    </div>
-    <details id="sidebar-footer">
-      <summary>How suggestions are made</summary>
-      <div class="criteria">
-        <div>
-          <code>badness</code> = (1 − <code>blur_rank</code>)
-          + 0.3 × |<code>exposure_z</code>|
-          + 1.0 if eyes closed
-        </div>
-        <div class="legend">
-          Within each scene:
-          <span class="dot pick"></span>top 30% pick
-          ·
-          <span class="dot review"></span>middle review
-          ·
-          <span class="dot reject"></span>bottom 30% reject
-        </div>
-        <div>
-          With subject detection on, frames with no subject, or a small or
-          off-centre one, score worse too.
-        </div>
-      </div>
-    </details>
   </aside>
 
   <main id="main">
-    <!-- One row: where you are, how you page through it, and what to do with it.
-         Actions on the whole scene or project live in More, so the one that
-         rejects a whole scene is not a stray click from the paging buttons. -->
+    <!-- One row: where you are, which of its photos are shown (with how many
+         each filter would show), how they are laid out, and what to do with
+         them. Actions on the whole scene or project live in More, so the one
+         that rejects a whole scene is not a stray click away. -->
     <header id="main-header">
-      <div class="hdr-where">
-        <span id="scene-title">Select a scene</span>
-        <span id="scene-stats"></span>
-      </div>
-      <div class="hdr-paging">
-        <div id="page-nav">
-          <button id="prev-page" data-icon="left" title="Previous page ([)" aria-label="Previous page"></button>
-          <span id="page-indicator">—</span>
-          <button id="next-page" data-icon="right" title="Next page (])" aria-label="Next page"></button>
-        </div>
-        <div id="sort-toggle" role="group" aria-label="Order within a scene">
-          <span class="label">Sort</span>
-          <button data-sort="time" class="cols active" title="Shooting order">Time</button>
-          <button data-sort="people" class="cols">People</button>
-        </div>
-        <div id="cols-toggle" role="group" aria-label="Photos per page">
-          <span class="label">Per screen</span>
-          <button data-cols="1" class="cols">1</button>
-          <button data-cols="2" class="cols">2</button>
-          <button data-cols="4" class="cols active">4</button>
-          <button data-cols="8" class="cols">8</button>
-        </div>
-      </div>
-      <div class="hdr-tools">
-        <button id="peak-btn" data-icon="focus">Focus</button>
-        <span id="peak-level" class="hidden">
-          <button data-peak-level="tight">tight</button><button
-                  data-peak-level="normal" class="active">normal</button><button
-                  data-peak-level="loose">loose</button>
-        </span>
-        <button id="boxes-btn" class="hidden" title="Show detected subject boxes (B)" data-icon="boxes">Boxes</button>
-        <button id="compare-btn" type="button" title="Compare the selected photos, or this one and the next, side by side (C)" data-icon="swap">Compare</button>
-        <button id="inspector-btn" type="button" title="Photo info (I)" data-icon="info">Info</button>
-        <div class="menu-wrap">
-          <button id="more-btn" type="button" data-icon="more" aria-haspopup="menu" aria-expanded="false">More</button>
-          <div id="more-menu" class="menu hidden" role="menu">
-            <button id="hdr-btn" role="menuitem" title="Review and fix auto-detected HDR brackets" data-icon="hdr">HDR brackets</button>
-            <button id="folders-btn" role="menuitem" title="Which folders of the shoot belong to the project" data-icon="folder">Folders…</button>
-            <button id="rescore-btn" role="menuitem" title="Re-run scoring on all photos (preserves decisions)" data-icon="refresh">Rescore…</button>
-            <hr />
-            <button id="reject-undecided-btn" role="menuitem" class="danger" title="Mark all undecided photos in this scene as reject" disabled data-icon="close">Reject undecided</button>
-            <button id="delete-rejects-btn" role="menuitem" class="danger" title="Delete the original files of the rejected photos, in every scene" data-icon="trash">Delete rejected originals…</button>
-          </div>
-        </div>
-      </div>
-    </header>
-    <!-- Which photos of the scene are shown, with how many each would show. -->
-    <div id="filter-bar">
+      <h1 id="scene-title">Select a scene</h1>
       <div id="filter-row" role="tablist" aria-label="Show">
         <button data-filter="all" class="filter active" role="tab">All <span class="n"></span></button>
         <button data-filter="undecided" class="filter" role="tab">Undecided <span class="n"></span></button>
@@ -504,17 +388,23 @@
         <button data-filter="shut" class="filter hidden" role="tab" title="Photos where one of the larger faces has its eyes shut, or is looking down">Eyes shut <span class="n"></span></button>
         <button data-filter="missing" class="filter hidden" role="tab" title="Photos whose original is gone from disk">Missing <span class="n"></span></button>
       </div>
-      <div class="filter-extra">
-        <button id="select-all-btn" type="button" data-icon="check">Select all</button>
-        <select id="rating-filter" title="Only photos with at least this many stars">
+      <span class="spacer"></span>
+      <!-- Stars, label and order stand in the row while it has room for them;
+           in a narrower one they are a menu behind this button. -->
+      <div class="menu-wrap view-more">
+        <button id="view-btn" class="quiet" type="button" data-icon="filter" title="Stars, labels and order" aria-label="Stars, labels and order" aria-haspopup="true" aria-expanded="false"></button>
+      <div id="view-menu" class="menu hidden">
+        <span class="menu-label">Stars</span>
+        <select id="rating-filter" class="bare" title="Only photos with at least this many stars" aria-label="Stars">
           <option value="0">Any stars</option>
-          <option value="1">★ or more</option>
-          <option value="2">★★ or more</option>
-          <option value="3">★★★ or more</option>
-          <option value="4">★★★★ or more</option>
-          <option value="5">★★★★★</option>
+          <option value="1">1 star up</option>
+          <option value="2">2 stars up</option>
+          <option value="3">3 stars up</option>
+          <option value="4">4 stars up</option>
+          <option value="5">5 stars</option>
         </select>
-        <select id="label-filter" title="Only photos with this colour label">
+        <span class="menu-label">Label</span>
+        <select id="label-filter" class="bare" title="Only photos with this colour label" aria-label="Label">
           <option value="">Any label</option>
           <option value="red">Red</option>
           <option value="yellow">Yellow</option>
@@ -522,6 +412,53 @@
           <option value="blue">Blue</option>
           <option value="purple">Purple</option>
         </select>
+        <span class="menu-label">Order</span>
+        <div class="seg" id="sort-toggle" role="group" aria-label="Order within a scene">
+          <button data-sort="time" class="cols active" title="Shooting order">Time</button>
+          <button data-sort="people" class="cols">People</button>
+        </div>
+      </div>
+      </div>
+      <div class="seg" id="cols-toggle" role="group" aria-label="Photos per screen">
+        <button data-cols="1" class="cols" title="One photo on screen">1</button>
+        <button data-cols="2" class="cols" title="Two photos on screen">2</button>
+        <button data-cols="4" class="cols active" title="Four photos on screen">4</button>
+        <button data-cols="8" class="cols" title="Eight or nine photos on screen, whichever shows them larger">8</button>
+      </div>
+      <div class="mh-tools">
+        <span class="seg hidden" id="peak-level" role="group" aria-label="How sharp counts as in focus">
+          <button data-peak-level="tight">Tight</button>
+          <button data-peak-level="normal" class="active">Normal</button>
+          <button data-peak-level="loose">Loose</button>
+        </span>
+        <button id="peak-btn" class="quiet" data-icon="focus" aria-label="Focus peaking"></button>
+        <button id="boxes-btn" class="quiet hidden" data-icon="boxes" title="Show detected subject boxes (B)" aria-label="Subject boxes"></button>
+        <button id="compare-btn" class="quiet" type="button" data-icon="compare" title="Compare the selected photos, or this one and the next, side by side (C)" aria-label="Compare"></button>
+        <button id="inspector-btn" class="quiet" type="button" data-icon="panel" title="Photo info (I)" aria-label="Photo info"></button>
+        <div class="menu-wrap">
+          <button id="more-btn" class="quiet" type="button" data-icon="more" title="More" aria-label="More" aria-haspopup="menu" aria-expanded="false"></button>
+          <div id="more-menu" class="menu hidden" role="menu">
+            <button id="select-all-btn" role="menuitem" type="button" data-icon="check">Select all photos shown</button>
+            <hr />
+            <button id="hdr-btn" role="menuitem" title="Review and fix auto-detected HDR brackets" data-icon="hdr">HDR brackets</button>
+            <button id="folders-btn" role="menuitem" title="Which folders of the shoot belong to the project" data-icon="folder">Folders…</button>
+            <button id="rescore-btn" role="menuitem" title="Re-run scoring on all photos (preserves decisions)" data-icon="refresh">Re-score…</button>
+            <hr />
+            <button id="reject-undecided-btn" role="menuitem" class="danger" title="Mark all undecided photos in this scene as reject" disabled data-icon="close">Reject undecided</button>
+            <button id="delete-rejects-btn" role="menuitem" class="danger" title="Delete the original files of the rejected photos, in every scene" data-icon="trash">Delete rejected originals…</button>
+          </div>
+        </div>
+      </div>
+    </header>
+    <!-- The scene as one line, a tick a photo in the order shown: what was
+         decided, what is on screen, and where the cursor is. A click goes there. -->
+    <div id="scene-line">
+      <div id="scene-strip" title="The scene, photo by photo. Click to go there"></div>
+      <span id="scene-stats"></span>
+      <div id="page-nav">
+        <button id="prev-page" class="quiet" data-icon="left" title="Previous page ([)" aria-label="Previous page"></button>
+        <span id="page-indicator"></span>
+        <button id="next-page" class="quiet" data-icon="right" title="Next page (])" aria-label="Next page"></button>
       </div>
     </div>
     <!-- The folder changed while the project was open (app.js checkChanges). -->
@@ -531,33 +468,38 @@
       <!-- The highlighted photo in detail: what it looks like in numbers, why
            it was suggested, and what is in it. -->
       <aside id="inspector" aria-label="Photo info">
-        <div class="insp-section">
-          <canvas id="insp-histogram" width="256" height="80" aria-label="Histogram"></canvas>
+        <div class="insp-section insp-top">
+          <canvas id="insp-histogram" width="512" height="144" aria-label="Histogram"></canvas>
+          <div id="insp-exposure"></div>
         </div>
         <div class="insp-section">
           <div id="insp-name"></div>
           <div id="insp-when"></div>
-        </div>
-        <div class="insp-section">
-          <div class="insp-label">Suggestion</div>
-          <div id="insp-suggestion"></div>
-          <ul id="insp-reasons"></ul>
+          <div id="insp-decide" class="decide" role="group" aria-label="Decision">
+            <button type="button" class="btn-decision" data-decision="reject">Reject</button>
+            <button type="button" class="btn-decision" data-decision="review">Review</button>
+            <button type="button" class="btn-decision" data-decision="pick">Pick</button>
+          </div>
           <div id="insp-marks">
             <span id="insp-stars"></span>
-            <span class="label-chips" role="group" aria-label="Colour label"><button type="button" class="label-chip red" data-label="red" title="Red label (6)"></button><button type="button" class="label-chip yellow" data-label="yellow" title="Yellow label (7)"></button><button type="button" class="label-chip green" data-label="green" title="Green label (8)"></button><button type="button" class="label-chip blue" data-label="blue" title="Blue label (9)"></button><button type="button" class="label-chip purple" data-label="purple" title="Purple label"></button></span>
+            <span class="label-chips" role="group" aria-label="Colour label"><button type="button" class="label-chip red" data-label="red" title="Red label (6)" aria-label="Red"></button><button type="button" class="label-chip yellow" data-label="yellow" title="Yellow label (7)" aria-label="Yellow"></button><button type="button" class="label-chip green" data-label="green" title="Green label (8)" aria-label="Green"></button><button type="button" class="label-chip blue" data-label="blue" title="Blue label (9)" aria-label="Blue"></button><button type="button" class="label-chip purple" data-label="purple" title="Purple label" aria-label="Purple"></button></span>
           </div>
-          <div id="insp-decide" role="group" aria-label="Decision">
-            <button type="button" class="btn-decision" data-decision="reject">Reject <span class="kbd">R</span></button>
-            <button type="button" class="btn-decision" data-decision="review">Review <span class="kbd">V</span></button>
-            <button type="button" class="btn-decision" data-decision="pick">Pick <span class="kbd">P</span></button>
-          </div>
+          <button type="button" id="insp-edit">Edit</button>
+        </div>
+        <div class="insp-section">
+          <h3>Suggested: <span id="insp-suggestion"></span>
+            <button class="help-btn" type="button" data-help="suggestions" title="How suggestions are made" aria-label="How suggestions are made">?</button></h3>
+          <ul id="insp-reasons"></ul>
+        </div>
+        <div class="insp-section" id="insp-faces-section">
+          <h3>Faces</h3>
+          <div id="insp-faces"></div>
         </div>
         <!-- Quick edit: Lightroom's Quick Develop. A step is relative, on the
              selection when there is one, else on this photo. -->
-        <div class="insp-section" id="insp-quick">
-          <div class="insp-quick-head">
-            <span class="insp-label">Quick edit</span>
-            <span id="insp-quick-on"></span>
+        <details class="insp-section fold" id="insp-quick" open>
+          <summary>Quick edit <span class="fold-now" id="insp-quick-on"></span></summary>
+          <div class="insp-quick-tools">
             <button type="button" id="insp-quick-auto"
                     title="Exposure, contrast, whites and blacks from each photo's own auto tone">Auto</button>
             <button type="button" id="insp-quick-level"
@@ -566,66 +508,60 @@
           <canvas id="insp-quick-curve"
                   title="The tone curve after Black point, Gamma and White point. Drag a point, click to add one, double-click to take one out. The ends and the triangles under it are the levels."></canvas>
           <div id="insp-quick-rows"></div>
-        </div>
-        <div class="insp-section" id="insp-faces-section">
-          <div class="insp-label">Faces</div>
-          <div id="insp-faces"></div>
-        </div>
-        <div class="insp-section">
-          <div class="insp-label">Camera</div>
-          <dl id="insp-exif"></dl>
-        </div>
-        <div class="insp-section">
-          <button type="button" id="insp-edit" data-icon="pencil">Edit</button>
-        </div>
+        </details>
+        <details class="insp-section fold" id="insp-camera" open>
+          <summary>Camera</summary>
+          <dl id="insp-exif" class="facts"></dl>
+        </details>
       </aside>
     </div>
     <div class="keybar" data-context="grid"></div>
     <div id="next-preview" class="hidden">
-      <span class="label">NEXT</span>
+      <span class="note">Next</span>
       <img id="next-preview-img" alt="" />
       <span id="next-preview-name"></span>
     </div>
   </main>
 
-  <div id="help-popover" class="hidden" role="dialog">
+  <div id="help-popover" class="hidden" role="dialog" aria-label="Help">
     <div id="help-popover-body"></div>
     <button id="help-popover-close" type="button" title="Close" data-icon="close" aria-label="Close"></button>
   </div>
 
   <!-- Every key, by where it works. Built from KEYMAP in app.js, the same list
        the key bars along the bottom of each screen are drawn from. -->
-  <div id="keys-sheet" class="hidden" role="dialog" aria-modal="true" aria-labelledby="keys-title">
-    <div class="keys-box">
-      <header>
+  <div id="keys-sheet" class="scrim hidden" role="dialog" aria-modal="true" aria-labelledby="keys-title">
+    <div class="dlg broad">
+      <header class="dlg-head">
         <h2 id="keys-title">Keyboard shortcuts</h2>
-        <div class="keys-tabs" role="tablist">
+        <div class="seg keys-tabs" role="tablist">
           <button type="button" role="tab" data-ctx="grid">Culling</button>
           <button type="button" role="tab" data-ctx="viewer">Viewer</button>
           <button type="button" role="tab" data-ctx="compare">Compare</button>
           <button type="button" role="tab" data-ctx="editor">Editor</button>
         </div>
-        <button id="keys-close" type="button" data-icon="close" title="Close (Esc)" aria-label="Close"></button>
+        <button id="keys-close" class="dlg-close" type="button" data-icon="close" title="Close (Esc)" aria-label="Close"></button>
       </header>
-      <div id="keys-body"></div>
-      <footer>
-        <button id="keys-tour" type="button" data-icon="refresh">Replay the guided tour</button>
-        <span class="keys-foot">Press <kbd>?</kbd> any time to open this.</span>
+      <div id="keys-body" class="dlg-body"></div>
+      <footer class="dlg-foot">
+        <span class="dlg-status">Press <kbd>?</kbd> any time to open this.</span>
+        <button id="keys-tour" type="button">Replay the guided tour</button>
       </footer>
     </div>
   </div>
 
   <!-- Every setting in one place: the app's own here, and the project's
        opening the dialogs that already hold them. -->
-  <div id="prefs-modal" class="hidden" role="dialog" aria-modal="true" aria-labelledby="prefs-title">
-    <div class="prefs-box">
-      <header>
+  <div id="prefs-modal" class="scrim hidden" role="dialog" aria-modal="true" aria-labelledby="prefs-title">
+    <div class="dlg wide prefs-dlg">
+      <header class="dlg-head">
         <h2 id="prefs-title">Preferences</h2>
-        <button id="prefs-close" type="button" data-icon="close" title="Close (Esc)" aria-label="Close"></button>
+        <button id="prefs-close" class="dlg-close" type="button" data-icon="close" title="Close (Esc)" aria-label="Close"></button>
       </header>
       <div class="prefs-body">
         <nav class="prefs-nav" role="tablist" aria-label="Sections">
           <button type="button" role="tab" data-pane="general">General</button>
+          <button type="button" role="tab" data-pane="screen">Screen</button>
           <button type="button" role="tab" data-pane="workspaces">Workspaces</button>
           <button type="button" role="tab" data-pane="project">This project</button>
           <button type="button" role="tab" data-pane="models">AI models</button>
@@ -633,78 +569,80 @@
         </nav>
         <div class="prefs-panes">
           <section data-pane="general">
-            <label class="prefs-row"><span><b>Key bar</b><small>The keys for each screen, along its bottom.</small></span>
-              <input type="checkbox" id="pref-keybar" /></label>
-            <label class="prefs-row"><span><b>Filmstrip</b><small>The scene's photos along the bottom of the viewer and the editor. Off gives its height to the photo.</small></span>
-              <input type="checkbox" id="pref-filmstrip" /></label>
-            <div class="prefs-row prefs-sub"><span><b>Filmstrip size</b><small>How tall its photos are.</small></span>
-              <div class="prefs-seg" id="pref-film-size" role="group">
-                <button type="button" data-size="s">Small</button><button type="button" data-size="m">Medium</button><button type="button" data-size="l">Large</button>
-              </div></div>
-            <label class="prefs-row"><span><b>Scene previews</b><small>A few photos under each scene in the list: its picks, and until there are enough, the best of each part of it.</small></span>
-              <input type="checkbox" id="pref-scene-previews" /></label>
-            <label class="prefs-row"><span><b>Photo info panel</b><small>Beside the grid: histogram, why a photo was suggested, faces, camera. Also <kbd>I</kbd>.</small></span>
-              <input type="checkbox" id="pref-inspector" /></label>
-            <div class="prefs-row prefs-sub"><span><b>Panel width</b><small>A wider panel gives the faces and the histogram more room, and the grid less.</small></span>
-              <div class="prefs-seg" id="pref-insp-width" role="group">
-                <button type="button" data-size="s">Narrow</button><button type="button" data-size="m">Medium</button><button type="button" data-size="l">Wide</button>
-              </div></div>
-            <div class="prefs-row prefs-sub"><span><b>Faces in the panel</b><small>Three to a row, two, or one: large enough to see eyes and expressions.</small></span>
-              <div class="prefs-seg" id="pref-insp-faces" role="group">
-                <button type="button" data-size="s">Small</button><button type="button" data-size="m">Medium</button><button type="button" data-size="l">Large</button>
-              </div></div>
-            <label class="prefs-row"><span><b>Loupe in the viewer</b><small>A magnified view under the pointer. Also <kbd>L</kbd>.</small></span>
-              <input type="checkbox" id="pref-loupe" /></label>
-            <label class="prefs-row"><span><b>Launch sound</b><small>A short chime as the app opens, on macOS and Windows.</small></span>
-              <input type="checkbox" id="pref-launch-sound" /></label>
-            <div class="prefs-row"><span><b>Behind photos</b><small>What the grid, the viewer and the editor show around a photo.</small></span>
-              <div class="prefs-seg" id="pref-photo-bg" role="group">
-                <button type="button" data-bg="black">Black</button><button type="button" data-bg="dark">Dark grey</button><button type="button" data-bg="grey">Medium grey</button>
-              </div></div>
-            <label class="prefs-row"><span><b>Updates</b><small>Look for a new version on GitHub and download it in the background, so updating is one click. Nothing about your photos is sent.</small></span>
-              <input type="checkbox" id="pref-update-auto" /></label>
-            <div class="prefs-row"><span><b id="pref-update-version"></b><small id="pref-update-status"></small></span>
+            <label class="pref"><span><b>Updates</b><small>Look for a new version on GitHub and download it in the background, so updating is one click. Nothing about your photos is sent.</small></span>
+              <input type="checkbox" class="switch" id="pref-update-auto" /></label>
+            <div class="pref sub"><span><b id="pref-update-version"></b><small id="pref-update-status"></small></span>
               <button type="button" id="pref-update-check">Check now</button></div>
-            <label class="prefs-row"><span><b>AI assistants</b><small id="pref-assistant-status"></small></span>
-              <input type="checkbox" id="pref-assistant" /></label>
-            <div class="prefs-row"><span><b>Guided tours</b><small>Shown again the next time each screen opens.</small></span>
+            <label class="pref"><span><b>AI assistants</b><small id="pref-assistant-status"></small></span>
+              <input type="checkbox" class="switch" id="pref-assistant" /></label>
+            <label class="pref"><span><b>Launch sound</b><small>A short chime as the app opens, on macOS and Windows.</small></span>
+              <input type="checkbox" class="switch" id="pref-launch-sound" /></label>
+            <div class="pref"><span><b>Guided tours</b><small>Shown again the next time each screen opens.</small></span>
               <button type="button" id="pref-tours">Show them again</button></div>
           </section>
+          <section data-pane="screen" hidden>
+            <div class="pref"><span><b>Behind photos</b><small>What the grid, the viewer and the editor show around a photo.</small></span>
+              <div class="seg" id="pref-photo-bg" role="group">
+                <button type="button" data-bg="black">Black</button><button type="button" data-bg="dark">Dark grey</button><button type="button" data-bg="grey">Medium grey</button>
+              </div></div>
+            <label class="pref"><span><b>Photo info panel</b><small>Beside the grid: histogram, why a photo was suggested, faces, camera. Also <kbd>I</kbd>.</small></span>
+              <input type="checkbox" class="switch" id="pref-inspector" /></label>
+            <div class="pref sub"><span><b>Panel width</b><small>A wider panel gives the faces and the histogram more room, and the grid less.</small></span>
+              <div class="seg" id="pref-insp-width" role="group">
+                <button type="button" data-size="s">Narrow</button><button type="button" data-size="m">Medium</button><button type="button" data-size="l">Wide</button>
+              </div></div>
+            <div class="pref sub"><span><b>Faces in the panel</b><small>Three to a row, two, or one: large enough to see eyes and expressions.</small></span>
+              <div class="seg" id="pref-insp-faces" role="group">
+                <button type="button" data-size="s">Small</button><button type="button" data-size="m">Medium</button><button type="button" data-size="l">Large</button>
+              </div></div>
+            <label class="pref"><span><b>Scene previews</b><small>A few photos under each scene in the list: its picks, and until there are enough, the best of each part of it.</small></span>
+              <input type="checkbox" class="switch" id="pref-scene-previews" /></label>
+            <label class="pref"><span><b>Filmstrip</b><small>The scene's photos along the bottom of the viewer and the editor. Off gives its height to the photo.</small></span>
+              <input type="checkbox" class="switch" id="pref-filmstrip" /></label>
+            <div class="pref sub"><span><b>Filmstrip size</b><small>How tall its photos are.</small></span>
+              <div class="seg" id="pref-film-size" role="group">
+                <button type="button" data-size="s">Small</button><button type="button" data-size="m">Medium</button><button type="button" data-size="l">Large</button>
+              </div></div>
+            <label class="pref"><span><b>Loupe in the viewer</b><small>A magnified view under the pointer. Also <kbd>L</kbd>.</small></span>
+              <input type="checkbox" class="switch" id="pref-loupe" /></label>
+            <label class="pref"><span><b>Key bar</b><small>The keys for each screen, along its bottom.</small></span>
+              <input type="checkbox" class="switch" id="pref-keybar" /></label>
+          </section>
           <section data-pane="workspaces" hidden>
-            <div class="prefs-row"><span><b>Keep new projects</b><small>In a workspace, apart from the photos, or in a hidden <code>.pickapicka</code> folder inside the photo folder, so moving the photos takes the project along. Changing this offers to move the existing ones.</small></span>
-              <div class="prefs-seg" id="pref-project-location" role="group">
+            <div class="pref"><span><b>Keep new projects</b><small>In a workspace, apart from the photos, or in a hidden <code>.pickapicka</code> folder inside the photo folder, so moving the photos takes the project along. Changing this offers to move the existing ones.</small></span>
+              <div class="seg" id="pref-project-location" role="group">
                 <button type="button" data-loc="workspace">In the workspace</button><button type="button" data-loc="photos">With the photos</button>
               </div></div>
-            <p class="prefs-lead">The folders your projects are kept in, one subfolder per project.
+            <p class="dlg-lead">The folders your projects are kept in, one subfolder per project.
               New projects go into the current one. Removing one from this list deletes nothing;
               merging one moves its projects into another.</p>
             <ul id="pref-workspaces"></ul>
             <button type="button" id="pref-ws-add" data-icon="plus">Add workspace…</button>
           </section>
           <section data-pane="project" hidden>
-            <p class="prefs-lead" id="pref-project-none">Open a project to change its settings.</p>
+            <p class="dlg-lead" id="pref-project-none">Open a project to change its settings.</p>
             <div id="pref-project">
-              <div class="prefs-row"><span><b>Scene grouping</b><small id="pref-grouping-now"></small></span>
+              <div class="pref"><span><b>Scene grouping</b><small id="pref-grouping-now"></small></span>
                 <button type="button" id="pref-grouping">Change…</button></div>
-              <div class="prefs-row"><span><b>Detection and scoring</b><small>What is looked for (faces, cars, pets…), and a fresh score. Decisions are kept.</small></span>
+              <div class="pref"><span><b>Detection and scoring</b><small>What is looked for (faces, cars, pets…), and a fresh score. Decisions are kept.</small></span>
                 <button type="button" id="pref-rescore">Re-score…</button></div>
-              <div class="prefs-row"><span><b>Grouping faces and subjects</b><small>How alike two faces, or two subjects, must be to count as one.</small></span>
+              <div class="pref"><span><b>Grouping faces and subjects</b><small>How alike two faces, or two subjects, must be to count as one.</small></span>
                 <button type="button" id="pref-cluster">Settings…</button></div>
-              <div class="prefs-row"><span><b>HDR look</b><small>How merged brackets are toned.</small></span>
+              <div class="pref"><span><b>HDR look</b><small>How merged brackets are toned.</small></span>
                 <button type="button" id="pref-hdr">Adjust…</button></div>
             </div>
           </section>
           <section data-pane="models" hidden>
-            <p class="prefs-lead">Models the app downloads when a feature first needs one, kept on
+            <p class="dlg-lead">Models the app downloads when a feature first needs one, kept on
               this computer only. A feature that is switched off, or whose model is not here, stays
               in the editor and offers the download when you use it.</p>
             <ul id="pref-models" class="pref-models"></ul>
           </section>
           <section data-pane="keyboard" hidden>
-            <p class="prefs-lead">Every screen has its keys along its bottom, and <kbd>?</kbd> lists them all.
+            <p class="dlg-lead">Every screen has its keys along its bottom, and <kbd>?</kbd> lists them all.
               Decisions are <kbd>P</kbd> <kbd>R</kbd> <kbd>V</kbd>, stars <kbd>1</kbd>–<kbd>5</kbd> and colour labels
               <kbd>6</kbd>–<kbd>9</kbd>, as in Lightroom.</p>
-            <button type="button" id="pref-keys" data-icon="info">Show all shortcuts</button>
+            <button type="button" id="pref-keys">Show all shortcuts</button>
           </section>
         </div>
       </div>
@@ -712,364 +650,377 @@
   </div>
 
   <!-- An optional model before it is used: what it is, its licence, its download (modelstore.py). -->
-  <div id="model-modal" class="hidden" role="dialog" aria-modal="true" aria-labelledby="model-title">
-    <div class="choice-box model-box">
-      <h2 id="model-title"></h2>
-      <p id="model-detail"></p>
-      <p class="model-facts" id="model-facts"></p>
-      <p class="model-warn hidden" id="model-warn"></p>
-      <div id="model-terms" class="hidden">
-        <p class="model-terms-lead">This model may be used commercially, but its licences forbid the
-          uses below (Attachment A). Downloading it means you agree to that, and anyone you pass
-          the files on to has to agree too.</p>
-        <pre class="model-restrictions" id="model-restrictions"></pre>
-        <details class="model-licences"><summary>The licences in full</summary>
-          <pre id="model-licence-text"></pre></details>
-        <label class="model-accept"><input type="checkbox" id="model-accept" /> I accept these use restrictions</label>
+  <div id="model-modal" class="scrim hidden" role="dialog" aria-modal="true" aria-labelledby="model-title">
+    <div class="dlg narrow">
+      <header class="dlg-head"><h2 id="model-title"></h2></header>
+      <div class="dlg-body">
+        <p class="dlg-lead" id="model-detail"></p>
+        <p class="note" id="model-facts"></p>
+        <p class="alarm hidden" id="model-warn"></p>
+        <div id="model-terms" class="hidden">
+          <p class="note">This model may be used commercially, but its licences forbid the
+            uses below (Attachment A). Downloading it means you agree to that, and anyone you pass
+            the files on to has to agree too.</p>
+          <pre class="model-restrictions" id="model-restrictions"></pre>
+          <details class="fold model-licences"><summary>The licences in full</summary>
+            <pre id="model-licence-text"></pre></details>
+          <label class="check"><input type="checkbox" id="model-accept" /> I accept these use restrictions</label>
+        </div>
+        <div class="hidden" id="model-progress">
+          <div class="bar"><span id="model-bar-fill"></span></div>
+          <small class="note" id="model-progress-text"></small>
+        </div>
+        <p class="alarm hidden" id="model-error"></p>
       </div>
-      <div class="model-progress hidden" id="model-progress">
-        <div class="model-bar"><span id="model-bar-fill"></span></div>
-        <small id="model-progress-text"></small>
-      </div>
-      <p class="model-error hidden" id="model-error"></p>
-      <div class="choice-buttons">
+      <footer class="dlg-foot">
+        <span class="spacer"></span>
         <button type="button" id="model-cancel">Cancel</button>
         <button type="button" id="model-go" class="primary">Download</button>
-      </div>
+      </footer>
     </div>
   </div>
 
   <!-- Version and updates, what other apps keep under About: this copy's
        version, the newest release, and the page to download it from. -->
-  <div id="about-modal" class="hidden" role="dialog" aria-modal="true" aria-labelledby="about-title">
-    <div class="choice-box about-box">
-      <div class="about-head">
+  <div id="about-modal" class="scrim hidden" role="dialog" aria-modal="true" aria-labelledby="about-title">
+    <div class="dlg narrow">
+      <div class="dlg-body about-body">
         <span class="tb-mark about-mark" aria-hidden="true"><svg class="brand-glyph"><use href="#brand-mark"/></svg></span>
         <h2 id="about-title">Pickapicka</h2>
+        <dl class="facts about-versions">
+          <dt>This version</dt><dd id="about-current"></dd>
+          <dt>Latest version</dt><dd id="about-latest"></dd>
+        </dl>
+        <p class="note" id="about-status" aria-live="polite"></p>
       </div>
-      <dl class="about-versions">
-        <dt>This version</dt><dd id="about-current"></dd>
-        <dt>Latest version</dt><dd id="about-latest"></dd>
-      </dl>
-      <p id="about-status" aria-live="polite"></p>
-      <div class="choice-buttons">
-        <button type="button" id="about-check">Check again</button>
+      <footer class="dlg-foot">
+        <button type="button" id="about-check" class="quiet">Check again</button>
         <a class="btn" id="about-download" target="_blank" rel="noopener">Download page</a>
+        <span class="spacer"></span>
         <button type="button" id="about-install" class="primary hidden">Restart and update</button>
         <button type="button" id="about-close">Close</button>
-      </div>
+      </footer>
     </div>
   </div>
 
   <!-- A question with more answers than OK and Cancel (askChoice in app.js). -->
-  <div id="choice-modal" class="hidden" role="alertdialog" aria-modal="true" aria-labelledby="choice-title" aria-describedby="choice-body">
-    <div class="choice-box">
-      <h2 id="choice-title"></h2>
-      <p id="choice-body"></p>
-      <div class="choice-buttons"></div>
+  <div id="choice-modal" class="scrim hidden" role="alertdialog" aria-modal="true" aria-labelledby="choice-title" aria-describedby="choice-body">
+    <div class="dlg narrow">
+      <header class="dlg-head"><h2 id="choice-title"></h2></header>
+      <div class="dlg-body"><p class="dlg-lead" id="choice-body"></p>
+        <label class="field hidden" id="choice-name"><span>Name</span><input id="choice-input" type="text" spellcheck="false" autocomplete="off" /></label></div>
+      <footer class="dlg-foot choice-buttons"></footer>
     </div>
   </div>
 
-  <div id="undo-toast" class="hidden">
+  <div id="undo-toast" class="hidden" role="status">
     <span id="undo-toast-msg"></span>
     <button id="undo-toast-btn" type="button">Undo <span class="kbd">⌘Z</span></button>
-    <button id="undo-toast-close" type="button" title="Dismiss" data-icon="close" aria-label="Close"></button>
+    <button id="undo-toast-close" type="button" title="Dismiss" data-icon="close" aria-label="Dismiss"></button>
   </div>
 
-  <div id="score-progress" class="hidden">
-    <div class="score-box">
-      <ol class="score-steps" aria-label="Steps">
-        <li data-step="scanning">Find photos</li>
-        <li data-step="scoring">Score</li>
-        <li data-step="clustering">Group faces</li>
-        <li data-step="loading">Open</li>
-      </ol>
-      <h2 id="score-title">Scoring photos…</h2>
-      <div class="score-bar"><div id="score-bar-fill"></div></div>
-      <div class="score-line"><span id="score-progress-text">starting…</span><span id="score-eta"></span></div>
-      <div id="score-current"></div>
-      <div class="score-actions">
-        <button id="score-stop" type="button" title="Stop at the next photo">Stop</button>
+  <div id="score-progress" class="scrim hidden">
+    <div class="dlg narrow">
+      <div class="dlg-body score-body">
+        <h2 id="score-title">Scoring photos…</h2>
+        <div class="bar"><div id="score-bar-fill"></div></div>
+        <div class="score-line"><span id="score-progress-text">Starting…</span><span id="score-eta"></span></div>
+        <div id="score-current"></div>
       </div>
+      <footer class="dlg-foot">
+        <ol class="score-steps" aria-label="Steps">
+          <li data-step="scanning">Find photos</li>
+          <li data-step="scoring">Score</li>
+          <li data-step="clustering">Group faces</li>
+          <li data-step="loading">Open</li>
+        </ol>
+        <span class="spacer"></span>
+        <button id="score-stop" type="button" title="Stop at the next photo">Stop</button>
+      </footer>
     </div>
   </div>
 
-  <div id="export-modal" class="hidden">
-    <div class="export-box">
-      <header>
-        <h2>Export</h2>
-        <button id="export-modal-close" title="Esc" data-icon="close" aria-label="Close"></button>
+  <!-- What goes out on the left, as what kind of file on the right. -->
+  <div id="export-modal" class="scrim hidden" role="dialog" aria-modal="true" aria-labelledby="export-title">
+    <div class="dlg broad">
+      <header class="dlg-head">
+        <h2 id="export-title">Export</h2>
+        <button id="export-modal-close" class="dlg-close" title="Esc" data-icon="close" aria-label="Close"></button>
       </header>
-      <div class="export-body">
-        <p class="export-hint">
-          Writes the photos chosen here to a folder, with their edits applied.
-          Originals are never changed.
-        </p>
-        <div class="export-row">
-          <label>From</label>
-          <span class="export-seg" id="export-scope">
-            <button type="button" data-scope="all">All scenes</button><button
-                    type="button" data-scope="this" id="export-scope-this">This scene</button><button
-                    type="button" data-scope="pick">Choose…</button>
-          </span>
-        </div>
-        <div class="export-scenes hidden" id="export-scenes"></div>
-        <div class="export-row">
-          <label>Photos</label>
-          <span class="export-seg" id="export-which">
-            <button type="button" data-which="picks">Picks</button><button
-                    type="button" data-which="kept" title="Picks, review and undecided: everything not rejected">Not rejected</button><button
-                    type="button" data-which="all">All</button>
-          </span>
-          <span id="export-count">—</span>
-        </div>
-        <div class="export-row">
-          <label for="export-versions">Versions</label>
-          <label class="cb"><input type="checkbox" id="export-versions" />
-            Each saved slot too, as a file of its own</label>
-        </div>
-        <div class="export-row export-sub">
-          <label></label>
-          <span class="export-note" id="export-versions-note"></span>
-        </div>
-        <div class="export-row">
-          <label>Save to</label>
-          <span class="export-seg" id="export-dest">
-            <button type="button" data-dest="downloads">Downloads</button><button
-                    type="button" data-dest="photos" title="An Exports folder inside the photo folder">Photo folder</button>
-          </span>
-        </div>
-        <div class="export-row">
-          <label for="export-target">Target folder</label>
-          <input type="text" id="export-target" placeholder="/absolute/path/to/output" spellcheck="false" />
-          <button type="button" class="browse-btn" id="export-browse">Browse…</button>
-        </div>
-        <div class="export-row export-sub">
-          <label></label>
-          <span class="export-note" id="export-dest-note"></span>
-        </div>
-        <div class="export-row" style="align-items:flex-start;">
-          <label>Layout</label>
-          <div class="option-cards option-cards-wide" id="export-mode-cards">
-            <button class="option-card" type="button" data-value="folder">
-              <span class="option-title">Preserve folder structure</span>
-              <span class="option-sub">Mirror Scene_001/, Scene_002/… as in the source.</span>
-            </button>
-            <button class="option-card" type="button" data-value="flat">
-              <span class="option-title">Flat</span>
-              <span class="option-sub">All photos go directly into the target folder. Duplicates get _1, _2 suffixes.</span>
-            </button>
-            <button class="option-card" type="button" data-value="by_person">
-              <span class="option-title">By people combinations</span>
-              <span class="option-sub">One subfolder per unique combo of non-excluded faces (A/, A &amp; B/…). Unidentified photos go to Others/.</span>
-            </button>
+      <div class="dlg-body export-body">
+        <section>
+          <h3>Which photos</h3>
+          <div class="field">
+            <span class="field-name">From</span>
+            <div class="field-set">
+              <span class="seg" id="export-scope">
+                <button type="button" data-scope="all">All scenes</button>
+                <button type="button" data-scope="this" id="export-scope-this">This scene</button>
+                <button type="button" data-scope="pick">Choose…</button>
+              </span>
+            </div>
           </div>
-        </div>
+          <div class="export-scenes hidden" id="export-scenes"></div>
+          <div class="field">
+            <span class="field-name">Photos</span>
+            <div class="field-set">
+              <span class="seg" id="export-which">
+                <button type="button" data-which="picks">Picks</button>
+                <button type="button" data-which="kept" title="Picks, review and undecided: everything not rejected">Not rejected</button>
+                <button type="button" data-which="all">All</button>
+              </span>
+              <span id="export-count"></span>
+            </div>
+          </div>
+          <div class="field top">
+            <span class="field-name">Versions</span>
+            <div class="field-set">
+              <label class="check"><input type="checkbox" id="export-versions" /> Each saved slot too, as a file of its own</label>
+              <span class="note" id="export-versions-note"></span>
+            </div>
+          </div>
 
-        <div class="export-section">Output</div>
-        <div class="export-row">
-          <label>Format</label>
-          <span class="export-seg" id="export-format">
-            <button type="button" data-format="jpeg">JPEG</button><button
-                    type="button" data-format="tiff">TIFF</button>
-          </span>
-          <span class="export-note" id="export-format-note"></span>
-        </div>
-        <div class="export-row" id="export-quality-row">
-          <label for="export-quality">Quality</label>
-          <input type="range" id="export-quality" min="50" max="100" step="1" />
-          <span class="export-val" id="export-quality-val"></span>
-        </div>
-        <div class="export-row" id="export-limit-row">
-          <label for="export-limit">File size</label>
-          <label class="cb"><input type="checkbox" id="export-limit-on" /> At most</label>
-          <input type="number" id="export-limit" min="0.1" step="0.5" aria-label="Megabytes a photo at most" />
-          <span class="export-note">MB a photo. Where one would be bigger, only its quality comes down.</span>
-        </div>
-        <div class="export-row">
-          <label for="export-size">Size</label>
-          <select id="export-size">
-            <option value="">Full size</option>
-            <option value="3840">Long edge 3840 px (4K screens)</option>
-            <option value="2048">Long edge 2048 px (web and sharing)</option>
-            <option value="1080">Long edge 1080 px (social media)</option>
-            <option value="custom">Custom…</option>
-          </select>
-          <input type="number" id="export-size-custom" class="hidden" min="64" max="20000"
-                 step="1" placeholder="px" aria-label="Long edge in pixels" />
-          <span class="export-note">Never enlarged.</span>
-        </div>
-        <div class="export-row">
-          <label for="export-name">File names</label>
-          <input type="text" id="export-name" spellcheck="false" />
-        </div>
-        <div class="export-row export-sub">
-          <label></label>
-          <div class="export-tokens" id="export-tokens"></div>
-        </div>
-        <div class="export-row export-sub">
-          <label></label>
-          <span class="export-note" id="export-name-example"></span>
-        </div>
-        <div class="export-row">
-          <label for="export-metadata">Metadata</label>
-          <select id="export-metadata">
-            <option value="all">All: camera, lens, capture time and location</option>
-            <option value="no_location">All except location (GPS)</option>
-            <option value="none">None</option>
-          </select>
-        </div>
-        <p class="export-note export-copy-note">
-          A photo with no edits is copied as it is, untouched, when the settings
-          above would not change it (full-size JPEG with all metadata, within the
-          file size).
-        </p>
+          <h3>Where they go</h3>
+          <div class="field">
+            <span class="field-name">Save to</span>
+            <div class="field-set">
+              <span class="seg" id="export-dest">
+                <button type="button" data-dest="downloads">Downloads</button>
+                <button type="button" data-dest="photos" title="An Exports folder inside the photo folder">Photo folder</button>
+              </span>
+            </div>
+          </div>
+          <div class="field top">
+            <label class="field-name" for="export-target">Folder</label>
+            <div class="field-set">
+              <input type="text" id="export-target" class="path-input" placeholder="/absolute/path/to/output" spellcheck="false" />
+              <button type="button" id="export-browse">Browse…</button>
+              <span class="note" id="export-dest-note"></span>
+            </div>
+          </div>
+          <div class="field top">
+            <span class="field-name">Subfolders</span>
+            <div class="option-cards stack" id="export-mode-cards">
+              <button class="option-card" type="button" data-value="folder">
+                <span class="option-title">As in the shoot</span>
+                <span class="option-sub">One folder per scene, as the originals are kept.</span>
+              </button>
+              <button class="option-card" type="button" data-value="flat">
+                <span class="option-title">None</span>
+                <span class="option-sub">Every photo straight into the folder. Names that clash get _1, _2.</span>
+              </button>
+              <button class="option-card" type="button" data-value="by_person">
+                <span class="option-title">By who is in them</span>
+                <span class="option-sub">A folder for each combination of people (A, A &amp; B…), and Others for the rest.</span>
+              </button>
+            </div>
+          </div>
+        </section>
 
-        <div class="export-progress hidden" id="export-progress">
-          <div class="score-bar"><div id="export-bar-fill"></div></div>
-          <div id="export-progress-text"></div>
-        </div>
-        <div id="export-status"></div>
+        <section>
+          <h3>What kind of file</h3>
+          <div class="field top">
+            <span class="field-name">Format</span>
+            <div class="field-set">
+              <span class="seg" id="export-format">
+                <button type="button" data-format="jpeg">JPEG</button>
+                <button type="button" data-format="tiff">TIFF</button>
+              </span>
+              <span class="note" id="export-format-note"></span>
+            </div>
+          </div>
+          <div class="field" id="export-quality-row">
+            <label class="field-name" for="export-quality">Quality</label>
+            <div class="export-quality">
+              <input type="range" id="export-quality" min="50" max="100" step="1" />
+              <span class="export-val" id="export-quality-val"></span>
+            </div>
+          </div>
+          <div class="field top" id="export-limit-row">
+            <span class="field-name">File size</span>
+            <div class="field-set">
+              <label class="check"><input type="checkbox" id="export-limit-on" /> At most</label>
+              <input type="number" id="export-limit" min="0.1" step="0.5" aria-label="Megabytes a photo at most" />
+              <span>MB a photo</span>
+              <span class="note">Where one would be bigger, only its quality comes down.</span>
+            </div>
+          </div>
+          <div class="field">
+            <label class="field-name" for="export-size">Size</label>
+            <div class="field-set">
+              <select id="export-size" title="A photo is never enlarged">
+                <option value="">Full size</option>
+                <option value="3840">Long edge 3840 px (4K screens)</option>
+                <option value="2048">Long edge 2048 px (web and sharing)</option>
+                <option value="1080">Long edge 1080 px (social media)</option>
+                <option value="custom">Custom…</option>
+              </select>
+              <input type="number" id="export-size-custom" class="hidden" min="64" max="20000"
+                     step="1" placeholder="px" aria-label="Long edge in pixels" />
+            </div>
+          </div>
+          <div class="field top">
+            <label class="field-name" for="export-name">File names</label>
+            <div class="field-set">
+              <input type="text" id="export-name" spellcheck="false" />
+              <div class="tokens" id="export-tokens"></div>
+              <span class="note" id="export-name-example"></span>
+            </div>
+          </div>
+          <div class="field">
+            <label class="field-name" for="export-metadata">Metadata</label>
+            <select id="export-metadata">
+              <option value="all">All: camera, lens, capture time and location</option>
+              <option value="no_location">All except location (GPS)</option>
+              <option value="none">None</option>
+            </select>
+          </div>
+          <p class="note">
+            Originals are never changed. A photo with no edits is copied as it is
+            when these settings would not change it: a full-size JPEG with all its
+            metadata, within the file size.
+          </p>
+        </section>
       </div>
-      <footer>
+      <footer class="dlg-foot">
+        <div class="dlg-status">
+          <div class="hidden" id="export-progress">
+            <div class="bar"><div id="export-bar-fill"></div></div>
+            <div id="export-progress-text"></div>
+          </div>
+          <div id="export-status"></div>
+        </div>
         <button id="export-cancel">Cancel</button>
         <button id="export-confirm" class="primary">Export</button>
       </footer>
     </div>
   </div>
 
-  <div id="cluster-modal" class="hidden">
-    <div class="cluster-box">
-      <header>
-        <h2>Clustering settings</h2>
-        <button id="cluster-modal-close" title="Esc" data-icon="close" aria-label="Close"></button>
+  <div id="cluster-modal" class="scrim hidden" role="dialog" aria-modal="true" aria-labelledby="cluster-title">
+    <div class="dlg">
+      <header class="dlg-head">
+        <h2 id="cluster-title">Grouping settings</h2>
+        <button id="cluster-modal-close" class="dlg-close" title="Esc" data-icon="close" aria-label="Close"></button>
       </header>
-      <p class="cluster-hint">
-        Grouping runs two passes: faces into people, then detected subjects into
-        look-alike groups. Lower distance = stricter = more, smaller groups.
-      </p>
-
-      <h3>People (faces)</h3>
-      <label class="look-row" title="Cosine distance at which two faces count as the same person">
-        <span class="look-name">Distance</span>
-        <input type="range" id="cl-face-eps" min="0.2" max="1.2" step="0.01" />
-        <span class="look-val" id="cl-face-eps-val"></span>
-      </label>
-      <label class="look-row" title="Fewest faces that can form a person; the rest are left ungrouped">
-        <span class="look-name">Min faces</span>
-        <input type="range" id="cl-face-min" min="1" max="20" step="1" />
-        <span class="look-val" id="cl-face-min-val"></span>
-      </label>
-
-      <h3>
-        Subjects
-        <label id="cl-subject-on-row">
-          <input type="checkbox" id="cl-subject-on" /> group them
-        </label>
-      </h3>
-      <p class="cluster-hint" id="cl-subject-note"></p>
-      <div id="cl-subject-fields">
-        <label class="look-row" title="Appearance distance at which two subjects count as the same one">
+      <div class="dlg-body">
+        <p class="dlg-lead">
+          Faces are grouped into people, then detected subjects into look-alike
+          groups. A lower distance is stricter: more groups, and smaller ones.
+        </p>
+        <h3>People</h3>
+        <label class="look-row" title="Cosine distance at which two faces count as the same person">
           <span class="look-name">Distance</span>
-          <input type="range" id="cl-subject-eps" min="0.05" max="1" step="0.01" />
-          <span class="look-val" id="cl-subject-eps-val"></span>
+          <input type="range" id="cl-face-eps" min="0.2" max="1.2" step="0.01" />
+          <span class="look-val" id="cl-face-eps-val"></span>
         </label>
-        <label class="look-row" title="Fewest frames a subject must appear in to become a group">
-          <span class="look-name">Min frames</span>
-          <input type="range" id="cl-subject-min" min="1" max="20" step="1" />
-          <span class="look-val" id="cl-subject-min-val"></span>
+        <label class="look-row" title="Fewest faces that can form a person; the rest are left ungrouped">
+          <span class="look-name">Fewest faces</span>
+          <input type="range" id="cl-face-min" min="1" max="20" step="1" />
+          <span class="look-val" id="cl-face-min-val"></span>
         </label>
-        <label class="look-row" title="Ignore anything smaller than this share of the frame — background traffic">
-          <span class="look-name">Min size</span>
-          <input type="range" id="cl-subject-area" min="0" max="0.5" step="0.005" />
-          <span class="look-val" id="cl-subject-area-val"></span>
-        </label>
-        <label class="look-row" title="Ignore detections the detector is less sure about than this">
-          <span class="look-name">Min confidence</span>
-          <input type="range" id="cl-subject-score" min="0" max="1" step="0.01" />
-          <span class="look-val" id="cl-subject-score-val"></span>
-        </label>
-      </div>
 
-      <footer>
-        <button id="cluster-defaults">Defaults</button>
+        <h3 class="dlg-section">Subjects</h3>
+        <label class="check"><input type="checkbox" id="cl-subject-on" /> Group them</label>
+        <p class="note" id="cl-subject-note"></p>
+        <div id="cl-subject-fields">
+          <label class="look-row" title="Appearance distance at which two subjects count as the same one">
+            <span class="look-name">Distance</span>
+            <input type="range" id="cl-subject-eps" min="0.05" max="1" step="0.01" />
+            <span class="look-val" id="cl-subject-eps-val"></span>
+          </label>
+          <label class="look-row" title="Fewest frames a subject must appear in to become a group">
+            <span class="look-name">Fewest frames</span>
+            <input type="range" id="cl-subject-min" min="1" max="20" step="1" />
+            <span class="look-val" id="cl-subject-min-val"></span>
+          </label>
+          <label class="look-row" title="Ignore anything smaller than this share of the frame, such as background traffic">
+            <span class="look-name">Smallest size</span>
+            <input type="range" id="cl-subject-area" min="0" max="0.5" step="0.005" />
+            <span class="look-val" id="cl-subject-area-val"></span>
+          </label>
+          <label class="look-row" title="Ignore detections the detector is less sure about than this">
+            <span class="look-name">Least confidence</span>
+            <input type="range" id="cl-subject-score" min="0" max="1" step="0.01" />
+            <span class="look-val" id="cl-subject-score-val"></span>
+          </label>
+        </div>
+      </div>
+      <footer class="dlg-foot">
+        <button id="cluster-defaults" class="quiet">Defaults</button>
         <span class="spacer"></span>
         <button id="cluster-cancel">Cancel</button>
-        <button id="cluster-run" class="primary">Save &amp; group</button>
+        <button id="cluster-run" class="primary">Save and group</button>
       </footer>
     </div>
   </div>
 
-  <div id="people-modal" class="hidden">
-    <div class="people-box">
-      <header>
-        <h2>People · labels &amp; priority
-          <button class="help-btn" type="button" data-help="people" title="What is this?">?</button>
+  <div id="people-modal" class="scrim hidden" role="dialog" aria-modal="true" aria-labelledby="people-title">
+    <div class="dlg wide">
+      <header class="dlg-head">
+        <h2 id="people-title">People
+          <button class="help-btn" type="button" data-help="people" title="What is this?" aria-label="How people are used">?</button>
         </h2>
-        <button id="people-modal-close" title="Esc" data-icon="close" aria-label="Close"></button>
+        <button id="people-modal-close" class="dlg-close" title="Esc" data-icon="close" aria-label="Close"></button>
       </header>
-      <p class="people-hint">
-        Drag clusters to reorder priority — top of the Active list = highest priority.
-        Click <em>Exclude</em> to remove a cluster from sorting and chips
-        (e.g. background people or false positives). With the grid's sort set
-        to <em>People</em>, photos containing higher-priority people come first
-        within each scene.
-      </p>
-      <div id="people-list"></div>
-      <footer>
-        <button id="people-save">Save</button>
+      <div class="dlg-body">
+        <p class="dlg-lead">
+          Name them, and drag to put who matters most first: sorted by People,
+          the grid shows their photos first. Exclude strangers and mistakes.
+        </p>
+        <div id="people-list"></div>
+      </div>
+      <footer class="dlg-foot">
+        <span class="spacer"></span>
+        <button id="people-save" class="primary">Save</button>
       </footer>
     </div>
   </div>
 
-  <div id="hdr-modal" class="hidden">
-    <div class="hdr-box">
-      <header>
-        <h2>HDR brackets
-          <button class="help-btn" type="button" data-help="hdr" title="What is this?">?</button>
+  <div id="hdr-modal" class="scrim hidden" role="dialog" aria-modal="true" aria-labelledby="hdr-title">
+    <div class="dlg broad">
+      <header class="dlg-head">
+        <h2 id="hdr-title">HDR brackets
+          <button class="help-btn" type="button" data-help="hdr" title="What is this?" aria-label="How brackets are merged">?</button>
         </h2>
-        <button id="hdr-look-btn" type="button" class="hdr-look-open" data-icon="palette">Adjust look…</button>
-        <button id="hdr-modal-close" title="Esc" data-icon="close" aria-label="Close"></button>
+        <button id="hdr-look-btn" type="button" class="quiet">Adjust look…</button>
+        <button id="hdr-modal-close" class="dlg-close" title="Esc" data-icon="close" aria-label="Close"></button>
       </header>
-      <p class="hdr-hint">
-        Brackets were auto-detected from EXIF and merged into one photo each
-        (exposure fusion). Fix any mistakes here: click frames to select them,
-        then group or ungroup. Changes are applied with a re-score.
-      </p>
       <div class="hdr-toolbar">
         <span id="hdr-selcount">0 selected</span>
-        <button id="hdr-group" type="button" disabled>Group selected → bracket</button>
-        <button id="hdr-ungroup" type="button" disabled>Ungroup selected</button>
-        <span class="hdr-toolbar-hint">a bracket holds 3–9 frames</span>
+        <button id="hdr-group" type="button" disabled>Group into a bracket</button>
+        <button id="hdr-ungroup" type="button" disabled>Ungroup</button>
+        <span class="note">Click frames to select them. A bracket holds 3 to 9.</span>
       </div>
-      <div id="hdr-content"></div>
-      <footer>
-        <span id="hdr-status"></span>
+      <div class="dlg-body">
+        <div id="hdr-content"></div>
+      </div>
+      <footer class="dlg-foot">
+        <span id="hdr-status" class="dlg-status"></span>
         <button id="hdr-cancel" type="button">Cancel</button>
-        <button id="hdr-apply" type="button" class="primary" disabled>Apply &amp; re-score</button>
+        <button id="hdr-apply" type="button" class="primary" disabled>Apply and re-score</button>
       </footer>
     </div>
   </div>
 
-  <div id="hdr-look-modal" class="hidden">
-    <div class="hdr-look-box">
-      <header>
-        <h2>HDR look</h2>
-        <button id="hdr-look-close" title="Esc" data-icon="close" aria-label="Close"></button>
+  <div id="hdr-look-modal" class="scrim hidden" role="dialog" aria-modal="true" aria-labelledby="hdr-look-title">
+    <div class="dlg broad">
+      <header class="dlg-head">
+        <h2 id="hdr-look-title">HDR look</h2>
+        <button id="hdr-look-close" class="dlg-close" title="Esc" data-icon="close" aria-label="Close"></button>
       </header>
       <div class="hdr-look-body">
         <div class="hdr-look-preview">
           <img id="hdr-look-img" alt="preview" />
           <div class="hdr-look-nav">
-            <button id="hdr-look-prev" type="button" data-icon="left" title="previous bracket" aria-label="Previous bracket"></button>
-            <span id="hdr-look-which">—</span>
-            <button id="hdr-look-next" type="button" data-icon="right" title="next bracket" aria-label="Next bracket"></button>
+            <button id="hdr-look-prev" class="quiet" type="button" data-icon="left" title="previous bracket" aria-label="Previous bracket"></button>
+            <span id="hdr-look-which"></span>
+            <button id="hdr-look-next" class="quiet" type="button" data-icon="right" title="next bracket" aria-label="Next bracket"></button>
           </div>
         </div>
         <div class="hdr-look-controls">
-          <p class="hdr-look-hint">
-            Drag to taste — the preview updates live. Lift <b>Shadows</b> for
-            the shadowless real-estate look. Applies to every HDR photo.
+          <p class="note">
+            Applies to every HDR photo. Lift Shadows for the shadowless look of
+            property photos.
           </p>
           <label class="look-row">
             <span class="look-name">Shadows</span>
@@ -1096,30 +1047,20 @@
             <input type="range" data-look="sharpen" min="0" max="1.5" step="0.05" />
             <span class="look-val" data-val="sharpen"></span>
           </label>
-          <button id="hdr-look-reset" type="button">Reset to default</button>
+          <button id="hdr-look-reset" class="quiet" type="button">Reset to default</button>
         </div>
       </div>
-      <footer>
-        <span id="hdr-look-status"></span>
+      <footer class="dlg-foot">
+        <span id="hdr-look-status" class="dlg-status"></span>
         <button id="hdr-look-cancel" type="button">Cancel</button>
-        <button id="hdr-look-apply" type="button" class="primary">Apply to all &amp; re-score</button>
+        <button id="hdr-look-apply" type="button" class="primary">Apply to all and re-score</button>
       </footer>
     </div>
   </div>
 
-  <div id="modal" class="hidden">
-    <div id="modal-top">
-      <span id="modal-title"></span>
-      <span id="modal-meta"></span>
-      <span id="modal-exif"></span>
-      <span id="modal-zoom" role="group" aria-label="Zoom">
-        <button type="button" data-mzoom="0" title="Fit the whole photo (F)">Fit</button><button
-                type="button" data-mzoom="1" title="Original pixels (F)">100%</button><button
-                type="button" data-mzoom="2">200%</button>
-        <span id="modal-zoom-val"></span>
-      </span>
-      <button id="modal-close" title="Back to the grid (Esc)" data-icon="close" aria-label="Close"></button>
-    </div>
+  <!-- ==================== viewer ==================== -->
+  <!-- The photo has the window; what there is to know and do is one bar under it. -->
+  <div id="modal" class="hidden" role="dialog" aria-label="Viewer">
     <!-- The stage holds what stays put over the photo; the wrap inside it is
          what scrolls when the photo is zoomed past the window. -->
     <div id="modal-stage">
@@ -1140,55 +1081,67 @@
       <!-- Straighten (S): the line being drawn, in screen coordinates. -->
       <svg id="level-line" class="hidden" aria-hidden="true"><line /><text /></svg>
     </div>
-    <div class="filmstrip" id="modal-filmstrip" aria-label="Photos in this scene"></div>
-    <div id="modal-bottom">
-      <div id="modal-decide" role="group" aria-label="Decision">
-        <button type="button" class="btn-decision" data-decision="reject">Reject <span class="kbd">R</span></button>
-        <button type="button" class="btn-decision" data-decision="review">Review <span class="kbd">V</span></button>
-        <button type="button" class="btn-decision" data-decision="pick">Pick <span class="kbd">P</span></button>
+    <div id="modal-line" class="decision-line"></div>
+    <div id="modal-bar">
+      <div class="vb-what">
+        <div><span id="modal-title"></span> <span id="modal-meta"></span></div>
+        <div id="modal-exif"></div>
       </div>
-      <span id="modal-marks"></span>
-      <span id="modal-scores"></span>
-      <button id="modal-compare" class="hidden" title="Show the original (C)">showing: HDR merged</button>
-      <button id="modal-loupe" data-icon="loupe">Loupe</button>
-      <span id="loupe-scale" class="hidden">
-        <button data-loupe-scale="1">1:1</button><button
-                data-loupe-scale="2">2:1</button><button
-                data-loupe-scale="4">4:1</button>
-      </span>
-      <button id="modal-level" title="Straighten: drag along a line that should be level or upright (S)">Straighten</button>
-      <button id="modal-edit" data-icon="pencil" title="Edit this photo (E)">Edit</button>
+      <div class="vb-decide">
+        <div class="vb-row">
+          <div id="modal-decide" class="decide" role="group" aria-label="Decision">
+            <button type="button" class="btn-decision" data-decision="reject">Reject</button>
+            <button type="button" class="btn-decision" data-decision="review">Review</button>
+            <button type="button" class="btn-decision" data-decision="pick">Pick</button>
+          </div>
+          <span id="modal-marks"></span>
+        </div>
+        <div id="modal-scores"></div>
+      </div>
+      <div class="vb-tools">
+        <button id="modal-compare" class="quiet hidden" title="Show the original (C)">Edited</button>
+        <span id="modal-zoom" class="seg" role="group" aria-label="Zoom">
+          <button type="button" data-mzoom="0" title="Fit the whole photo (F)">Fit</button>
+          <button type="button" data-mzoom="1" title="Original pixels (F)">100%</button>
+          <button type="button" data-mzoom="2">200%</button>
+        </span>
+        <span id="modal-zoom-val"></span>
+        <button id="modal-loupe" class="quiet" data-icon="loupe" aria-label="Loupe"></button>
+        <span id="loupe-scale" class="seg hidden" role="group" aria-label="Loupe size">
+          <button data-loupe-scale="1">1:1</button>
+          <button data-loupe-scale="2">2:1</button>
+          <button data-loupe-scale="4">4:1</button>
+        </span>
+        <button id="modal-level" class="quiet" data-icon="level" title="Straighten: drag along a line that should be level or upright (S)" aria-label="Straighten"></button>
+        <button id="modal-edit" title="Edit this photo (E)">Edit</button>
+        <button id="modal-close" class="quiet" title="Back to the grid (Esc)" data-icon="close" aria-label="Close"></button>
+      </div>
     </div>
+    <div class="filmstrip" id="modal-filmstrip" aria-label="Photos in this scene"></div>
     <div class="keybar" data-context="viewer"></div>
   </div>
 
   <!-- Two to four photos side by side, zoomed and panned together, to choose
        between frames of a burst. -->
   <div id="compare" class="hidden" role="dialog" aria-label="Compare photos">
-    <div id="compare-top">
+    <div id="compare-panes"></div>
+    <div id="compare-bar">
       <span id="compare-title">Compare</span>
       <span id="compare-hint"></span>
+      <span class="spacer"></span>
       <button id="compare-zoom" type="button" title="Fit or 100%, in every pane (Z)">100%</button>
-      <button id="compare-close" type="button" data-icon="close" title="Back to the grid (Esc)" aria-label="Close"></button>
+      <button id="compare-close" class="quiet" type="button" data-icon="close" title="Back to the grid (Esc)" aria-label="Close"></button>
     </div>
-    <div id="compare-panes"></div>
     <div class="keybar" data-context="compare"></div>
   </div>
 
+  <!-- ==================== editor ==================== -->
   <div id="edit-modal" class="hidden">
     <div class="edit-box">
-      <header>
-        <h2>Edit</h2>
-        <span id="edit-which">—</span>
-        <button id="edit-process" class="edit-process hidden" type="button"
-                title="Made with older maths, and still looks as it was made. Update to use the current maths.">Old process · Update</button>
-        <button id="tour-editor-btn" class="tour-btn" type="button" title="Keyboard shortcuts and the guided tour (?)" aria-label="Keyboard shortcuts">?</button>
-        <button id="edit-modal-close" title="Esc" data-icon="close" aria-label="Close"></button>
-      </header>
       <div class="edit-body">
         <div class="edit-preview">
           <div class="edit-canvas-wrap">
-            <img id="edit-img" alt="preview" />
+            <img id="edit-img" alt="" />
             <canvas id="edit-overlay"></canvas>
             <span id="edit-tool-hint" class="hidden"></span>
             <span id="edit-status" role="status"></span>
@@ -1197,23 +1150,31 @@
               <span class="fill-progress-track"><span id="fill-progress-bar"></span></span>
             </div>
           </div>
-          <!-- One row under the photo, not two: every row here is height a
-               portrait frame does not get. -->
+          <!-- One row under the photo: which one, what was done, how it is seen.
+               Every other row here would be height a portrait frame does not get. -->
           <div class="edit-preview-bar">
-            <div class="edit-preview-nav">
-              <button id="edit-prev" data-icon="left" title="previous photo (←)" aria-label="Previous photo"></button>
-              <button id="edit-compare" title="Hold to see the original (C)">Hold: original</button>
-              <button id="edit-next" data-icon="right" title="next photo (→)" aria-label="Next photo"></button>
+            <div class="epb-what">
+              <button id="edit-prev" class="quiet" data-icon="left" title="previous photo (←)" aria-label="Previous photo"></button>
+              <button id="edit-next" class="quiet" data-icon="right" title="next photo (→)" aria-label="Next photo"></button>
+              <span id="edit-which"></span>
+              <button id="edit-process" class="edit-process hidden" type="button"
+                      title="Made with older maths, and still looks as it was made. Update to use the current maths.">Old process · Update</button>
             </div>
-            <div class="edit-zoom-bar">
-              <span class="edit-zoom-label">zoom</span>
-              <button class="edit-zoom active" data-zoom="0" title="Fit the whole photo (F)">fit</button>
-              <button class="edit-zoom" data-zoom="0.5">50%</button>
-              <button class="edit-zoom" data-zoom="1" title="Original pixels (F)">100%</button>
-              <button class="edit-zoom" data-zoom="2">200%</button>
-              <button class="edit-zoom" data-zoom="4">400%</button>
+            <div class="epb-undo">
+              <button id="edit-undo" class="quiet" data-icon="undo" title="Undo" aria-label="Undo" disabled></button>
+              <button id="edit-redo" class="quiet redo" data-icon="undo" title="Redo" aria-label="Redo" disabled></button>
+              <button id="edit-compare" class="quiet" title="Hold to see the original (C)">Original</button>
+            </div>
+            <div class="epb-zoom">
+              <span id="edit-zoom-hint">Scroll to zoom, drag to pan (space or middle-drag over a mask)</span>
+              <span class="seg" role="group" aria-label="Zoom">
+                <button class="edit-zoom active" data-zoom="0" title="Fit the whole photo (F)">Fit</button>
+                <button class="edit-zoom" data-zoom="0.5">50</button>
+                <button class="edit-zoom" data-zoom="1" title="Original pixels (F)">100</button>
+                <button class="edit-zoom" data-zoom="2">200</button>
+                <button class="edit-zoom" data-zoom="4">400</button>
+              </span>
               <span class="edit-zoom-val" id="edit-zoom-val" title="Pinch or scroll to zoom, up to 800%"></span>
-              <span id="edit-zoom-hint">scroll to zoom · drag to pan (space or middle-drag over a mask)</span>
             </div>
           </div>
           <div class="filmstrip" id="edit-filmstrip" aria-label="Photos in this scene"></div>
@@ -1248,57 +1209,27 @@
           </div>
         </div>
         <div class="edit-side">
-        <!-- Above the tabs and outside their scroll, so undo, Auto, Guides and
-             Reset are always to hand, whichever tab is open. -->
+        <div class="edit-panel">
+        <!-- Outside the tabs' scroll, so what sets the whole edit is always to
+             hand, whichever tab is open. -->
         <div class="edit-actionbar">
-          <button id="edit-undo" data-icon="undo" title="Undo" aria-label="Undo" disabled></button>
-          <button id="edit-redo" data-icon="undo" class="redo" title="Redo" aria-label="Redo" disabled></button>
-          <button id="edit-auto" class="primary" data-icon="wand" title="Auto-tone from the histogram">Auto</button>
-          <button type="button" id="guide-open" data-icon="book" aria-haspopup="dialog"
-                  aria-expanded="false">Guides</button>
-          <button id="edit-reset">Reset</button>
-          <div class="guide-panel hidden" id="guide-panel" role="dialog" aria-label="Editing guides">
-            <div class="guide-list" id="guide-list"></div>
-            <p class="mask-help">Pick a method and walk through it step by step. A guide
-              points to each control and explains what to look for; how far to move it
-              is always yours to judge.</p>
-          </div>
+          <button id="edit-auto" data-icon="wand" title="Auto-tone from the histogram">Auto</button>
+          <button type="button" id="edit-like-last" disabled>Like last photo</button>
+          <span class="spacer"></span>
+          <button id="edit-reset" class="quiet">Reset</button>
+          <button id="edit-modal-close" class="quiet" title="Esc" data-icon="close" aria-label="Close"></button>
         </div>
-        <!-- Presets sit above the tabs: one carries parts from any of them. While
-             the one just applied is still as it landed, its chip says so and
+        <!-- While the preset just applied is still as it landed, this says so and
              takes an Amount or a Remove. -->
-        <div class="preset-bar">
-          <button type="button" id="preset-open" data-icon="look" aria-haspopup="dialog"
-                  aria-expanded="false">Presets</button>
-          <button type="button" id="edit-like-last" data-icon="look" disabled>Like last photo</button>
-          <div class="preset-live hidden" id="preset-live">
-            <span class="preset-live-name" id="preset-live-name"></span>
-            <input type="range" id="preset-amount" min="0" max="200" step="1" value="100"
-                   aria-label="How much of the preset" />
-            <span class="look-val" id="preset-amount-val">100</span>
-            <button type="button" id="preset-remove" class="quiet"
-                    title="Back to the edit before this preset">Remove</button>
-          </div>
-          <div class="preset-panel hidden" id="preset-panel" role="dialog" aria-label="Presets">
-            <button type="button" id="preset-new" data-icon="plus">Save this edit as a preset…</button>
-            <div class="preset-list" id="preset-list"></div>
-            <p class="mask-help" id="preset-list-help">Click to apply. Clicking another one
-              replaces it while it is as it landed; <kbd>Shift</kbd>-click lays one over
-              the other. Hover to see it on the photo. The looks below your own come with
-              the app.</p>
-          </div>
+        <div class="preset-live hidden" id="preset-live">
+          <span class="preset-live-name" id="preset-live-name"></span>
+          <input type="range" id="preset-amount" min="0" max="200" step="1" value="100"
+                 aria-label="How much of the preset" />
+          <span class="look-val" id="preset-amount-val">100</span>
+          <button type="button" id="preset-remove" class="quiet"
+                  title="Back to the edit before this preset">Remove</button>
         </div>
-        <p class="preset-note hidden" id="preset-note"></p>
-        <nav class="edit-tabs" role="tablist" aria-label="Editor tools">
-          <button type="button" role="tab" id="edit-tabbtn-adjust" data-edit-tab="adjust" aria-controls="edit-tab-adjust"
-                  title="Light, colour, detail and looks, for the whole photo or one layer of it"><span class="edit-tab-icon" data-icon="sliders"></span><span class="edit-tab-label">Adjust</span><span class="edit-tab-badge" data-tab-badge="adjust"></span></button>
-          <button type="button" role="tab" id="edit-tabbtn-retouch" data-edit-tab="retouch" aria-controls="edit-tab-retouch"
-                  title="Heal, red eye and portrait"><span class="edit-tab-icon" data-icon="heal"></span><span class="edit-tab-label">Retouch</span><span class="edit-tab-badge" data-tab-badge="retouch"></span></button>
-          <button type="button" role="tab" id="edit-tabbtn-geometry" data-edit-tab="geometry" aria-controls="edit-tab-geometry"
-                  title="Crop, straighten, lens and perspective"><span class="edit-tab-icon" data-icon="crop"></span><span class="edit-tab-label">Geometry</span><span class="edit-tab-badge" data-tab-badge="geometry"></span></button>
-          <button type="button" role="tab" id="edit-tabbtn-output" data-edit-tab="output" aria-controls="edit-tab-output"
-                  title="Watermark and saved versions"><span class="edit-tab-icon" data-icon="download"></span><span class="edit-tab-label">Output</span><span class="edit-tab-badge" data-tab-badge="output"></span></button>
-        </nav>
+        <p class="note preset-note hidden" id="preset-note"></p>
         <div class="edit-controls">
           <!-- One tab at a time: adjusting (the whole photo or a layer of it),
                then what is done to the photo itself, retouching and geometry,
@@ -1308,169 +1239,145 @@
             <!-- Where first, then what: the whole photo or one layer, and under it
                  the sliders of whichever is picked. A layer has the sections a layer
                  can carry; the rest belong to the whole photo and hide meanwhile. -->
-              <div class="mask-panel">
-                <div class="mask-head">
-                  <span class="mask-head-title">Applies to</span>
-                  <label class="mask-show" title="Tint the affected area red (\)">
-                    <input type="checkbox" id="mask-show" /> show mask (red)
-                  </label>
+            <div class="mask-panel">
+              <div class="mask-list" id="mask-list"></div>
+              <div class="mask-foot">
+                <button type="button" class="mask-new quiet" id="mask-new" data-icon="plus">New layer</button>
+                <span class="spacer"></span>
+                <label class="check mask-show" title="Tint the affected area red (\)">
+                  <input type="checkbox" id="mask-show" /> Show mask</label>
+                <button class="help-btn" type="button" data-help="layers" aria-label="How layers work">?</button>
+              </div>
+              <div class="mask-detail hidden" id="mask-detail">
+                <label class="mask-name-row">
+                  <span class="look-name">Name</span>
+                  <input type="text" id="mask-name" maxlength="40" />
+                </label>
+                <div class="mask-parts" id="mask-parts"></div>
+                <details class="mask-part-add" id="mask-part-add" open>
+                  <summary><span id="mask-part-add-label">Add a shape</span></summary>
+                  <select id="mask-part-op" title="How the new shape meets the ones above it" aria-label="How the new shape meets the ones above it">
+                    <option value="add">Add to the shapes above</option>
+                    <option value="subtract">Subtract from them</option>
+                    <option value="intersect">Keep only where both are</option>
+                  </select>
+                  <div class="mask-shapes">
+                    <button class="mask-add-btn" data-add-part="object" data-icon="object">Object</button>
+                    <button class="mask-add-btn" data-add-part="depth" data-icon="depth">Depth</button>
+                    <button class="mask-add-btn" data-add-part="range" data-icon="palette"
+                            title="Select by tone rather than by shape">Range</button>
+                    <button class="mask-add-btn" data-add-part="radial" data-icon="radial">Radial</button>
+                    <button class="mask-add-btn" data-add-part="linear" data-icon="gradient">Gradient</button>
+                    <button class="mask-add-btn" data-add-part="brush" data-icon="brush">Brush</button>
+                    <button class="mask-add-btn" data-add-part="auto" data-group="subject"
+                            title="Everything that is not background">Subject</button>
+                    <button class="mask-add-btn" data-add-part="auto" data-group="background"
+                            title="Everything behind the subject">Background</button>
+                    <button class="mask-add-btn" data-add-part="auto" data-group="skin"
+                            title="Face and body skin">Skin</button>
+                    <button class="mask-add-btn" data-add-part="auto" data-group="face"
+                            title="Face skin only">Face</button>
+                    <button class="mask-add-btn" data-add-part="auto" data-group="hair">Hair</button>
+                    <button class="mask-add-btn" data-add-part="auto" data-group="clothes">Clothes</button>
+                  </div>
+                </details>
+                <!-- What belongs to the shape picked above. -->
+                <div id="mask-range-tools" class="hidden">
+                  <div class="mask-range-fields" id="mask-range-fields"></div>
+                  <p class="note" id="mask-range-note">Measured on the photo before its edit, so
+                    it is the same at every zoom and does not chase the exposure you
+                    set through it. To narrow a layer to some tones, add a Range that
+                    intersects it.</p>
                 </div>
-                <div class="mask-list" id="mask-list"></div>
-                <button type="button" class="mask-new" id="mask-new" data-icon="plus">New layer</button>
-                <p class="mask-help">Drag the handles on the photo to reshape · Shift constrains ·
-                  <kbd>\</kbd> show mask · <kbd>Del</kbd> remove the selected shape</p>
-                <div class="mask-detail hidden" id="mask-detail">
-                  <label class="mask-name-row">
-                    <span class="mask-name-label">Name</span>
-                    <input type="text" id="mask-name" maxlength="40" />
-                  </label>
-                  <div class="mask-add">
-                    <span class="mask-add-label">Shapes</span>
-                    <div class="mask-parts" id="mask-parts"></div>
+                <div id="mask-object-tools" class="hidden">
+                  <div class="tool-row">
+                    <button type="button" id="mask-object-add" class="active" title="A click selects more">Add</button>
+                    <button type="button" id="mask-object-take" title="A click takes away; or hold Alt while clicking">Take away</button>
+                    <button type="button" id="mask-object-clear" class="quiet" title="Forget every click and the box">Start over</button>
                   </div>
-                  <div class="mask-add" id="mask-part-add">
-                    <div class="mask-part-add-head">
-                      <span class="mask-add-label" id="mask-part-add-label">Add shape</span>
-                      <select id="mask-part-op" title="How the new shape meets the ones above it">
-                        <option value="add">Add</option>
-                        <option value="subtract">Subtract</option>
-                        <option value="intersect">Intersect</option>
-                      </select>
-                    </div>
-                    <div class="mask-part-add-row">
-                      <button class="mask-add-btn" data-add-part="object" data-icon="object">Object</button>
-                      <button class="mask-add-btn" data-add-part="depth" data-icon="depth">Depth</button>
-                      <button class="mask-add-btn" data-add-part="radial" data-icon="radial">Radial</button>
-                      <button class="mask-add-btn" data-add-part="linear" data-icon="gradient">Gradient</button>
-                      <button class="mask-add-btn" data-add-part="brush" data-icon="brush">Brush</button>
-                      <button class="mask-add-btn" data-add-part="range" data-icon="palette"
-                              title="Select by tone rather than by shape">Range</button>
-                    </div>
-                    <div class="mask-part-add-row mask-part-add-auto">
-                      <button class="mask-add-btn" data-add-part="auto" data-group="subject"
-                              title="Everything that is not background">Subject</button>
-                      <button class="mask-add-btn" data-add-part="auto" data-group="background"
-                              title="Everything behind the subject">Background</button>
-                      <button class="mask-add-btn" data-add-part="auto" data-group="skin"
-                              title="Face and body skin">Skin</button>
-                      <button class="mask-add-btn" data-add-part="auto" data-group="face"
-                              title="Face skin only">Face</button>
-                      <button class="mask-add-btn" data-add-part="auto" data-group="hair">Hair</button>
-                      <button class="mask-add-btn" data-add-part="auto" data-group="clothes">Clothes</button>
-                    </div>
+                  <p class="note">Click the thing, or drag a box round it. If too much
+                    or too little is selected, click again there.</p>
+                </div>
+                <div id="mask-depth-tools" class="hidden">
+                  <canvas id="mask-depth-strip" title="How much of the photo is how far away. Drag the ends."></canvas>
+                  <div class="mask-depth-ends"><span>Near</span><span>Far</span></div>
+                  <div id="mask-depth-fields"></div>
+                  <div class="tool-row">
+                    <button type="button" id="mask-depth-pick" data-icon="pipette"
+                            title="Click something in the photo: the range goes round its distance">Pick on the photo</button>
                   </div>
-                  <div class="mask-detail-bar">
-                    <button id="mask-invert" title="Select the inside or the outside of the selected shape">Affect: inside</button>
-                    <button id="mask-duplicate">Duplicate</button>
-                    <button id="mask-delete" data-icon="trash">Delete</button>
+                </div>
+                <div id="mask-auto-tools" class="hidden">
+                  <div class="tool-row wrap" id="mask-auto-groups" role="group" aria-label="What this shape selects"></div>
+                </div>
+                <div id="mask-brush-tools" class="hidden">
+                  <label class="look-row"><span class="look-name">Brush size</span>
+                    <input type="range" id="mask-brush-size" min="5" max="300" step="1" />
+                    <span class="look-val" id="mask-brush-size-val"></span></label>
+                  <div class="tool-row">
+                    <button id="mask-brush-paint" class="active">Paint</button>
+                    <button id="mask-brush-erase" title="Or hold Alt while painting">Erase</button>
+                    <button id="mask-brush-undo" class="quiet" data-icon="undo" title="Remove the last stroke">Undo stroke</button>
                   </div>
-                  <label class="look-row" id="mask-feather-row"><span class="look-name">Feather</span>
-                    <input type="range" id="mask-feather" min="0" max="100" step="0.1" data-coarse="1" data-fine="0.1" />
-                    <span class="look-val" id="mask-feather-val"></span></label>
-                  <label class="look-row"><span class="look-name">Amount</span>
-                    <input type="range" id="mask-amount" min="0" max="100" step="0.1" data-coarse="1" data-fine="0.1" />
-                    <span class="look-val" id="mask-amount-val"></span></label>
-                  <div id="mask-range-tools" class="hidden">
-                    <div class="mask-range-fields" id="mask-range-fields"></div>
-                    <p class="mask-help" id="mask-range-note">Measured on the whole,
-                      ungraded frame, so the selection is the same at every zoom and
-                      does not chase the exposure you set through it. To narrow a
-                      layer to some tones, add a Range that intersects it.</p>
-                  </div>
-                  <div id="mask-object-tools" class="hidden">
-                    <div class="mask-detail-bar">
-                      <button type="button" id="mask-object-add" class="active" title="A click selects more">Add</button>
-                      <button type="button" id="mask-object-take" title="A click takes away; or hold Alt while clicking">Take away</button>
-                      <button type="button" id="mask-object-clear" title="Forget every click and the box">Start over</button>
-                    </div>
-                    <p class="mask-help">Click the thing, or drag a box round it. If too much
-                      or too little is selected, click again there.</p>
-                  </div>
-                  <div id="mask-depth-tools" class="hidden">
-                    <canvas id="mask-depth-strip" title="How much of the photo is how far away. Drag the ends."></canvas>
-                    <div class="mask-depth-ends"><span>Near</span><span>Far</span></div>
-                    <div id="mask-depth-fields"></div>
-                    <div class="mask-detail-bar">
-                      <button type="button" id="mask-depth-pick" data-icon="pipette"
-                              title="Click something in the photo: the range goes round its distance">Pick on the photo</button>
-                    </div>
-                  </div>
-                  <div id="mask-auto-tools" class="hidden">
-                    <span class="mask-add-label">This shape selects</span>
-                    <div class="mask-auto-groups" id="mask-auto-groups"></div>
-                    <p class="mask-help">Nothing to drag: what this selects is a
-                      segmentation of the photo. Feather softens its edge.</p>
-                  </div>
-                  <div id="mask-brush-tools" class="hidden">
-                    <label class="look-row"><span class="look-name">Brush size</span>
-                      <input type="range" id="mask-brush-size" min="5" max="300" step="1" />
-                      <span class="look-val" id="mask-brush-size-val"></span></label>
-                    <div class="mask-detail-bar">
-                      <button id="mask-brush-paint" class="active">Paint</button>
-                      <button id="mask-brush-erase" title="Or hold Alt while painting">Erase</button>
-                      <button id="mask-brush-undo" data-icon="undo" title="Remove the last stroke">Undo stroke</button>
-                    </div>
-                  </div>
+                </div>
+                <p class="note hidden" id="mask-handles-note">Drag the handles on the photo to reshape it; Shift keeps its proportions.</p>
+                <label class="look-row" id="mask-feather-row"><span class="look-name">Feather</span>
+                  <input type="range" id="mask-feather" min="0" max="100" step="0.1" data-coarse="1" data-fine="0.1" />
+                  <span class="look-val" id="mask-feather-val"></span></label>
+                <label class="look-row"><span class="look-name">Amount</span>
+                  <input type="range" id="mask-amount" min="0" max="100" step="0.1" data-coarse="1" data-fine="0.1" />
+                  <span class="look-val" id="mask-amount-val"></span></label>
+                <div class="tool-row">
+                  <button id="mask-invert" title="Select the inside or the outside of the selected shape">Affect: inside</button>
+                  <span class="spacer"></span>
+                  <button id="mask-duplicate" class="quiet">Duplicate</button>
+                  <button id="mask-delete" class="quiet danger">Delete</button>
                 </div>
               </div>
+            </div>
             <div class="mask-context hidden" id="mask-context"></div>
             <details class="edit-group" id="edit-light-group" open>
               <summary>Light</summary>
               <div class="edit-group-body" data-group="light"></div>
             </details>
             <details class="edit-group" id="edit-color-group" open>
-              <summary>Color</summary>
-              <div class="wb-row">
+              <summary>Colour</summary>
+              <div class="tool-row wb-row">
                 <button id="wb-pick" data-icon="pipette">White balance</button>
-                <button id="wb-reset">Neutral</button>
+                <button id="wb-reset" class="quiet">Neutral</button>
               </div>
               <div class="edit-group-body" data-group="color"></div>
             </details>
             <details class="edit-group" id="edit-curve-group">
               <summary>Tone curve <span id="curve-summary-state"></span></summary>
-              <div class="curve-channels" id="curve-channels"></div>
-              <div class="edit-curve-wrap">
-                <canvas id="edit-curve" width="256" height="256"></canvas>
+              <div class="edit-group-body">
+                <div class="curve-channels" id="curve-channels"></div>
+                <div class="edit-curve-wrap">
+                  <canvas id="edit-curve" width="256" height="256"></canvas>
+                </div>
+                <button id="edit-curve-reset" class="quiet reset">Reset curve</button>
               </div>
-              <button id="edit-curve-reset" class="linkish">Reset curve</button>
             </details>
             <details class="edit-group" id="edit-hsl-group">
-              <summary>Color Mixer <span id="hsl-summary-state"></span></summary>
+              <summary>Colour mixer <span id="hsl-summary-state"></span><button class="help-btn" type="button" data-help="mixer" aria-label="How the Colour mixer works">?</button></summary>
               <div class="edit-group-body">
-                <p class="hsl-note">
-                  Eight hue bands, blended into each other rather than windowed, so
-                  there is no seam between orange and yellow. Near-greys are left
-                  alone: their hue is numerical noise, and pushing it would speckle
-                  a flat wall.
-                </p>
                 <div class="hsl-bands" id="hsl-bands"></div>
                 <div class="hsl-fields" id="hsl-fields"></div>
-                <button class="hsl-reset" id="hsl-reset" type="button">Reset band</button>
+                <button class="quiet reset" id="hsl-reset" type="button">Reset band</button>
                 <div class="hsl-points">
                   <div class="hsl-points-head">
-                    <span class="hsl-points-title">Picked colours</span>
-                    <button type="button" id="point-pick">Pick a colour</button>
+                    <h4>Picked colours <button class="help-btn" type="button" data-help="picked" aria-label="What a picked colour is">?</button></h4>
+                    <button type="button" id="point-pick" data-icon="pipette">Pick a colour</button>
                   </div>
-                  <p class="hsl-note">
-                    One colour off the photo rather than a slice of the circle: a
-                    clear blue can take the sky and leave a grey-blue cloud. What it
-                    catches is read off the photo as shot, so a white balance moved
-                    later leaves it be. Each works on what the ones before it made.
-                  </p>
                   <div class="hsl-bands" id="point-list"></div>
                   <div class="hsl-fields" id="point-fields"></div>
-                  <button class="hsl-reset" id="point-remove" type="button">Remove colour</button>
+                  <button class="quiet reset" id="point-remove" type="button">Remove colour</button>
                 </div>
               </div>
             </details>
             <details class="edit-group" id="edit-grade-group">
-              <summary>Color Grading <span id="grade-summary-state"></span></summary>
+              <summary>Colour grading <span id="grade-summary-state"></span><button class="help-btn" type="button" data-help="grading" aria-label="How Colour grading works">?</button></summary>
               <div class="edit-group-body">
-                <p class="hsl-note">
-                  A hue and a strength per tonal region. The hue is an angle on
-                  the wheel, so you can type it: click its number. Adding colour
-                  never moves brightness.
-                </p>
                 <div class="grade-zones" id="grade-zones"></div>
                 <div class="grade-tool">
                   <div class="grade-wheel" id="grade-wheel"></div>
@@ -1481,11 +1388,11 @@
                 </div>
                 <div class="grade-fields" id="grade-fields"></div>
                 <div class="grade-globals" id="grade-globals"></div>
-                <button class="hsl-reset" id="grade-reset" type="button">Reset zone</button>
+                <button class="quiet reset" id="grade-reset" type="button">Reset zone</button>
               </div>
             </details>
             <details class="edit-group" id="edit-detail-group">
-              <summary>Detail &amp; Effects</summary>
+              <summary>Detail &amp; effects</summary>
               <div class="edit-group-body" data-group="detail"></div>
             </details>
             <details class="edit-group" id="edit-creative-group">
@@ -1493,55 +1400,41 @@
               <div class="edit-group-body" data-group="creative"></div>
             </details>
             <details class="edit-group" id="edit-look-group">
-              <summary>Look <span id="look-summary-state"></span></summary>
+              <summary>Look <span id="look-summary-state"></span><button class="help-btn" type="button" data-help="look" aria-label="What a look is">?</button></summary>
               <div class="edit-group-body">
-                <p class="hsl-note">
-                  A colour lookup table under every slider, the way a profile sits
-                  under Lightroom's: import a <code>.cube</code>, or match this
-                  photo's colours to another frame of the same scene, such as one
-                  from a second camera. Whole photo only.
-                </p>
                 <div class="look-pick-row">
                   <select id="look-select" aria-label="Look"></select>
-                  <button id="look-delete" type="button" data-icon="trash"
+                  <button id="look-delete" class="quiet" type="button" data-icon="trash"
                           title="Remove this look from the library" aria-label="Remove this look from the library"></button>
                 </div>
                 <label class="look-row"><span class="look-name">Amount</span>
                   <input type="range" id="look-amount" min="0" max="100" step="0.1" data-coarse="1" data-fine="0.1" />
                   <span class="look-val" id="look-amount-val"></span></label>
-                <div class="look-actions">
+                <div class="tool-row">
                   <button id="look-import" type="button">Import .cube…</button>
                   <button id="look-match" type="button">Match colours to…</button>
                 </div>
                 <input type="file" id="look-file" accept=".cube,.CUBE" hidden />
                 <div id="look-match-picker" class="hidden">
-                  <p class="hsl-note">
+                  <p class="note">
                     Pick the frame to match. It is taken as you edited it; this photo
                     is taken as shot, and your sliders here then apply on top. Works
                     best on the same subject under the same light.
                   </p>
                   <div id="look-match-thumbs"></div>
                 </div>
-                <p class="hsl-note" id="look-status"></p>
+                <p class="note" id="look-status"></p>
               </div>
             </details>
             <details class="edit-group" id="edit-film-group">
-              <summary>Film <span id="film-summary-state"></span></summary>
+              <summary>Film <span id="film-summary-state"></span><button class="help-btn" type="button" data-help="film" aria-label="How film is emulated">?</button></summary>
               <div class="edit-group-body">
-                <label class="film-enable">
+                <label class="check film-enable">
                   <input type="checkbox" id="film-enabled" />
                   <span>Emulate film</span>
                 </label>
-                <p class="film-note">
-                  A response curve applied to log exposure, a dye-crosstalk matrix
-                  in density space, highlight scatter that bleeds warm, and grain
-                  in three crystal sizes, fixed against the frame rather than the
-                  render, that can keep off skin.
-                </p>
                 <div class="film-stocks" id="film-stocks"></div>
-                <p class="film-note film-emulsions-note">From film datasheets: each as a
-                  soft scan, or as a print on paper (punchier, and darker photos go darker).
-                  The curve and colour sliders start at zero on a stock and add to it.</p>
+                <h4>From film datasheets</h4>
                 <div class="film-stocks" id="film-emulsions"></div>
                 <div class="film-fields" id="film-fields"></div>
               </div>
@@ -1549,59 +1442,46 @@
           </div>
           <div class="edit-tab" id="edit-tab-retouch" role="tabpanel" aria-labelledby="edit-tabbtn-retouch" data-tab="retouch" hidden>
             <details class="edit-group" id="edit-repair-group" open>
-              <summary>Heal &amp; red eye <span id="repair-summary-state"></span></summary>
+              <summary>Heal &amp; red eye <span id="repair-summary-state"></span><button class="help-btn" type="button" data-help="heal" aria-label="Which healing tool to use">?</button></summary>
               <div class="edit-group-body">
                 <div class="repair-tools">
                   <button type="button" data-repair-tool="spot" title="Click a dust spot or a blemish">Spot</button>
                   <button type="button" data-repair-tool="heal" title="Paint over something to fill it in from around it">Heal</button>
+                  <button type="button" data-repair-tool="clone" title="Alt-click where to copy from, then paint">Clone</button>
                   <button type="button" data-repair-tool="fill" title="Paint over something and a model draws what belongs there: skin with its pores, a jaw line carried through">AI fill</button>
                   <button type="button" data-repair-tool="gen" title="Generative fill: a diffusion model for larger regions where AI fill runs out (an eye bag, crow&apos;s feet, glasses across skin). About 20 seconds a stroke; an opt-in download">Generative</button>
-                  <button type="button" data-repair-tool="clone" title="Alt-click where to copy from, then paint">Clone</button>
                 </div>
-                <label class="mask-show repair-show" title="Outline every spot, heal, clone and eye fix on the photo (Shift+\)">
-                  <input type="checkbox" id="repair-show" checked /> show marks
-                </label>
                 <label class="look-row"><span class="look-name">Size</span>
                   <input type="range" id="repair-size" min="1" max="150" step="1" />
                   <span class="look-val" id="repair-size-val"></span></label>
-                <p class="hsl-note">
-                  Spot and Heal copy grain from a matching place nearby (the dashed
-                  mark) and blend it into the edges: right for dust, spots, a stray
-                  hair or a wire against the sky, but a mixed texture like skin,
-                  fabric, grass or hair may not match. AI fill draws that texture instead (a
-                  28 MB MIT-licensed model), and Generative redraws larger
-                  regions with a diffusion model (1.9 GB, opt-in); Clone copies
-                  real texture from a place you choose. Runs before every other
-                  adjustment.
-                </p>
+                <label class="check repair-show" title="Outline every spot, heal, clone and eye fix on the photo (Shift+\)">
+                  <input type="checkbox" id="repair-show" checked /> Show marks on the photo
+                </label>
                 <div class="repair-list" id="repair-list"></div>
-                <div class="repair-sub">Red eye</div>
-                <div class="repair-tools">
+                <h4>Red eye</h4>
+                <div class="tool-row">
                   <button type="button" id="redeye-auto" title="Find people's red eyes automatically">Find red eyes</button>
                   <button type="button" data-repair-tool="redeye" title="Drag from the pupil's centre to the edge of the iris">Fix an eye</button>
                   <button type="button" data-repair-tool="peteye" title="Drag from the centre of a pet's eye to the edge of the glow">Pet eye</button>
                 </div>
                 <div class="repair-list" id="redeye-list"></div>
-                <p class="hsl-note" id="repair-status"></p>
+                <p class="note" id="repair-status"></p>
               </div>
             </details>
             <details class="edit-group" id="edit-portrait-group">
-              <summary>Portrait <span id="portrait-summary-state"></span></summary>
+              <summary>Portrait <span id="portrait-summary-state"></span><button class="help-btn" type="button" data-help="portrait" aria-label="How portrait settings work">?</button></summary>
               <div class="edit-group-body">
-                <p class="hsl-note">
-                  Applied to every face found, and sized to each, so a headshot and
-                  a group photo get the same look. A face can have settings of its own.
-                </p>
-                <label class="mask-show portrait-show" title="Outline the faces found on the photo (Shift+\)">
-                  <input type="checkbox" id="portrait-show" checked /> show faces
-                </label>
+                <p class="note" id="portrait-faces"></p>
                 <div class="portrait-target" id="portrait-target" role="group" aria-label="Which faces the sliders set"></div>
                 <div class="portrait-target-row">
-                  <p class="hsl-note" id="portrait-target-note"></p>
+                  <p class="note" id="portrait-target-note"></p>
                   <button type="button" id="portrait-target-reset" class="quiet hidden"
                           title="Take this face's own settings away, so it follows All faces again">Same as all faces</button>
                 </div>
-                <span class="edit-subhead">Skin</span>
+                <label class="check portrait-show" title="Outline the faces found on the photo (Shift+\)">
+                  <input type="checkbox" id="portrait-show" checked /> Show faces on the photo
+                </label>
+                <details class="edit-sub" id="edit-portrait-skin" open><summary>Skin</summary>
                 <label class="look-row" title="Keeps the skin natural when the photo is warmed, graded or given a look: a little of the change goes through, an orange or yellow cast is held back, and the brightness is the photo&apos;s. Hands and arms go with the faces">
                   <span class="look-name">Skin tone</span>
                   <input type="range" id="portrait-skin_tone" min="0" max="100" step="0.1" data-coarse="1" data-fine="0.1" data-zero />
@@ -1622,17 +1502,18 @@
                   <span class="look-name">Neck lines</span>
                   <input type="range" id="portrait-neck" min="0" max="100" step="0.1" data-coarse="1" data-fine="0.1" data-zero />
                   <span class="look-val" id="portrait-neck-val"></span></label>
-                <div class="portrait-blemish-row">
+                <div class="tool-row portrait-blemish-row">
                   <button type="button" id="portrait-blemishes"
                           title="Find spots and blemishes and heal them; each one lands in Heal &amp; red eye">Remove blemishes</button>
-                  <label title="Heal each one with AI fill, which keeps the skin&apos;s pores, rather than filling it in from its edges">
+                  <label class="check" title="Heal each one with AI fill, which keeps the skin&apos;s pores, rather than filling it in from its edges">
                     <input type="checkbox" id="portrait-blemish-ai" checked /> with AI fill</label>
                 </div>
-                <span class="edit-subhead">Eyes &amp; teeth</span>
-                <div class="open-eyes-row">
+                </details>
+                <details class="edit-sub" id="edit-portrait-eyes" open><summary>Eyes and teeth</summary>
+                <div class="tool-row open-eyes-row">
                   <button type="button" id="open-eyes"
                           title="Somebody blinked? Give them their own eyes from another photo where they are open">Open eyes…</button>
-                  <p class="hsl-note" id="open-eyes-note" role="status"></p>
+                  <p class="note" id="open-eyes-note" role="status"></p>
                 </div>
                 <div class="open-eyes-strip hidden" id="open-eyes-strip" role="group" aria-label="Where to take the eyes from"></div>
                 <label class="look-row" title="Takes the yellow out of the teeth and brightens them; lips and gums are left alone">
@@ -1643,7 +1524,8 @@
                   <span class="look-name">Whiten eyes</span>
                   <input type="range" id="portrait-eyes" min="0" max="100" step="0.1" data-coarse="1" data-fine="0.1" data-zero />
                   <span class="look-val" id="portrait-eyes-val"></span></label>
-                <span class="edit-subhead">Hair &amp; clothes</span>
+                </details>
+                <details class="edit-sub" id="edit-portrait-hair" open><summary>Hair and clothes</summary>
                 <label class="look-row" title="Takes single hairs standing off the head out of the background. Locks stay, and so does hair over skin or clothes">
                   <span class="look-name">Stray hair</span>
                   <input type="range" id="portrait-stray_hair" min="0" max="100" step="0.1" data-coarse="1" data-fine="0.1" data-zero />
@@ -1652,11 +1534,8 @@
                   <span class="look-name">Clothes wrinkles</span>
                   <input type="range" id="portrait-clothes" min="0" max="100" step="0.1" data-coarse="1" data-fine="0.1" data-zero />
                   <span class="look-val" id="portrait-clothes-val"></span></label>
-                <span class="edit-subhead">Face shape</span>
-                <p class="hsl-note">
-                  A warp of the face&apos;s own landmarks: nothing is painted in, and
-                  the background beside a moved jaw stretches with it.
-                </p>
+                </details>
+                <details class="edit-sub" id="edit-portrait-face"><summary>Face shape <button class="help-btn" type="button" data-help="face-shape" aria-label="How a face is reshaped">?</button></summary>
                 <label class="look-row" title="+ enlarges the eyes, − makes them smaller">
                   <span class="look-name">Eye size</span>
                   <input type="range" id="portrait-eye_size" min="-100" max="100" step="0.1" data-coarse="1" data-fine="0.1" data-zero />
@@ -1681,11 +1560,8 @@
                   <span class="look-name">Mouth width</span>
                   <input type="range" id="portrait-mouth_width" min="-100" max="100" step="0.1" data-coarse="1" data-fine="0.1" data-zero />
                   <span class="look-val" id="portrait-mouth_width-val"></span></label>
-                <span class="edit-subhead">Body shape</span>
-                <p class="hsl-note">
-                  Moves the body under each face by its joints. What is close
-                  behind it stretches with it, so a straight line there can bend.
-                </p>
+                </details>
+                <details class="edit-sub" id="edit-portrait-body"><summary>Body shape <button class="help-btn" type="button" data-help="body-shape" aria-label="How a body is reshaped">?</button></summary>
                 <label class="look-row" title="− makes the whole body slimmer, + broader; the head stays as it is">
                   <span class="look-name">Body width</span>
                   <input type="range" id="portrait-body_width" min="-100" max="100" step="0.1" data-coarse="1" data-fine="0.1" data-zero />
@@ -1714,19 +1590,21 @@
                   <span class="look-name">Head size</span>
                   <input type="range" id="portrait-head_size" min="-100" max="100" step="0.1" data-coarse="1" data-fine="0.1" data-zero />
                   <span class="look-val" id="portrait-head_size-val"></span></label>
-                <p class="hsl-note" id="portrait-faces"></p>
+                </details>
               </div>
             </details>
           </div>
           <div class="edit-tab" id="edit-tab-geometry" role="tabpanel" aria-labelledby="edit-tabbtn-geometry" data-tab="geometry" hidden>
             <details class="edit-group" id="edit-crop-group" open>
-              <summary>Crop &amp; Straighten</summary>
+              <summary>Crop &amp; straighten</summary>
               <div class="edit-group-body">
-                <div class="crop-row">
+                <div class="tool-row">
                   <button id="crop-tool" class="crop-arm" data-icon="crop">Crop</button>
-                  <button id="crop-reset">Reset</button>
+                  <span class="crop-size" id="crop-size"></span>
+                  <span class="spacer"></span>
+                  <button id="crop-reset" class="quiet">Reset</button>
                 </div>
-                <div class="crop-aspects" id="crop-aspects">
+                <div class="crop-aspects" id="crop-aspects" role="group" aria-label="Shape">
                   <button data-aspect="free" class="active">Free</button>
                   <button data-aspect="orig">Original</button>
                   <button data-aspect="1:1">1:1</button>
@@ -1741,18 +1619,12 @@
                   <input type="range" id="crop-tilt" min="-45" max="45" step="0.1" />
                   <span class="look-val" id="crop-tilt-val"></span>
                 </label>
-                <div class="crop-size" id="crop-size"></div>
               </div>
             </details>
-            <details class="edit-group" id="edit-optics-group">
-              <summary>Lens &amp; perspective <span id="optics-summary-state"></span></summary>
+            <details class="edit-group" id="edit-optics-group" open>
+              <summary>Lens &amp; perspective <span id="optics-summary-state"></span><button class="help-btn" type="button" data-help="lens" aria-label="What lens and perspective do">?</button></summary>
               <div class="edit-group-body">
-                <p class="hsl-note">
-                  Corrections for what the lens and the camera angle did, applied
-                  before everything else. Masks and repairs are placed on the
-                  corrected picture, so set these first.
-                </p>
-                <div class="optics-sub">Upright</div>
+                <h4>Upright</h4>
                 <div class="optics-upright" id="optics-upright">
                   <button type="button" data-upright="level" title="Level the horizon (sets Straighten)">Level</button>
                   <button type="button" data-upright="vertical" title="Level, then make leaning verticals vertical">Vertical</button>
@@ -1760,59 +1632,66 @@
                   <button type="button" data-upright="auto" title="Full, held back so the result does not look staged">Auto</button>
                 </div>
                 <div id="optics-transform-fields"></div>
-                <div class="optics-sub">Lens</div>
-                <label class="optics-check hidden" id="lens-profile-row"
+                <h4>Lens</h4>
+                <label class="check optics-check hidden" id="lens-profile-row"
                        title="Undo what the lens did, as the camera does for its own JPEG, with the numbers it wrote into the RAW">
                   <input type="checkbox" id="lens-profile" />
                   <span>Correct as the camera does<small id="lens-profile-does"></small></span>
                 </label>
-                <label class="optics-check" title="Estimate the colour fringing from the photo itself">
+                <label class="check optics-check" title="Estimate the colour fringing from the photo itself">
                   <input type="checkbox" id="lens-ca-auto" /> Remove colour fringing automatically
                 </label>
                 <div id="optics-lens-fields"></div>
-                <div class="optics-upright">
+                <div class="tool-row">
                   <button type="button" id="lens-vignette-auto"
                           title="Measure how much darker the corners are in this photo, and set Vignetting and Midpoint to undo it">Remove vignetting</button>
+                  <span class="spacer"></span>
+                  <button class="quiet" id="optics-reset" type="button">Reset</button>
                 </div>
-                <button class="hsl-reset" id="optics-reset" type="button">Reset lens &amp; perspective</button>
-                <p class="hsl-note" id="optics-status"></p>
+                <p class="note" id="optics-status"></p>
               </div>
             </details>
           </div>
           <div class="edit-tab" id="edit-tab-output" role="tabpanel" aria-labelledby="edit-tabbtn-output" data-tab="output" hidden>
+            <details class="edit-group" id="edit-slots-group" open>
+              <summary>Slots <span id="slot-summary-state"></span><button class="help-btn" type="button" data-help="slots" aria-label="What slots are for">?</button></summary>
+              <div class="edit-group-body">
+                <div class="slot-list" id="edit-slots"></div>
+              </div>
+            </details>
             <details class="edit-group" id="edit-wm-group" open>
               <summary>Watermark <span id="wm-summary-state"></span></summary>
-              <div class="wm-body">
-                <label class="wm-toggle">
+              <div class="edit-group-body wm-body">
+                <label class="check wm-toggle">
                   <input type="checkbox" id="wm-enabled" /> Stamp this photo
                 </label>
                 <div class="wm-row">
-                  <span class="wm-label">Style</span>
-                  <div class="wm-seg" id="wm-style"></div>
+                  <span class="look-name">Style</span>
+                  <div class="seg wm-seg" id="wm-style"></div>
                 </div>
                 <div class="wm-row">
-                  <span class="wm-label">Position</span>
-                  <div class="wm-seg wm-pos" id="wm-position"></div>
+                  <span class="look-name">Position</span>
+                  <div class="seg wm-seg wm-pos" id="wm-position"></div>
                 </div>
                 <label class="wm-row">
-                  <span class="wm-label">Name</span>
+                  <span class="look-name">Name</span>
                   <input type="text" id="wm-name" placeholder="your name" />
                 </label>
                 <label class="wm-row">
-                  <span class="wm-label">Camera</span>
+                  <span class="look-name">Camera</span>
                   <input type="text" id="wm-camera" list="wm-camera-list"
-                         placeholder="auto from EXIF" />
+                         placeholder="from the photo" />
                   <datalist id="wm-camera-list"></datalist>
                 </label>
-                <p class="wm-detected" id="wm-detected"></p>
+                <p class="note wm-detected" id="wm-detected"></p>
                 <div class="wm-lines">
-                  <label class="wm-row"><span class="wm-label">Line 1</span>
+                  <label class="wm-row"><span class="look-name">Line 1</span>
                     <input type="text" id="wm-line1" data-wm-line /></label>
-                  <label class="wm-row"><span class="wm-label">Line 2</span>
+                  <label class="wm-row"><span class="look-name">Line 2</span>
                     <input type="text" id="wm-line2" data-wm-line /></label>
-                  <label class="wm-row"><span class="wm-label">Line 3</span>
+                  <label class="wm-row"><span class="look-name">Line 3</span>
                     <input type="text" id="wm-line3" data-wm-line /></label>
-                  <div class="wm-tokens" id="wm-tokens"></div>
+                  <div class="tokens wm-tokens" id="wm-tokens"></div>
                 </div>
                 <label class="look-row"><span class="look-name">Size</span>
                   <input type="range" id="wm-size" min="30" max="300" step="1" />
@@ -1824,82 +1703,93 @@
                   <input type="range" id="wm-margin" min="0" max="300" step="1" />
                   <span class="look-val" id="wm-margin-val"></span></label>
                 <div class="wm-row">
-                  <span class="wm-label">Colour</span>
-                  <input type="color" id="wm-color" />
-                  <button id="wm-white" class="linkish">white</button>
-                  <button id="wm-black" class="linkish">black</button>
+                  <span class="look-name">Colour</span>
+                  <div class="tool-row">
+                    <input type="color" id="wm-color" aria-label="Colour" />
+                    <button id="wm-white" class="quiet">White</button>
+                    <button id="wm-black" class="quiet">Black</button>
+                  </div>
                 </div>
-                <p class="wm-note">
-                  Not drawn on grid thumbnails — it would be unreadable at tile
-                  size. Shows in the editor, the viewer and the export.
+                <p class="note">
+                  Shows here, in the viewer and in the export. The grid leaves it
+                  out: it could not be read at that size.
                 </p>
-              </div>
-            </details>
-            <details class="edit-group" id="edit-slots-group">
-              <summary>Slots <span id="slot-summary-state"></span></summary>
-              <div class="edit-group-body">
-                <p class="hsl-note">
-                  Versions of this photo, kept on disk. Saving into a slot changes
-                  nothing about the photo itself, and loading one only changes
-                  what is on screen until you press Save — so Cancel loses the
-                  working edit and keeps every slot. An export with Versions ticked
-                  writes each slot as a file of its own, with the slot's name
-                  (or number) after the photo's.
-                </p>
-                <div class="slot-list" id="edit-slots"></div>
               </div>
             </details>
           </div>
         </div>
-        <!-- Under the adjustments rather than across the whole dialog, so the
-             photo runs to the bottom of the window. -->
-        <footer>
+        <footer class="edit-foot">
           <span id="edit-dirty"></span>
-          <button id="edit-apply-more">Apply to more…</button>
+          <button id="edit-apply-more" class="quiet">Apply to more…</button>
           <button id="edit-cancel">Cancel</button>
           <button id="edit-save" class="primary" disabled>Save</button>
         </footer>
+        <!-- Presets and guides take the whole panel while they are open: a preset
+             carries parts from any tab, and a guide walks through several. -->
+        <div class="preset-panel hidden" id="preset-panel" role="dialog" aria-label="Presets">
+          <div class="over-head">
+            <h2>Presets</h2>
+            <button type="button" id="preset-new" data-icon="plus">Save this edit…</button>
+          </div>
+          <p class="note" id="preset-list-help">Click to apply; hover to see it on the photo. Another one
+            replaces it while it is as it landed, and <kbd>Shift</kbd>-click lays one over the other.</p>
+          <div class="preset-list" id="preset-list"></div>
+        </div>
+        <div class="guide-panel hidden" id="guide-panel" role="dialog" aria-label="Editing guides">
+          <div class="over-head"><h2>Guides</h2></div>
+          <p class="note">Pick a method and walk through it step by step. A guide points to each
+            control and explains what to look for; how far to move it is always yours to judge.</p>
+          <div class="guide-list" id="guide-list"></div>
+        </div>
+        </div>
+        <nav class="edit-rail" aria-label="Editor">
+          <button type="button" id="preset-open" aria-haspopup="dialog" aria-expanded="false"><span data-icon="look"></span><span>Presets</span></button>
+          <div class="edit-tabs" role="tablist" aria-label="Editor tools" aria-orientation="vertical">
+            <button type="button" role="tab" id="edit-tabbtn-adjust" data-edit-tab="adjust" aria-controls="edit-tab-adjust"
+                    title="Light, colour, detail and looks, for the whole photo or one layer of it"><span data-icon="sliders"></span><span>Adjust</span><span class="edit-tab-badge" data-tab-badge="adjust"></span></button>
+            <button type="button" role="tab" id="edit-tabbtn-retouch" data-edit-tab="retouch" aria-controls="edit-tab-retouch"
+                    title="Heal, red eye and portrait"><span data-icon="heal"></span><span>Retouch</span><span class="edit-tab-badge" data-tab-badge="retouch"></span></button>
+            <button type="button" role="tab" id="edit-tabbtn-geometry" data-edit-tab="geometry" aria-controls="edit-tab-geometry"
+                    title="Crop, straighten, lens and perspective"><span data-icon="crop"></span><span>Geometry</span><span class="edit-tab-badge" data-tab-badge="geometry"></span></button>
+            <button type="button" role="tab" id="edit-tabbtn-output" data-edit-tab="output" aria-controls="edit-tab-output"
+                    title="Saved versions and the watermark"><span data-icon="layers"></span><span>Output</span><span class="edit-tab-badge" data-tab-badge="output"></span></button>
+          </div>
+          <span class="spacer"></span>
+          <button type="button" id="guide-open" aria-haspopup="dialog" aria-expanded="false"><span data-icon="book"></span><span>Guides</span></button>
+        </nav>
         </div>
       </div>
       <div id="guide-spot" class="hidden" aria-hidden="true"></div>
     </div>
   </div>
 
+  <!-- ==================== dialogs ==================== -->
   <!-- What to detect lives with the action that applies it: changing it means
        re-scoring, so it is the re-score dialog rather than a settings panel. -->
-  <div id="rescore-modal" class="hidden">
-    <div class="subject-box">
-      <header>
-        <h2>Re-score photos</h2>
-        <button id="rescore-modal-close" title="Esc" data-icon="close" aria-label="Close"></button>
+  <div id="rescore-modal" class="scrim hidden" role="dialog" aria-modal="true" aria-labelledby="rescore-title">
+    <div class="dlg">
+      <header class="dlg-head">
+        <h2 id="rescore-title">Re-score photos</h2>
+        <button id="rescore-modal-close" class="dlg-close" title="Esc" data-icon="close" aria-label="Close"></button>
       </header>
-      <div class="subject-body">
-        <p class="subject-intro">
-          Scoring measures sharpness and exposure and detects faces. Pick what
-          this project is a shoot <em>of</em> and it detects that too: photos
-          without one sort down, sharpness is measured on the subject instead of
-          the whole frame, and look-alike subjects get grouped.
+      <div class="dlg-body">
+        <p class="dlg-lead">
+          Scoring measures sharpness and exposure and looks for faces. Say what
+          the shoot is of and it looks for that too: photos without one sort
+          down, sharpness is measured on the subject instead of the whole frame,
+          and look-alike subjects are grouped. Decisions and edits are kept.
         </p>
-        <label class="rescore-faces">
-          <input type="checkbox" id="rescore-faces" />
-          <span>Look for faces</span>
-          <span class="subject-note">Groups them into People and penalises closed
-            eyes. Turn it off on a shoot where the people are bystanders.</span>
-        </label>
+        <label class="pref rescore-faces"><span><b>Look for faces</b><small>Groups them into people and marks down closed
+          eyes. Turn it off on a shoot where the people are bystanders.</small></span>
+          <input type="checkbox" class="switch" id="rescore-faces" /></label>
+        <h3>Also look for</h3>
         <div class="subject-presets" id="subject-presets"></div>
-        <label class="subject-search-row">
-          <span>Classes</span>
-          <input type="text" id="subject-search" placeholder="filter the 80 COCO classes…" />
-        </label>
+        <input type="search" id="subject-search" placeholder="Search the 80 things it can detect" aria-label="Search the things it can detect" />
         <div id="subject-class-picker"></div>
-        <p class="subject-note" id="subject-model-note"></p>
-        <p class="subject-note">
-          Decisions and edits are preserved. Grouping runs straight afterwards,
-          because scoring rebuilds the face embeddings the groups are built from.
-        </p>
+        <p class="note" id="subject-model-note"></p>
       </div>
-      <footer>
-        <span id="rescore-status"></span>
+      <footer class="dlg-foot">
+        <span id="rescore-status" class="dlg-status"></span>
         <button id="rescore-cancel">Cancel</button>
         <button id="rescore-go" class="primary">Re-score</button>
       </footer>
@@ -1909,28 +1799,28 @@
   <!-- Which folders under the photo folder the project takes in. Opened by
        itself when a project opens on a folder that has changed, which used to
        re-score on its own. -->
-  <div id="folders-modal" class="hidden">
-    <div class="subject-box">
-      <header>
-        <h2>Folders</h2>
-        <button id="folders-modal-close" title="Esc" data-icon="close" aria-label="Close"></button>
+  <div id="folders-modal" class="scrim hidden" role="dialog" aria-modal="true" aria-labelledby="folders-title">
+    <div class="dlg">
+      <header class="dlg-head">
+        <h2 id="folders-title">Folders</h2>
+        <button id="folders-modal-close" class="dlg-close" title="Esc" data-icon="close" aria-label="Close"></button>
       </header>
-      <div class="subject-body">
+      <div class="dlg-body">
         <p class="folders-changed hidden" id="folders-changed">
           The photo folder has changed since this project was last scored.
           Nothing has been re-scored yet.
         </p>
-        <p class="subject-intro">
+        <p class="dlg-lead">
           Every image under the photo folder belongs to the project, except in
           the folders left out here: a folder of video stills or exports, say.
           Leaving one out takes its photos out of the project. Nothing on disk
           is touched.
         </p>
         <div id="folders-list"></div>
-        <p class="subject-note" id="folders-note"></p>
+        <p class="note" id="folders-note"></p>
       </div>
-      <footer>
-        <span id="folders-status"></span>
+      <footer class="dlg-foot">
+        <span id="folders-status" class="dlg-status"></span>
         <button id="folders-cancel">Not now</button>
         <button id="folders-go" class="primary">Apply</button>
       </footer>
@@ -1939,25 +1829,24 @@
 
   <!-- Renaming and hiding groups is curation of a finished result, so it stays
        on the Subjects panel and never re-scores. -->
-  <div id="subject-modal" class="hidden">
-    <div class="subject-box">
-      <header>
-        <h2>Subject groups</h2>
-        <button id="subject-modal-close" title="Esc" data-icon="close" aria-label="Close"></button>
+  <div id="subject-modal" class="scrim hidden" role="dialog" aria-modal="true" aria-labelledby="subject-title">
+    <div class="dlg">
+      <header class="dlg-head">
+        <h2 id="subject-title">Subject groups</h2>
+        <button id="subject-modal-close" class="dlg-close" title="Esc" data-icon="close" aria-label="Close"></button>
       </header>
-      <div class="subject-body">
+      <div class="dlg-body">
         <div id="subject-group-editor">
-          <p class="subject-note">
-            Grouping is by appearance — colour and how it sits on the shape.
+          <p class="dlg-lead">
+            Grouping is by appearance: colour, and how it sits on the shape.
             Two cars of the same colour and shape will land in one group; rename
-            or hide anything it gets wrong. Changing what is detected is part of
-            <em>&#8635; rescore</em>.
+            or hide anything it gets wrong. To change what is detected, re-score.
           </p>
           <div id="subject-group-rows"></div>
         </div>
       </div>
-      <footer>
-        <span id="subject-status"></span>
+      <footer class="dlg-foot">
+        <span id="subject-status" class="dlg-status"></span>
         <button id="subject-cancel">Cancel</button>
         <button id="subject-apply" class="primary">Save</button>
       </footer>
@@ -1966,32 +1855,32 @@
 
   <div id="selection-bar" class="hidden">
     <span id="selection-count"></span>
-    <span class="selection-keys" title="A decision key decides every selected photo; the toast that follows can undo it">
-      <kbd>P</kbd> <kbd>R</kbd> <kbd>V</kbd> <kbd>U</kbd> decide them all</span>
-    <button id="selection-all" type="button">Select all</button>
-    <button id="selection-download" data-icon="download">download</button>
+    <span class="selection-keys" title="A decision key decides every selected photo; the message that follows can undo it">
+      <kbd>P</kbd><kbd>R</kbd><kbd>V</kbd><kbd>U</kbd> decide them all</span>
+    <button id="selection-all" class="quiet" type="button">Select all</button>
+    <button id="selection-clear" class="quiet" type="button">Clear</button>
+    <button id="selection-delete" type="button" class="quiet danger">Delete originals…</button>
+    <button id="selection-download" type="button">Download</button>
     <button id="selection-apply" class="primary">Apply an edit…</button>
-    <button id="selection-delete" type="button" class="danger" data-icon="trash">Delete originals…</button>
-    <button id="selection-clear" type="button">Clear</button>
   </div>
 
-  <div id="download-toast" class="hidden"></div>
+  <div id="download-toast" class="hidden" role="status"></div>
 
-  <div id="preset-save-modal" class="hidden">
-    <div class="bulk-box preset-save-box">
-      <header>
-        <h2>Save a preset</h2>
-        <button id="preset-save-close" title="Esc" data-icon="close" aria-label="Close"></button>
+  <div id="preset-save-modal" class="scrim hidden" role="dialog" aria-modal="true" aria-labelledby="preset-save-title">
+    <div class="dlg">
+      <header class="dlg-head">
+        <h2 id="preset-save-title">Save a preset</h2>
+        <button id="preset-save-close" class="dlg-close" title="Esc" data-icon="close" aria-label="Close"></button>
       </header>
-      <div class="bulk-body">
-        <div class="bulk-row">
-          <label for="preset-save-name">Name</label>
+      <div class="dlg-body">
+        <div class="field">
+          <label class="field-name" for="preset-save-name">Name</label>
           <input type="text" id="preset-save-name" maxlength="60" placeholder="what the look is for" />
         </div>
-        <div class="bulk-row" style="align-items:flex-start;">
-          <label>Carries</label>
+        <div class="field top">
+          <span class="field-name">Carries</span>
           <div class="preset-parts">
-            <div class="preset-parts-quick">
+            <div class="seg preset-parts-quick">
               <button type="button" data-parts-quick="modified" class="active">Modified</button>
               <button type="button" data-parts-quick="all">All</button>
               <button type="button" data-parts-quick="none">None</button>
@@ -1999,52 +1888,50 @@
             <div class="preset-parts-grid" id="preset-parts-grid"></div>
           </div>
         </div>
-        <p class="bulk-hint">Applying it sets what is ticked, a zero included, and
+        <p class="note">Applying it sets what is ticked, a zero included, and
           leaves the rest of a photo's edit alone. Heals, red eye and a face's own
           portrait settings stay with this photo.</p>
-        <div id="preset-save-status" class="bulk-hint"></div>
+        <div id="preset-save-status" class="alarm"></div>
       </div>
-      <footer>
-        <span id="preset-save-summary" class="preset-save-summary"></span>
+      <footer class="dlg-foot">
+        <span id="preset-save-summary" class="dlg-status"></span>
         <button id="preset-save-cancel" type="button">Cancel</button>
         <button id="preset-save-confirm" type="button" class="primary">Save</button>
       </footer>
     </div>
   </div>
+
   <!-- Deleting originals from disk (originals.py): which photos, how, and a
        second step that says exactly what goes before anything does. -->
-  <div id="originals-modal" class="hidden">
-    <div class="bulk-box originals-box">
-      <header>
+  <div id="originals-modal" class="scrim hidden" role="dialog" aria-modal="true" aria-labelledby="originals-title">
+    <div class="dlg wide">
+      <header class="dlg-head">
         <h2 id="originals-title">Delete originals</h2>
-        <button id="originals-close" title="Esc" data-icon="close" aria-label="Close"></button>
+        <button id="originals-close" class="dlg-close" title="Esc" data-icon="close" aria-label="Close"></button>
       </header>
-      <div class="bulk-body" id="originals-pick">
-        <p class="bulk-hint">
+      <div class="dlg-body" id="originals-pick">
+        <p class="dlg-lead">
           The original files of the checked photos are taken off the disk. Click
           a photo to leave it out.
         </p>
         <div class="originals-tools">
           <span id="originals-count"></span>
-          <button id="originals-all" type="button">Select all</button>
-          <button id="originals-none" type="button">Select none</button>
+          <button id="originals-all" type="button" class="quiet">Select all</button>
+          <button id="originals-none" type="button" class="quiet">Select none</button>
         </div>
         <div id="originals-grid"></div>
-        <div class="bulk-row" style="align-items:flex-start;">
-          <label>Then</label>
-          <div class="option-cards" id="originals-mode-cards">
-            <button class="option-card" type="button" data-value="trash">
-              <span class="option-title">Delete them</span>
-              <span class="option-sub" id="originals-trash-sub"></span>
-            </button>
-            <button class="option-card" type="button" data-value="small">
-              <span class="option-title">Keep a small copy</span>
-              <span class="option-sub">Each is replaced by a small JPEG of itself, and stays in the project with its decision.</span>
-            </button>
-          </div>
+        <div class="option-cards" id="originals-mode-cards">
+          <button class="option-card" type="button" data-value="trash">
+            <span class="option-title">Delete them</span>
+            <span class="option-sub" id="originals-trash-sub"></span>
+          </button>
+          <button class="option-card" type="button" data-value="small">
+            <span class="option-title">Keep a small copy</span>
+            <span class="option-sub">Each is replaced by a small JPEG of itself, and stays in the project with its decision.</span>
+          </button>
         </div>
-        <div class="bulk-row" id="originals-size-row">
-          <label for="originals-size">Copy size</label>
+        <div class="field" id="originals-size-row">
+          <label class="field-name" for="originals-size">Copy size</label>
           <select id="originals-size">
             <option value="1280">1280 px on the long edge</option>
             <option value="2048" selected>2048 px on the long edge</option>
@@ -2052,34 +1939,34 @@
           </select>
         </div>
       </div>
-      <div class="bulk-body hidden" id="originals-check">
+      <div class="dlg-body hidden" id="originals-check">
         <p class="originals-what" id="originals-what"></p>
         <ul class="originals-warnings" id="originals-warnings"></ul>
         <label class="originals-type" for="originals-typed">Type <b>delete</b> to confirm
           <input type="text" id="originals-typed" autocomplete="off" spellcheck="false" /></label>
       </div>
-      <div class="bulk-body hidden" id="originals-run">
+      <div class="dlg-body hidden" id="originals-run">
         <p class="originals-what" id="originals-progress"></p>
         <ul class="originals-warnings" id="originals-failed"></ul>
       </div>
-      <footer>
-        <span id="originals-summary"></span>
+      <footer class="dlg-foot">
+        <span id="originals-summary" class="dlg-status"></span>
         <button id="originals-cancel" type="button">Cancel</button>
         <button id="originals-next" type="button" class="danger-solid">Continue…</button>
       </footer>
     </div>
   </div>
 
-  <div id="bulk-modal" class="hidden">
-    <div class="bulk-box">
-      <header>
-        <h2>Apply to more photos</h2>
-        <button id="bulk-modal-close" title="Esc" data-icon="close" aria-label="Close"></button>
+  <div id="bulk-modal" class="scrim hidden" role="dialog" aria-modal="true" aria-labelledby="bulk-title">
+    <div class="dlg wide">
+      <header class="dlg-head">
+        <h2 id="bulk-title">Apply to more photos</h2>
+        <button id="bulk-modal-close" class="dlg-close" title="Esc" data-icon="close" aria-label="Close"></button>
       </header>
-      <div class="bulk-body" id="bulk-options">
-        <div class="bulk-row top">
-          <span class="bulk-label">Apply</span>
-          <div class="option-cards three" id="bulk-source-cards">
+      <div class="dlg-body" id="bulk-options">
+        <div class="field top">
+          <span class="field-name">Apply</span>
+          <div class="option-cards" id="bulk-source-cards">
             <button class="option-card" type="button" data-value="photo">
               <span class="option-title">A finished photo's edit</span>
               <span class="option-sub" id="bulk-photo-sub"></span>
@@ -2096,40 +1983,42 @@
         </div>
         <!-- From a finished photo: which one, what of its edit, and whether each
              photo's light is matched to it. -->
-        <div class="bulk-row top" id="bulk-finished-row">
-          <span class="bulk-label">Finished photo</span>
+        <div class="field top" id="bulk-finished-row">
+          <span class="field-name">Finished photo</span>
           <div class="bulk-stack">
             <div class="bulk-strip" id="bulk-finished" role="listbox" aria-label="Finished photo"></div>
-            <span class="bulk-note" id="bulk-finished-name"></span>
+            <span class="note" id="bulk-finished-name"></span>
           </div>
         </div>
-        <div class="bulk-row top" id="bulk-match-row">
-          <span class="bulk-label">Light</span>
-          <div class="bulk-stack">
-            <label class="cb"><input type="checkbox" id="bulk-match" /> Match each photo's light to it</label>
-            <span class="bulk-note">Sets exposure and white balance photo by photo, so they all come out
+        <div class="field top" id="bulk-match-row">
+          <span class="field-name">Light</span>
+          <div class="field-set">
+            <label class="check"><input type="checkbox" id="bulk-match" /> Match each photo's light to it</label>
+            <span class="note">Sets exposure and white balance photo by photo, so they all come out
               lit like the finished one. Off, its own numbers are copied.</span>
           </div>
         </div>
-        <div class="bulk-row top" id="bulk-parts-row">
-          <span class="bulk-label">Copy</span>
+        <div class="field top" id="bulk-parts-row">
+          <span class="field-name">Copy</span>
           <div class="bulk-parts" id="bulk-parts"></div>
         </div>
-        <div class="bulk-row" id="bulk-rest-row">
-          <span class="bulk-label">Other settings</span>
-          <span class="seg" id="bulk-rest">
-            <button data-bulk-rest="keep" type="button" class="active">Keep</button><button
-                    data-bulk-rest="clear" type="button">Clear</button>
-          </span>
-          <span class="bulk-note" id="bulk-rest-note"></span>
+        <div class="field" id="bulk-rest-row">
+          <span class="field-name">Other settings</span>
+          <div class="field-set">
+            <span class="seg" id="bulk-rest">
+              <button data-bulk-rest="keep" type="button" class="active">Keep</button>
+              <button data-bulk-rest="clear" type="button">Clear</button>
+            </span>
+            <span class="note" id="bulk-rest-note"></span>
+          </div>
         </div>
-        <div class="bulk-row" id="bulk-preset-row">
-          <label for="bulk-preset-select">Preset</label>
+        <div class="field" id="bulk-preset-row">
+          <label class="field-name" for="bulk-preset-select">Preset</label>
           <select id="bulk-preset-select"><option value="">Choose a preset…</option></select>
         </div>
-        <div class="bulk-row top">
-          <span class="bulk-label">To</span>
-          <div class="option-cards three" id="bulk-scope-cards">
+        <div class="field top">
+          <span class="field-name">To</span>
+          <div class="option-cards" id="bulk-scope-cards">
             <button class="option-card" type="button" data-value="selected">
               <span class="option-title">The selection</span>
               <span class="option-sub" id="bulk-n-selected"></span>
@@ -2144,25 +2033,27 @@
             </button>
           </div>
         </div>
-        <div class="bulk-row">
-          <label for="bulk-into">Save as</label>
-          <select id="bulk-into">
-            <option value="">Each photo's edit</option>
-          </select>
-          <input type="text" id="bulk-slot-name" maxlength="40" spellcheck="false"
-                 placeholder="name, e.g. bw" title="Ends the version's file name in an export" />
+        <div class="field">
+          <label class="field-name" for="bulk-into">Save as</label>
+          <div class="field-set">
+            <select id="bulk-into">
+              <option value="">Each photo's edit</option>
+            </select>
+            <input type="text" id="bulk-slot-name" maxlength="40" spellcheck="false"
+                   placeholder="name, e.g. bw" title="Ends the version's file name in an export" />
+          </div>
         </div>
       </div>
       <!-- Before anything is saved: the photos that already have work this
            lands on, and what it takes from each. -->
-      <div class="bulk-body hidden" id="bulk-warn">
-        <p class="bulk-hint" id="bulk-warn-msg"></p>
+      <div class="dlg-body hidden" id="bulk-warn">
+        <p class="dlg-lead" id="bulk-warn-msg"></p>
         <ul class="bulk-warn-list" id="bulk-warn-list"></ul>
-        <p class="bulk-hint">Undo, in the message that follows, puts every photo back as it was.</p>
+        <p class="note">Undo, in the message that follows, puts every photo back as it was.</p>
       </div>
       <div id="bulk-status"></div>
-      <footer>
-        <span id="bulk-summary"></span>
+      <footer class="dlg-foot">
+        <span id="bulk-summary" class="dlg-status"></span>
         <button id="bulk-cancel" type="button">Cancel</button>
         <button id="bulk-skip" type="button" class="hidden">Skip them</button>
         <button id="bulk-confirm" type="button" class="primary">Apply</button>
@@ -2170,43 +2061,46 @@
     </div>
   </div>
 
-  <div id="relink-modal" class="hidden">
-    <div class="relink-box">
-      <header>
-        <h2>Photos not found</h2>
-        <button id="relink-close" type="button" title="Esc" data-icon="close" aria-label="Close"></button>
+  <div id="relink-modal" class="scrim hidden" role="dialog" aria-modal="true" aria-labelledby="relink-title">
+    <div class="dlg">
+      <header class="dlg-head">
+        <h2 id="relink-title">Photos not found</h2>
+        <button id="relink-close" class="dlg-close" type="button" title="Esc" data-icon="close" aria-label="Close"></button>
       </header>
-      <div class="relink-body">
-        <p class="relink-hint" id="relink-hint"></p>
-        <div class="relink-row" id="relink-project-row">
-          <label for="relink-project">Project</label>
+      <div class="dlg-body">
+        <p class="dlg-lead" id="relink-hint"></p>
+        <div class="field" id="relink-project-row">
+          <label class="field-name" for="relink-project">Project</label>
           <select id="relink-project"></select>
         </div>
-        <div class="relink-row"><label>Was</label><code id="relink-old"></code></div>
-        <p class="relink-drive hidden" id="relink-drive"></p>
-        <div class="relink-row">
-          <label>Now</label>
-          <input type="text" id="relink-new" placeholder="/new/path/to/photos" />
-          <button id="relink-browse" class="browse-btn" type="button">Browse…</button>
+        <div class="field"><span class="field-name">Was</span><code id="relink-old"></code></div>
+        <p class="alarm hidden" id="relink-drive"></p>
+        <div class="field">
+          <label class="field-name" for="relink-new">Now</label>
+          <div class="field-set">
+            <input type="text" id="relink-new" class="path-input" placeholder="/new/path/to/photos" />
+            <button id="relink-browse" type="button">Browse…</button>
+          </div>
         </div>
-        <div id="relink-status"></div>
+        <div id="relink-status" class="note"></div>
       </div>
-      <footer>
+      <footer class="dlg-foot">
+        <span class="spacer"></span>
         <button id="relink-cancel" type="button">Cancel</button>
-        <button id="relink-confirm" type="button" class="primary">Re-link &amp; open</button>
+        <button id="relink-confirm" type="button" class="primary">Re-link and open</button>
       </footer>
     </div>
   </div>
 
-  <!-- How workspaces and projects work, played out. Opened from the landing
-       page and the new-project wizard; the first launch shows it inline. -->
-  <div id="explainer-modal" class="hidden" role="dialog" aria-modal="true" aria-label="How projects work">
-    <div class="explainer-box">
-      <header>
+  <!-- How workspaces and projects work, played out. Opened from the start
+       screen and the new-project wizard; the first launch shows it inline. -->
+  <div id="explainer-modal" class="scrim hidden" role="dialog" aria-modal="true" aria-label="How projects work">
+    <div class="dlg wide">
+      <header class="dlg-head">
         <h2>How workspaces and projects work</h2>
-        <button id="explainer-close" type="button" data-icon="close" aria-label="Close" title="Esc"></button>
+        <button id="explainer-close" class="dlg-close" type="button" data-icon="close" aria-label="Close" title="Esc"></button>
       </header>
-      <div id="modal-explainer"></div>
+      <div id="modal-explainer" class="dlg-body"></div>
     </div>
   </div>
 
@@ -2229,11 +2123,10 @@
     </div>
   </div>
 
-  <!-- Shown once the server has stopped: the page cannot do anything after. -->
   <!-- While the installer runs: the server is gone, and this page waits for
        the new one to come up, then reloads into the same project. -->
-  <div id="update-screen" class="hidden" role="status">
-    <div class="quit-box">
+  <div id="update-screen" class="end-screen hidden" role="status">
+    <div>
       <h2 id="update-screen-title"></h2>
       <p id="update-screen-text"></p>
     </div>
@@ -2244,8 +2137,9 @@
     <button id="notice-close" type="button" data-icon="close" title="Dismiss" aria-label="Dismiss"></button>
   </div>
 
-  <div id="quit-screen" class="hidden">
-    <div class="quit-box">
+  <!-- Shown once the server has stopped: the page cannot do anything after. -->
+  <div id="quit-screen" class="end-screen hidden">
+    <div>
       <h2>Pickapicka has quit</h2>
       <p>You can close this tab. Your decisions and saved edits are kept, and
       everything opens where you left it next time.</p>
@@ -2253,11 +2147,11 @@
   </div>
 
   <!-- A newer tab took over (app.js, handOverTab) and the browser kept this one open. -->
-  <div id="moved-screen" class="hidden">
-    <div class="quit-box">
+  <div id="moved-screen" class="end-screen hidden">
+    <div>
       <h2>Pickapicka is open in another tab</h2>
       <p>It moved to a new tab when it was opened again. You can close this one.</p>
-      <button type="button" class="btn" id="moved-here">Use this tab instead</button>
+      <button type="button" id="moved-here">Use this tab instead</button>
     </div>
   </div>
 
