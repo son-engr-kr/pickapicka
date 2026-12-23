@@ -163,6 +163,7 @@ from typing import Any
 import cv2
 import numpy as np
 from . import clothes, faceparams, onnxopts, strayhair
+from .bodyshape import KEYS as BODY_KEYS, RANGE as BODY_RANGE
 from .reshape import CONTOUR_L, CONTOUR_R, EYE_RING_L, EYE_RING_R, SHAPE_KEYS, SHAPE_RANGE
 from .sliders import tenth
 
@@ -178,13 +179,13 @@ DEFAULT_PORTRAIT: dict[str, Any] = {
     "stray_hair": 0,   # 0..100, taking single hairs round the head out of the background
     "clothes": 0,      # 0..100, taking the creases out of the clothes
     "skin_tone": 0,    # 0..100, holding the skin's colour through the colour edits; see skintone
-    # The face's shape, -100..100 each; see the reshape module.
-    **{k: 0 for k in SHAPE_KEYS},
+    # The face's shape and the body's, -100..100 each; see the reshape and bodyshape modules.
+    **{k: 0 for k in SHAPE_KEYS + BODY_KEYS},
 }
 _RANGES = {"smooth": (0, 100), "teeth": (0, 100), "eyes": (0, 100),
            "wrinkles": (0, 100), "neck": (0, 100), "dark_circles": (0, 100),
            "stray_hair": (0, 100), "clothes": (0, 100),
-           "skin_tone": (0, 100), **{k: SHAPE_RANGE for k in SHAPE_KEYS}}
+           "skin_tone": (0, 100), **{k: SHAPE_RANGE for k in SHAPE_KEYS}, **{k: BODY_RANGE for k in BODY_KEYS}}
 # In every normalized panel. The rest appear only when set, so a panel saved
 # before they existed normalizes, and hashes into the thumbnail cache, as it did.
 _ALWAYS = ("smooth", "teeth", "eyes")
@@ -334,9 +335,21 @@ def finds(params: dict[str, Any] | None, face: dict[str, Any],
           frame_w: float, frame_h: float) -> tuple[str, ...]:
     """What `face`'s settings need found on the photo beyond what `analyze` gives,
     each a key the caller has to add to the face before a render: "stray", what
-    `strayhair.find` returns for it, and "creases", what `clothes.find` does."""
+    `strayhair.find` returns for it, "creases", what `clothes.find` does, and "body",
+    what `bodyshape.find` does."""
     p = faceparams.for_face(params, face, frame_w, frame_h)
-    return tuple(key for k, key in _FOUND.items() if p.get(k))
+    return tuple(key for k, key in _FOUND.items() if p.get(k)) + (("body",) if any(p.get(k) for k in BODY_KEYS) else ())
+
+
+def shapes_body(params: dict[str, Any] | None) -> bool:
+    """Whether anybody's body, by the panel or by a face's own settings, is reshaped."""
+    return faceparams.anything(params, BODY_KEYS)
+
+
+def without_body(params: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The panel with every body left as it is."""
+    keep = lambda p: {k: v for k, v in p.items() if k not in BODY_KEYS}
+    return normalize({**keep(params or {}), "faces": [keep(f) for f in (params or {}).get("faces") or []]})
 
 
 def without_faces(params: dict[str, Any] | None) -> dict[str, Any] | None:

@@ -34,14 +34,14 @@ from PIL import Image, ImageOps
 from pydantic import BaseModel, Field
 
 from . import (
-    aifill as aifill_mod, cameras, clothes, db, denoise as denoise_mod, editing, genfill as genfill_mod,
+    aifill as aifill_mod, bodyshape, cameras, clothes, db, denoise as denoise_mod, editing, genfill as genfill_mod,
     facemesh, healing as healing_mod,
     modelstore, exifinfo, exporting, film as film_mod, folderinfo, fsutil, hdr, imfile,
     launch, link, looks as looks_mod, lut as lut_mod, matching, metadata as metadata_mod, openeyes,
     originals as originals_mod,
-    portrait as portrait_mod,
+    portrait as portrait_mod, pose,
     presets as presets_mod, projects as projects_mod,
-    redeye as redeye_mod, transform as transform_mod, raw, relink, scenes, segment as segment_mod,
+    redeye as redeye_mod, reshape as reshape_mod, transform as transform_mod, raw, relink, scenes, segment as segment_mod,
     skill as skill_mod, srgb as srgb_mod, strayhair, tabs as tabs_mod, tones as tones_mod,
     updater as updater_mod, userstate, watermark as watermark_mod,
 )
@@ -1386,34 +1386,58 @@ class AppContext:
         if e["portrait"] is None or not faces:
             return faces
         h, w = self.get_corrected_base(rel_path, e).shape[:2]
-        return [self._with_finds(rel_path, e, f"{self._faces_key(rel_path, e)}#{i}", face,
-                                 portrait_mod.finds(e["portrait"], face, w, h))
+        return [self._with_finds(rel_path, e, faces, i, portrait_mod.finds(e["portrait"], face, w, h))
                 for i, face in enumerate(faces)]
 
-    def _with_finds(self, rel_path: str, e: dict[str, Any], key: str, face: dict[str, Any],
+    def _with_finds(self, rel_path: str, e: dict[str, Any], faces: list[dict[str, Any]], i: int,
                     names: tuple[str, ...]) -> dict[str, Any]:
-        """`face` with each of `names` found on the photo and added to it. The same
-        object every time for the same finds: the render's cache goes by that."""
+        """Face `i` of `faces` with each of `names` found on the photo and added to it. The
+        same object every time for the same finds: the render's cache goes by that."""
         if not names:
-            return face
-        finders = {"stray": self._find_stray, "creases": self._find_creases}
-        found = {name: finders[name](rel_path, e, key, face) for name in names}
+            return faces[i]
+        key = f"{self._faces_key(rel_path, e)}#{i}"
+        finders = {"stray": self._find_stray, "creases": self._find_creases, "body": self._find_body}
+        found = {name: finders[name](rel_path, e, key, faces, i) for name in names}
         return self.finds.get(f"{key}#face#" + "#".join(k for k, _ in found.values()),
-                              lambda: {**face, **{name: value for name, (_, value) in found.items()}})
+                              lambda: {**faces[i], **{name: value for name, (_, value) in found.items()}})
 
-    def _find_stray(self, rel_path: str, e: dict[str, Any], key: str,
-                    face: dict[str, Any]) -> tuple[str, dict[str, Any] | None]:
+    def _find_stray(self, rel_path: str, e: dict[str, Any], key: str, faces: list[dict[str, Any]],
+                    i: int) -> tuple[str, dict[str, Any] | None]:
         """A face's stray hairs (`strayhair.find`) and the name they are kept under."""
-        return self._find_beside("stray", strayhair.head_crop, rel_path, e, key, face,
-                                 lambda frame, whole: strayhair.find(frame, face["box"], whole))
+        box = faces[i]["box"]
+        return self._find_beside("stray", strayhair.head_crop, rel_path, e, key, faces[i],
+                                 lambda frame, whole: strayhair.find(frame, box, whole))
 
-    def _find_creases(self, rel_path: str, e: dict[str, Any], key: str,
-                      face: dict[str, Any]) -> tuple[str, dict[str, Any] | None]:
+    def _find_creases(self, rel_path: str, e: dict[str, Any], key: str, faces: list[dict[str, Any]],
+                      i: int) -> tuple[str, dict[str, Any] | None]:
         """The creases in a face's clothes (`clothes.find`) and the name they are kept
         under."""
-        others = [f["box"] for f in self.faces_for(rel_path, e) if f is not face]
-        return self._find_beside("creases", clothes.body_crop, rel_path, e, key, face,
-                                 lambda frame, whole: clothes.find(frame, face["box"], others, whole))
+        box, others = faces[i]["box"], [f["box"] for j, f in enumerate(faces) if j != i]
+        return self._find_beside("creases", clothes.body_crop, rel_path, e, key, faces[i],
+                                 lambda frame, whole: clothes.find(frame, box, others, whole))
+
+    def _find_body(self, rel_path: str, e: dict[str, Any], key: str, faces: list[dict[str, Any]],
+                   i: int) -> tuple[str, dict[str, Any] | None]:
+        """The body under a face (`bodyshape.find`) and the name it is kept under. Looked
+        for on the photo without its repairs: a spot healed on a sleeve leaves the body
+        where it is."""
+        if not pose.is_ready():
+            raise ModelMissing(pose.PACK)
+        frame = self.get_corrected_base(rel_path, e)
+        h, w = frame.shape[:2]
+        box, stem = faces[i]["box"], self._faces_key(rel_path, e)
+
+        def joints(j: int) -> np.ndarray | None:       # kept by themselves: a neighbour asks for them too
+            x, y, fw, fh = faces[j]["box"]
+            return self.finds.get(f"{stem}#{j}#joints", lambda: {
+                "points": pose.read(frame, (x * w, y * h, fw * w, fh * h))})["points"]
+
+        def find() -> dict[str, Any] | None:
+            others = [(f["box"], joints(j)) for j, f in enumerate(faces)
+                      if j != i and bodyshape.near(box, f["box"], w, h)]
+            return bodyshape.find(frame, box, joints(i), others)
+        name = f"{key}#body"
+        return name, self.finds.get(name, find)
 
     def _find_beside(self, what: str, crop: Callable[..., tuple[int, int, int, int]], rel_path: str,
                      e: dict[str, Any], key: str, face: dict[str, Any],
@@ -2529,6 +2553,8 @@ def _thumb_name(photo: dict[str, Any], watermark: bool = True) -> str:
 # preview alone, without the lens correction and the light past white that are in
 # the RAW. Its proper one is made once the RAW is back.
 _AWAY = ".away.jpg"
+# And of one made while the model that finds bodies was not: without their new shape.
+_UNSHAPED = ".unshaped.jpg"
 
 
 def _thumb_of(ctx: "AppContext", photo: dict[str, Any], src: Path, watermark: bool = True) -> Path:
@@ -2544,6 +2570,8 @@ def _thumb_of(ctx: "AppContext", photo: dict[str, Any], src: Path, watermark: bo
             return ctx.thumbs_root / name
         name += _AWAY
     edit = ctx.developed(rel, photo.get("edit"))
+    if edit and portrait_mod.shapes_body(edit.get("portrait")) and not pose.is_ready():
+        edit, name = {**edit, "portrait": portrait_mod.without_body(edit["portrait"])}, name + _UNSHAPED
 
     def render(small: np.ndarray) -> np.ndarray:
         # Watermark included: it is part of how the photo will look, and the grid
@@ -4507,11 +4535,17 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
         # X-Frame-Full is the straightened frame before cropping, which is what a
         # crop box's own coordinates are fractions of.
         cw, ch = editing.geometry_size(src_w, src_h, uncropped)
+        # Where the faces are in this render, when a body's new shape has moved them.
+        portrait, boxes = editing.normalize(payload.edit)["portrait"], None
+        if portrait_mod.shapes_body(portrait):
+            boxes = reshape_mod.boxes(portrait, ctx.portrait_faces(payload.rel_path, payload.edit), src_w, src_h)
         return Response(content=buf.getvalue(), media_type="image/jpeg",
                         headers={"Cache-Control": "no-store",
                                  "X-Frame-Size": f"{fw}x{fh}",
                                  "X-Frame-Full": f"{cw}x{ch}",
                                  "X-Mask-Xform": ",".join(f"{v:.8f}" for v in xform),
+                                 **({"X-Face-Boxes": json.dumps([[round(v, 5) for v in b] for b in boxes])}
+                                    if boxes else {}),
                                  "X-Render-Ms": f"{(time.perf_counter() - started) * 1000:.0f}"})
 
     # ----- looks (colour LUTs) --------------------------------------
@@ -4700,6 +4734,7 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
         genfill_mod.release()
         denoise_mod.release()
         facemesh.release()
+        pose.release()
         modelstore.delete(pack_id)
         return downloads.status(pack_id)
 

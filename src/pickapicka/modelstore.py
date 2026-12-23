@@ -144,6 +144,19 @@ PACKS: dict[str, Pack] = {p.id: p for p in (
                               "5c3cc92b90fee044d05504404ed52983b3fd8eab/" + n, h, s) for n, h, s in (
             ("face_landmarks_detector.onnx", "3cdfb2d9d9b3cfea1420e399e4a580b020083f91440ca68d3682bd0f2626a2e3", 4921016),
             ("face_blendshapes.onnx", "3f2e7be8748d33766f8078f7165ab1da72aad0c90956ad56b0046eca96134715", 1883829)))),
+    Pack(
+        id="body", title="Body shape",
+        detail="Finds the shoulders, elbows, hips and knees that the Portrait panel's body sliders move. "
+               "RTMPose-s (OpenMMLab).",
+        licence="Apache 2.0", folder=paths.MODEL_DIR / "rtmpose", switchable=False,
+        files=(ModelFile("rtmpose-s_body7_256x192.onnx",
+                         "20230831/rtmpose_onnx/rtmpose-s_simcc-body7_pt-body7_420e-256x192-acd4a1ef_20230504/"
+                         "end2end.onnx",
+                         "9aeb635b83f86aea45cf45d85798f7eba1a162de8e0d721c44e54fe5eebaf47d", 21890172),),
+        archive=ModelFile("rtmpose-s.zip",
+                          "https://download.openmmlab.com/mmpose/v1/projects/rtmposev1/onnx_sdk/"
+                          "rtmpose-s_simcc-body7_pt-body7_420e-256x192-acd4a1ef_20230504.zip",
+                          "7673922e531014906ca4f0f239b7e233b740146a10b632deaa2a28d45470d802", 20496303)),
 )}
 
 _CHUNK = 1 << 20

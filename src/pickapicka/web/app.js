@@ -4218,8 +4218,19 @@ function fitEdge() {
   return Math.min(PREVIEW_EDGE, steps * FIT_STEP);
 }
 
+// The tools that place something on the photo. A repair or a layer is stored where the
+// photo has it, and nobody's new shape is part of that: while one of these is out,
+// the photo is shown with everybody as they were, so that a stroke lands where it
+// is drawn.
+function placingTool(tool) { return isRepairTool(tool) || ["radial", "linear", "brush"].includes(tool); }
+function reshapeKeys() { return [...FACE_SHAPE_KEYS, ...BODY_SHAPE_KEYS]; }
+function shownEdit(edit) {
+  return placingTool(editSession.tool) && portraitHas(edit.portrait, reshapeKeys())
+    ? { ...edit, portrait: portraitWithout(edit.portrait, reshapeKeys()) } : edit;
+}
+
 function previewBody(edit, draft) {
-  const body = { rel_path: editSession.relPath, edit };
+  const body = { rel_path: editSession.relPath, edit: shownEdit(edit) };
   if (draft) body.max_edge = DRAFT_EDGE;
   else {
     const edge = fitEdge();
@@ -4281,6 +4292,11 @@ async function askForRenderModel(id) {
     syncEditSliders();
     setEditDirty();
   }
+  if (!got && id === "body") {
+    editSession.edit.portrait = portraitWithout(editSession.edit.portrait, BODY_SHAPE_KEYS);
+    renderPortraitPanel();
+    setEditDirty();
+  }
   fetchEditPreview(true);
 }
 
@@ -4305,7 +4321,7 @@ function scheduleSharp() {
     const wrap = $(".edit-canvas-wrap");
     if (!editSession.relPath || !wrap || !wrap.clientWidth) return;
     const need = Math.max(wrap.clientWidth, wrap.clientHeight) * (window.devicePixelRatio || 1);
-    const body = { rel_path: editSession.relPath, edit: editSession.edit,
+    const body = { rel_path: editSession.relPath, edit: shownEdit(editSession.edit),
                    fit_edge: Math.ceil(need / FIT_STEP) * FIT_STEP, sharp: true };
     const seq = previewSeq, rel = editSession.relPath;
     const ctl = sharpAbort = new AbortController();
@@ -4385,6 +4401,8 @@ function fetchEditPreview(immediate, draft) {
         const [cw, ch] = fullFrame.split("x").map(Number);
         if (cw && ch) editSession.cropFrame = { w: cw, h: ch };
       }
+      const boxes = res.headers.get("X-Face-Boxes");
+      editSession.faceBoxes = boxes ? JSON.parse(boxes) : null;
       const xf = res.headers.get("X-Mask-Xform");
       if (xf) {
         const v = xf.split(",").map(Number);
@@ -5269,7 +5287,7 @@ function buildFilmFields() {
   });
 }
 
-// ---------- portrait (skin, eyes and teeth, face shape) ----------
+// ---------- portrait (skin, eyes and teeth, face and body shape) ----------
 // The faces come from the server (portrait.analyze on the corrected frame) and
 // are only fetched once the panel is opened, so a photo nobody retouches never
 // runs the face model.
@@ -5277,15 +5295,20 @@ function buildFilmFields() {
 // or null for the panel's (every face without its own).
 const portraitState = { faces: null, rel: null, key: "", selected: null };
 // Mirrors portrait.DEFAULT_PORTRAIT, every one neutral at 0: the skin, eyes and
-// teeth are 0..100, the face's shape -100..100 (reshape.SHAPE_KEYS).
+// teeth are 0..100, the face's shape and the body's -100..100 (reshape.SHAPE_KEYS,
+// bodyshape.KEYS).
+const FACE_SHAPE_KEYS = ["eye_size", "face_width", "jaw_width", "chin_length", "nose_width", "mouth_width"];
+const BODY_SHAPE_KEYS = ["body_width", "shoulders", "waist", "arms", "legs", "leg_length", "head_size"];
 const PORTRAIT_KEYS = ["skin_tone", "smooth", "wrinkles", "dark_circles", "neck", "teeth", "eyes", "stray_hair", "clothes",
-                       "eye_size", "face_width", "jaw_width", "chin_length", "nose_width", "mouth_width"];
+                       ...FACE_SHAPE_KEYS, ...BODY_SHAPE_KEYS];
 // What the panel's summary calls each, when it is set.
 const PORTRAIT_SHORT = { skin_tone: "skin tone", smooth: "smooth", wrinkles: "wrinkles", dark_circles: "circles",
                          neck: "neck", teeth: "teeth", eyes: "eyes", stray_hair: "stray hair",
                          clothes: "clothes", eye_size: "eye size",
                          face_width: "face", jaw_width: "jaw", chin_length: "chin",
-                         nose_width: "nose", mouth_width: "mouth" };
+                         nose_width: "nose", mouth_width: "mouth",
+                         body_width: "body", shoulders: "shoulders", waist: "waist", arms: "arms",
+                         legs: "legs", leg_length: "leg length", head_size: "head" };
 
 async function loadPortraitFaces() {
   const key = `${editSession.relPath}#${JSON.stringify(opticsPayload())}`;
@@ -5311,6 +5334,16 @@ async function loadPortraitFaces() {
 // them: within half the face's width, the nearest.
 function portraitSet(p) {
   return !!p && (PORTRAIT_KEYS.some((k) => p[k]) || (p.faces || []).length > 0);
+}
+// The panel, and every face's own settings, without the values of `keys`.
+function portraitWithout(p, keys) {
+  const drop = (o) => Object.fromEntries(Object.entries(o).filter(([k]) => !keys.includes(k)));
+  const out = drop(clonePortrait(p));
+  if (out.faces) out.faces = out.faces.map(drop);
+  return portraitSet(out) ? out : null;
+}
+function portraitHas(p, keys) {
+  return !!p && [p, ...(p.faces || [])].some((o) => keys.some((k) => o[k]));
 }
 function clonePortrait(p) {
   const out = { ...p };
@@ -5387,12 +5420,18 @@ function selectPortraitFace(i) {
 
 // A click on a face's box while the panel is open selects that face. Faces
 // overlap rarely; the smallest box under the click wins.
+// A smaller head or longer legs move a face from where it was found; the last render
+// says where to.
+function shownFaceBox(i) {
+  const at = editSession.faceBoxes;
+  return at && at.length === portraitState.faces.length ? at[i] : portraitState.faces[i].box;
+}
 function portraitFaceAt(f) {
   // A box that is not drawn is not a target either: clicks go to the photo.
   if (!portraitShown() || !portraitState.faces || !editSession.showFaces) return -1;
   let hit = -1, area = Infinity;
   portraitState.faces.forEach((face, i) => {
-    const [x, y, w, h] = face.box;
+    const [x, y, w, h] = shownFaceBox(i);
     if (f.x >= x && f.x <= x + w && f.y >= y && f.y <= y + h && w * h < area) { hit = i; area = w * h; }
   });
   return hit;
@@ -5461,7 +5500,7 @@ function drawPortraitFaces(ctx, mr) {
   ctx.save();
   ctx.font = "600 12px system-ui, sans-serif";
   portraitState.faces.forEach((f, i) => {
-    const [x, y, w, h] = f.box;
+    const [x, y, w, h] = shownFaceBox(i);
     const px = fx2px(mr, x), py = fy2px(mr, y);
     const selected = portraitState.selected === i;
     const own = !!faceEntry(editSession.edit.portrait, f);
@@ -7021,13 +7060,17 @@ function setEditTool(tool) {
     : tool === "redeye" ? "Drag from the centre of the pupil out to the edge of the iris"
     : tool === "peteye" ? "Drag from the centre of the eye out to the edge of the glow"
     : "";
+  const reshaped = !!editSession.edit && portraitHas(editSession.edit.portrait, reshapeKeys());
   const hint = $("#edit-tool-hint");
-  hint.textContent = text;
+  hint.textContent = text && placingTool(tool) && reshaped ? `${text} · shape changes show again when the tool is put down` : text;
   hint.classList.toggle("hidden", !text);
   // Arming or dropping the crop tool changes whether the frame is shown cropped,
-  // so the preview has to be asked for again.
+  // and a tool that places something whether anybody is shown reshaped, so the
+  // preview has to be asked for again.
   if (was === "crop" || tool === "crop") {
     syncCropControls();
+    fetchEditPreview(true);
+  } else if (reshaped && placingTool(was) !== placingTool(tool)) {
     fetchEditPreview(true);
   }
   drawOverlay();
@@ -10442,6 +10485,11 @@ function showModalImage(photo, rel) {
       if (!(st.ready && st.on)) {
         why = `This edit uses AI denoise, which is ${st.ready ? "switched off" : "not downloaded"} (Preferences, AI models)`;
       }
+    }
+    if (photo.edit && portraitHas(photo.edit.portrait, BODY_SHAPE_KEYS)) {
+      const st = await modelStatus("body");
+      if (seq !== modalLoadSeq) return;
+      if (!st.ready) why = "This edit changes a body's shape, and the model that finds it is not downloaded (Preferences, AI models)";
     }
     note.textContent = `${why}; this is its thumbnail.`;
     note.classList.remove("hidden");
@@ -14920,7 +14968,7 @@ const GUIDES = [
         target: '[data-field="glow"]' },
       { title: "Face shape last",
         body: "Adjust <b>Face shape</b> last, in small amounts. Hold <kbd>C</kbd> to compare with the original so the face keeps its character.",
-        target: portraitRows("eye_size", "face_width", "jaw_width", "chin_length", "nose_width", "mouth_width") },
+        target: portraitRows(...FACE_SHAPE_KEYS) },
     ],
   },
 ];

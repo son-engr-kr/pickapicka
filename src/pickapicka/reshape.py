@@ -100,7 +100,7 @@ from typing import Any
 import cv2
 import numpy as np
 
-from . import faceparams
+from . import bodyshape, faceparams
 
 SHAPE_KEYS = ("eye_size", "face_width", "jaw_width", "chin_length", "nose_width", "mouth_width")
 SHAPE_RANGE = (-100, 100)
@@ -146,8 +146,8 @@ _SUBPIXEL = 32             # cv2.INTER_TAB_SIZE: the steps remap resolves a pixe
 
 
 def is_active(params: dict[str, Any] | None) -> bool:
-    """Whether any face, by the panel or by its own settings, is reshaped."""
-    return faceparams.anything(params, SHAPE_KEYS)
+    """Whether any face or body, by the panel or by its own settings, is reshaped."""
+    return faceparams.anything(params, SHAPE_KEYS + bodyshape.KEYS)
 
 
 # ----- planning: landmarks and sliders to primitive warps -------------------
@@ -334,22 +334,31 @@ def _merged_boxes(boxes: list[tuple[float, float, float, float]]) -> list[list[f
 def apply_reshape(img: np.ndarray, params: dict[str, Any] | None,
                   faces: list[dict[str, Any]] | None,
                   roi: tuple[float, float, float, float] = FULL_ROI) -> np.ndarray:
-    """Warp every face in float32 RGB [0,1]. `roi` is where `img` sits in the
-    frame, the same contract as `editing.render`."""
+    """Warp every face and body in float32 RGB [0,1]. `roi` is where `img` sits in
+    the frame, the same contract as `editing.render`. A face whose body has a slider
+    set brings what `bodyshape.find` found of it as "body"."""
     assert img.dtype == np.float32, "apply_reshape works in float32"
     if not is_active(params) or not faces:
         return img
     frame_w, frame_h, ox, oy = _frame(img.shape, roi)
     h, w = img.shape[:2]
-    per_face = []
+    per_face, bodies = [], []
     for face in faces:
+        own = faceparams.for_face(params, face, frame_w, frame_h)
+        if bodyshape.is_set(own):
+            assert "body" in face, "reshaping a body needs what bodyshape.find found of it"
+            body = face["body"] and bodyshape.warp(face["body"], own)
+            if body is not None:
+                bodies.append(body)
         if face["box"][2] * frame_w < 16:
             continue            # a few pixels on a thumbnail: nothing to see
-        moves, scalings = plan(face, faceparams.for_face(params, face, frame_w, frame_h), frame_w, frame_h)
+        moves, scalings = plan(face, own, frame_w, frame_h)
         boxes = _support(moves, scalings)
         if boxes:
             per_face.append((moves, scalings, (min(b[0] for b in boxes), min(b[1] for b in boxes),
                                                max(b[2] for b in boxes), max(b[3] for b in boxes))))
+    if bodies:
+        return _with_bodies(img, bodies, per_face, (frame_w, frame_h, ox, oy))
     if not per_face:
         return img
     out = img
@@ -384,6 +393,76 @@ def apply_reshape(img: np.ndarray, params: dict[str, Any] | None,
     return out
 
 
+_BLOCK = 512               # rows warped at a time: an export's maps are as big as the photo
+
+
+def _with_bodies(img: np.ndarray, bodies: list["bodyshape.Warp"], per_face: list[tuple],
+                 frame: tuple[float, float, float, float]) -> np.ndarray:
+    """`img` with its bodies reshaped, and the faces' own warps on them.
+
+    Each stage is worked out on the one before it, undone from the last to the first: the
+    rows stretched for longer legs, then the bodies, then the faces, whose landmarks
+    are where the photo has them and not where a smaller head has gone."""
+    frame_w, frame_h, ox, oy = frame
+    h, w = img.shape[:2]
+    out = np.empty_like(img)
+    xs = np.arange(w, dtype=np.float64) + ox
+    made = []
+    for moves, scalings, (x0, y0, x1, y1) in per_face:
+        fx, fy = np.arange(math.floor(x0) - 1.0, x1 + 2.0), np.arange(math.floor(y0) - 1.0, y1 + 2.0)
+        made.append((fx[0], fy[0], np.dstack(field(moves, scalings, fx, fy)).astype(np.float32)))
+    for top in range(0, h, _BLOCK):
+        ys = np.arange(top, min(h, top + _BLOCK), dtype=np.float64) + oy
+        rows = bodyshape.rows_at(bodies, ys, frame_h)
+        dx = np.zeros((len(ys), w), np.float64)
+        dy = np.zeros_like(dx)
+        for b in bodies:
+            bodyshape.add_field(b, dx, dy, xs, ys + rows, frame_w, frame_h)
+        dy += rows[:, None]
+        for x0, y0, move in made:
+            r = np.flatnonzero((ys + dy.max(axis=1) > y0) & (ys + dy.min(axis=1) < y0 + move.shape[0]))
+            if not len(r):
+                continue
+            part = slice(r[0], r[-1] + 1)
+            at_x, at_y = (xs[None, :] + dx[part] - x0), (ys[part, None] + dy[part] - y0)
+            more = cv2.remap(move, at_x.astype(np.float32), at_y.astype(np.float32), cv2.INTER_LINEAR,
+                             borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+            dx[part] += more[..., 0]
+            dy[part] += more[..., 1]
+        # Rounded first, as for the faces in `apply_reshape`.
+        map_x = (np.arange(w, dtype=np.float64)[None, :] + np.round(dx * _SUBPIXEL) / _SUBPIXEL).astype(np.float32)
+        map_y = ((ys - oy)[:, None] + np.round(dy * _SUBPIXEL) / _SUBPIXEL).astype(np.float32)
+        out[top:top + len(ys)] = cv2.remap(img, map_x, map_y, cv2.INTER_LANCZOS4, borderMode=cv2.BORDER_REFLECT_101)
+    return np.clip(out, 0.0, 1.0, out=out)
+
+
+def boxes(params: dict[str, Any] | None, faces: list[dict[str, Any]],
+          frame_w: float, frame_h: float) -> list[list[float]] | None:
+    """Where each face's box is once the bodies are reshaped, for whoever outlines the faces;
+    None when no body is. The warp says where a place's content comes from; a corner's
+    new place is the one whose content comes from the corner."""
+    bodies = [bodyshape.warp(f["body"], own) for f in faces if f.get("body")
+              and bodyshape.is_set(own := faceparams.for_face(params, f, frame_w, frame_h))]
+    if not bodies:
+        return None
+
+    def lands(x: float, y: float) -> tuple[float, float]:
+        px, py = x, y
+        for _ in range(5):
+            down = float(bodyshape.rows_at(bodies, np.array([py]), frame_h)[0])
+            dx, dy = np.zeros((1, 1)), np.zeros((1, 1))
+            for b in bodies:
+                bodyshape.add_field(b, dx, dy, np.array([px]), np.array([py + down]), frame_w, frame_h)
+            px, py = x - float(dx[0, 0]), y - down - float(dy[0, 0])
+        return px, py
+    out = []
+    for f in faces:
+        x, y, w, h = f["box"]
+        (x0, y0), (x1, y1) = lands(x * frame_w, y * frame_h), lands((x + w) * frame_w, (y + h) * frame_h)
+        out.append([x0 / frame_w, y0 / frame_h, (x1 - x0) / frame_w, (y1 - y0) / frame_h])
+    return out
+
+
 def padding(params: dict[str, Any] | None, faces: list[dict[str, Any]] | None,
             frame_long: float) -> float:
     """Pixels of neighbourhood a window render needs for the warp: how far any
@@ -395,10 +474,12 @@ def padding(params: dict[str, Any] | None, faces: list[dict[str, Any]] | None,
     taken half again as large, since a coarse grid can fall beside the peak."""
     if not is_active(params) or not faces:
         return 0.0
-    worst = 0.0
+    worst, bodies = 0.0, 0.0
     for face in faces:
-        moves, scalings = plan(face, faceparams.for_face(params, face, frame_long, frame_long),
-                               frame_long, frame_long)
+        own = faceparams.for_face(params, face, frame_long, frame_long)
+        if face.get("body") and bodyshape.is_set(own):
+            bodies = max(bodies, bodyshape.reach(bodyshape.warp(face["body"], own)) * frame_long)
+        moves, scalings = plan(face, own, frame_long, frame_long)
         boxes = _support(moves, scalings)
         if not boxes:
             continue
@@ -406,4 +487,4 @@ def padding(params: dict[str, Any] | None, faces: list[dict[str, Any]] | None,
         x1, y1 = max(b[2] for b in boxes), max(b[3] for b in boxes)
         dx, dy = field(moves, scalings, np.linspace(x0, x1, 96), np.linspace(y0, y1, 96))
         worst = max(worst, float(np.sqrt(dx * dx + dy * dy).max()))
-    return 1.5 * worst + _LANCZOS_REACH + 2.0
+    return 1.5 * worst + bodies + _LANCZOS_REACH + 2.0

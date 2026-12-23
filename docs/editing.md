@@ -380,9 +380,10 @@ Two stages that fix the captured image rather than interpret it, and they run
   either end, folds the photo over: the most any patch was squeezed was to 57%
   of its area, in the ring round an enlarged eye.
 - The warp is the last thing applied to the face, after the skin, the heals and
-  the masks, so everything placed on the face moves with it. What does not
-  follow is something drawn on the reshaped preview: a heal or a brush placed
-  where the face moved lands up to that movement away from where it was drawn.
+  the masks, so everything placed on the face moves with it. Heals and masks are
+  stored where the photo itself has them, so while a tool that places one is out
+  the preview shows everybody as they were, and the new shapes come back when it
+  is put down.
 - The background beside a moved jaw stretches with it, as it does in any
   liquify: the warp reaches 45% of the distance between the eyes past the jaw
   line. On a plain backdrop it does not show; a straight line that close to a
@@ -393,6 +394,36 @@ Two stages that fix the captured image rather than interpret it, and they run
   is not visibly softer than the skin beside it.
 - Faces are found once per photo when the panel is opened, and marked on the
   photo while it is open. A face under about 4% of the frame is left alone.
+
+### Body shape
+
+- **Body width, Shoulders, Waist, Arms, Legs, Leg length and Head size**, each
+  -100 to 100, move the body under every face. Like Face shape it is a warp and
+  paints nothing in. A model finds the joints the first time: RTMPose-s, 20 MB,
+  downloaded from OpenMMLab once you agree to it, and run on this computer.
+- At the end of a slider the whole width changes by 10%, the shoulders by 10%,
+  the waist by 15%, the arms by 16%, the legs by 13%, and the head and the
+  length of the legs by 9%. A limb changes less where it leaves the trunk.
+- A part is scaled evenly from its bones, not pulled in at its outline, so the
+  stripes of a shirt all get narrower by the same bit. An arm that hangs beside a
+  slimmer waist keeps its own width, a hand on the hip goes with the hip, and
+  hands and faces keep their size.
+- What is right behind the body moves with it, less and less, down to nothing
+  1.7 face widths away. **A straight line close to the body bends a little**, and
+  clearly only with several sliders at their ends. No place is squeezed below
+  about 40% of its area: on 37 real photos the tightest kept 40% with all but
+  Leg length at -100, and nothing folded over.
+- **Leg length works on whole rows of the photo**, from the hips down to the
+  feet, so no line bends at all. Whoever stands beside is stretched with them.
+  The room comes from the floor and from over the head, at most a third of each,
+  and feet that were in the picture stay in it. For somebody who sits it does
+  nothing, and legs cut off by the edge of the photo can only get longer.
+- Between two people each place belongs to whoever's bones are nearer, so making
+  one slimmer leaves the other as they were, and nobody else's face moves.
+- It needs a face, both shoulders in sight, and a face of at least 16 pixels in
+  the preview. With no body to be found the sliders do nothing.
+- Without the model the editor offers to download it, an export says which model
+  is missing, and the grid shows the photo with the rest of its edit.
 
 ### One face at a time
 

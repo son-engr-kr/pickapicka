@@ -274,8 +274,11 @@ Warps:
 
 A pose model (RTMPose or MoveNet, 10–30 MB ONNX) plus the Batch 3 person mask.
 
-- AI Body Editor, Flat Stomach Photo Editor — mesh warp driven by the skeleton,
-  bounded by the person mask so the background does not follow
+- ~~AI Body Editor, Flat Stomach Photo Editor~~ `done` as the Portrait panel's
+  **Body shape** (`bodyshape.py`): seven sliders, a warp by the skeleton RTMPose
+  finds (`pose.py`). The background near the body does follow, fading out: held
+  still right up to the outline it would have to be painted in. No person
+  detector, as the face says better whose body it is.
 - AI Hand Rejuvenation — the frequency-separation work of Batch 4 on hands
 
 ## Batch 6 — the baked-layer architecture, then inpainting
