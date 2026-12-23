@@ -1680,6 +1680,42 @@ input[type="range"] { accent-color: var(--accent); }
 .grade-zone.active { border-color: var(--accent); color: var(--ink); }
 .grade-zone.touched::after { content: ""; position: absolute; top: 3px; right: 3px;
   width: 5px; height: 5px; border-radius: 999px; background: var(--accent); }
+/* The wheel is drawn in a box 200 across and its disc fills the middle 70% of it
+   (WHEEL_R in app.js); the angles go round the outside. */
+.grade-tool { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); }
+.grade-wheel { position: relative; flex: none; width: 176px; height: 176px;
+  cursor: crosshair; touch-action: none; user-select: none; -webkit-user-select: none; }
+.grade-disc { position: absolute; inset: 15%; border-radius: 50%;
+  background: radial-gradient(circle, var(--raised) 4%, transparent 72%),
+    conic-gradient(#f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00); }
+.grade-wheel svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.grade-wheel text { text-anchor: middle; dominant-baseline: central; font-size: 11px; fill: var(--ink-dim); }
+.grade-anchor { cursor: pointer; }
+.grade-anchor:hover { fill: var(--ink); }
+.grade-hand { cursor: grab; }
+.grade-hand line { stroke: rgba(255, 255, 255, 0.55); stroke-width: 1.5; }
+.grade-hand .tip { fill: rgba(255, 255, 255, 0.75); }
+.grade-hand .knob { fill: var(--panel); stroke: var(--hue); stroke-width: 2.5; }
+.grade-hand text { font-size: 10.5px; font-weight: 700; fill: var(--ink-dim); pointer-events: none; }
+.grade-hand.on line { stroke: #fff; stroke-width: 2; }
+.grade-hand.on .tip { fill: #fff; }
+.grade-hand.on .knob { fill: #fff; }
+.grade-hand.on text { fill: #111; }
+/* No min-width of its own: a longer label must not drop the column under the
+   wheel for one zone and not for the next. */
+.grade-side { flex: 1 1 150px; min-width: 0; display: flex; flex-direction: column; gap: var(--s2); }
+.grade-now { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; min-height: 34px;
+  align-content: center; font-size: var(--fs-md); color: var(--ink-dim); }
+.grade-now b { color: var(--ink); font-variant-numeric: tabular-nums; }
+.grade-now-note { flex-basis: 100%; font-size: var(--fs-xs); color: var(--ink-faint); }
+.grade-relations { display: flex; flex-direction: column; gap: var(--s1); }
+.grade-rel { display: flex; align-items: center; gap: 6px; padding: 4px 7px; font-size: var(--fs-xs);
+  border-radius: 6px; color: var(--ink-dim); text-align: left; }
+.grade-rel.hidden { display: none; }
+.grade-rel.on { border-color: var(--accent); color: var(--ink); }
+.grade-rel .hsl-swatch { flex: none; width: 10px; height: 10px; background: var(--line-strong); }
+.grade-rel-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.grade-rel-deg { font-family: var(--mono); font-variant-numeric: tabular-nums; color: var(--ink); }
 .grade-globals { margin-top: var(--s2); padding-top: var(--s1);
   border-top: 1px solid var(--line); }
 #grade-summary-state { color: var(--accent); font-weight: 500;
@@ -2122,7 +2158,11 @@ input[type="range"] { accent-color: var(--accent); }
 .guide-check { flex: none; width: 20px; height: 20px; border-radius: 999px;
   align-items: center; justify-content: center;
   background: rgba(70, 167, 88, 0.2); color: var(--pick); }
-#guide-check.hidden { display: none; }
+/* Its room is kept: a tick that wrapped the title made the card taller after it
+   was placed, and pushed its buttons off the bottom of the window. */
+#guide-check.hidden { visibility: hidden; }
+#guide-body ul { margin: var(--s2) 0 0; padding: 0; list-style: none;
+  display: flex; flex-direction: column; gap: 6px; }
 #guide-body { font-size: var(--fs-md); line-height: 1.55; color: var(--ink-dim); }
 #guide-body b { color: var(--ink); }
 #guide-body kbd { font-family: var(--mono); font-size: var(--fs-xs); padding: 0 5px;
@@ -2723,6 +2763,11 @@ button.primary:disabled { background: var(--raised); border-color: var(--line); 
   background: linear-gradient(to right, #4f7fd6, #b9b9c0 50%, #e0a93c); }
 #edit-modal input[data-edit="tint"]::-webkit-slider-runnable-track {
   background: linear-gradient(to right, #4fb35c, #b9b9c0 50%, #c65ac4); }
+/* And a zone's Hue, the wheel unrolled from red round to red. */
+#edit-modal input[data-grade="hue"]::-webkit-slider-runnable-track {
+  background: linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00); }
+#edit-modal input[data-grade="hue"]::-moz-range-track {
+  background: linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00); }
 
 /* =====================================================================
    Start screen: the projects, big, with where they are kept in a menu

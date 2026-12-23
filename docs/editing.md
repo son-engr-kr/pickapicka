@@ -765,7 +765,27 @@ Two stages that fix the captured image rather than interpret it, and they run
 - Luminance moves a region towards white or black and never past either, so a
   lifted shadow keeps its colour instead of clipping grey.
 - Hue on its own does nothing: it is a direction, and strength is the distance.
-  The panel says so rather than showing a number that is having no effect.
+  The panel says so rather than showing a number that is having no effect, and
+  keeps a hue set first until its strength follows.
+- **A hue is an angle**: red 0, yellow 60, green 120, cyan 180, blue 240, magenta
+  300. It can be worked out and typed (click its number) rather than hunted for,
+  and it goes round, so 370 is 10 and -150 is 210.
+- **The wheel** shows each zone as a hand: where it points is the hue, how far it
+  reaches the strength. Drag inside the disc for both or along its rim for the
+  hue alone, or click one of the six angles. Two opposite hues make one straight
+  line.
+- **By the wheel** are the hues that follow from the other zones, set with a
+  press. For shadows and highlights that is the other one's **Opposite**, 180
+  degrees on. For midtones it is **Halfway** between the two ends, or **Next to
+  highlights** and **Next to shadows**, 15 and 40 degrees along the same arc.
+  Orange at 30 with sky blue at 210 gives 120, 45 and 170. Opposite tints of one
+  strength cancel where the two zones meet, so they leave no third colour
+  between them.
+- **Strength is not Lightroom's Saturation.** The angles carry over from a
+  Lightroom recipe, the amounts do not. On frames of a screen recording where
+  only that slider moved, Lightroom's 41 on the shadows (hue 190) came nearest to
+  a Strength of 68, and 49 points more on the highlights (hue 30) to 33. That is
+  one photo, so take it as a reason to judge by eye, not as a conversion.
 
 ## Texture, dehaze and noise
 
@@ -1232,10 +1252,10 @@ each photo's own light, and the rest is copied.
 ## Guides
 
 A guide is a step-by-step walk-through of an editing method (cooling skin on a
-layer rather than paling it, building a film look, separating a warm subject
-from cool surroundings, leading the eye across a landscape, or retouching a
-natural portrait), kept in the editor so a recipe does not have to be
-remembered.
+layer rather than paling it, building a film look, grading by hue angle,
+separating a warm subject from cool surroundings, leading the eye across a
+landscape, or retouching a natural portrait), kept in the editor so a recipe does
+not have to be remembered.
 
 Press **Guides** in the action bar beside **Auto**, pick a guide from the list,
 and press **Start**. Each step opens the right tab and panel, highlights the
@@ -1247,6 +1267,12 @@ dimming the photo.
   yourself and judge this frame by eye. Setup steps that create and select a
   layer (such as an automatic Skin, Subject or Background mask) offer a **Do
   it** button so the sliders that follow act on that layer.
+- **A hue it works out, it can set.** The two guides on hue angle, *Teal and
+  orange* (30 and 190 degrees) and *Opposite colours, with a midtone* (180 degrees
+  apart, and a third between), have a button such as **Set 30°**. That is
+  arithmetic, and shows nothing until you raise the Strength, which stays yours.
+  The opposite is worked out from the highlights as you set them, so the guide
+  works from any first colour.
 - **A step on a layer waits for that layer.** "Cool the skin" points at the
   layer list, with Do it, until the Skin layer is the one selected, and only
   then at Temperature. Skipping a setup step with Next can therefore never send

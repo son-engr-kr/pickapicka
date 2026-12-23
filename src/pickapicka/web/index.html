@@ -1260,8 +1260,8 @@
           <div class="guide-panel hidden" id="guide-panel" role="dialog" aria-label="Editing guides">
             <div class="guide-list" id="guide-list"></div>
             <p class="mask-help">Pick a method and walk through it step by step. A guide
-              points to each control and explains what to look for; it never sets slider
-              values for you.</p>
+              points to each control and explains what to look for; how far to move it
+              is always yours to judge.</p>
           </div>
         </div>
         <!-- Presets sit above the tabs: one carries parts from any of them. While
@@ -1447,11 +1447,18 @@
               <summary>Color Grading <span id="grade-summary-state"></span></summary>
               <div class="edit-group-body">
                 <p class="hsl-note">
-                  A hue and a strength per tonal region. Adding colour never moves
-                  brightness: every tint is a vector with zero luma, so the
-                  exposure you set stays the exposure you get.
+                  A hue and a strength per tonal region. The hue is an angle on
+                  the wheel, so you can type it: click its number. Adding colour
+                  never moves brightness.
                 </p>
                 <div class="grade-zones" id="grade-zones"></div>
+                <div class="grade-tool">
+                  <div class="grade-wheel" id="grade-wheel"></div>
+                  <div class="grade-side">
+                    <div class="grade-now" id="grade-now"></div>
+                    <div class="grade-relations" id="grade-relations"></div>
+                  </div>
+                </div>
                 <div class="grade-fields" id="grade-fields"></div>
                 <div class="grade-globals" id="grade-globals"></div>
                 <button class="hsl-reset" id="grade-reset" type="button">Reset zone</button>

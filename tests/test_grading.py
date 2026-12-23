@@ -279,6 +279,19 @@ def test_tint_vectors_are_luma_free_and_evenly_strong() -> None:
     assert np.allclose(grading._tint_vector(370), grading._tint_vector(10))
 
 
+def test_opposite_hues_cancel_where_their_zones_meet() -> None:
+    """The editor offers a zone the hue 180 degrees from another's, and says the
+    two leave no third colour between them."""
+    for hue in range(0, 180, 7):
+        np.testing.assert_allclose(grading._tint_vector(hue), -grading._tint_vector(hue + 180), atol=1e-6)
+    grey = _grey(0.5)
+    ends = {"highlights": {"hue": 30, "sat": 100}, "shadows": {"hue": 210, "sat": 100}, "blending": 100}
+    np.testing.assert_allclose(grading.apply_grading(grey, ends), grey, atol=1e-3)
+    # not so for teal, which is 20 degrees short of orange's opposite
+    teal = grading.apply_grading(grey, {**ends, "shadows": {"hue": 190, "sat": 100}})
+    assert np.abs(teal - grey).max() > 1e-3
+
+
 def test_grading_is_pointwise() -> None:
     """The strongest form of the resolution guarantee the pipeline works for: a
     colour maps to a colour with no reference to a pixel's neighbours, so the

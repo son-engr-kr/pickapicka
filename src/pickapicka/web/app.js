@@ -3917,7 +3917,8 @@ function sliderAttrs(f) {
   return `min="${f.min}" max="${f.max}" step="${log ? "any" : fine}"`
     + ` data-coarse="${coarse}" data-fine="${fine}"` + (log ? ` data-curve="log2"` : "")
     + (f.hardMin != null ? ` data-hard-min="${f.hardMin}" data-hard-max="${f.hardMax}"`
-        + ` data-soft-min="${f.min}" data-soft-max="${f.max}"` : "");
+        + ` data-soft-min="${f.min}" data-soft-max="${f.max}"` : "")
+    + (f.wrap ? ` data-wrap="${f.wrap}"` : "");
 }
 
 const curveToValue = (p, max) =>
@@ -4090,6 +4091,9 @@ function stepDecimals(step) {
 }
 
 function setSliderTo(sl, v) {
+  // An angle goes round: 190 + 180 typed as 370 is 10, not the end of the slider.
+  const turn = Number(sl.dataset.wrap);
+  if (turn) v = ((v % turn) + turn) % turn;
   sl.value = String(v);   // the browser clamps it to min..max and snaps it to step
   sl.dispatchEvent(new Event("input", { bubbles: true }));
   sl.dispatchEvent(new Event("change", { bubbles: true }));
@@ -4898,19 +4902,20 @@ window.addEventListener("beforeunload", (e) => {
 });
 
 // ---------- colour grading ----------
-// Mirrors grading.ZONES. A wheel is a hue plus a strength; the panel shows them
-// as two sliders rather than a dial because a slider can be typed into, nudged
-// with an arrow key and read at a glance, and a dial cannot.
+// Mirrors grading.ZONES. A zone is a hue plus a strength, set with two sliders:
+// a slider can be typed into, nudged with an arrow key and read at a glance, and
+// a dial cannot. The wheel over them shows what sliders cannot: which colour an
+// angle is, and how the three hues stand to each other.
 const GRADE_ZONES = [
   { k: "shadows",    label: "Shadows" },
   { k: "midtones",   label: "Midtones" },
   { k: "highlights", label: "Highlights" },
 ];
 const GRADE_FIELDS = [
-  { k: "hue", label: "Hue", min: 0, max: 359, fine: 1,   // whole degrees, as grading.normalize keeps them
-    hint: "Which way to push this tonal region. Does nothing on its own \u2014 raise Strength." },
+  { k: "hue", label: "Hue", min: 0, max: 359, fine: 1, wrap: 360,   // whole degrees, as grading.normalize keeps them
+    hint: "The colour to push this region towards, as an angle on the wheel. Click the number to type one. Does nothing until Strength is raised." },
   { k: "sat", label: "Strength", min: 0, max: 100,
-    hint: "How far to push it. Brightness is untouched at any setting." },
+    hint: "How far to push it. Brightness is untouched at any setting. Not on the scale of Lightroom's Saturation, so go by eye rather than by a number from there." },
   { k: "lum", label: "Luminance", min: -100, max: 100,
     hint: "Lift or drop this region, towards white or black and never past either." },
 ];
@@ -4920,7 +4925,29 @@ const GRADE_GLOBALS = [
   { k: "balance", label: "Balance", min: -100, max: 100, dflt: 0,
     hint: "Slides the split between shadows and highlights." },
 ];
-const gradeState = { zone: "shadows", built: false };
+const gradeState = { zone: "shadows" };
+
+// The wheel has red at the top and runs clockwise, 60 degrees a colour. Its disc
+// reaches WHEEL_R in a box 200 across (.grade-disc paints it to the same size).
+const WHEEL_R = 70;
+const WHEEL_RIM = 0.86;   // grabbed from here out, a drag turns the hue and leaves Strength be
+const WHEEL_ANCHORS = [
+  [0, "Red"], [60, "Yellow"], [120, "Green"], [180, "Cyan"], [240, "Blue"], [300, "Magenta"],
+];
+// What a hue is called, below each angle.
+const HUE_NAMES = [
+  [15, "Red"], [38, "Orange"], [53, "Amber"], [75, "Yellow"], [105, "Lime"], [135, "Green"],
+  [160, "Mint"], [185, "Cyan"], [203, "Teal"], [226, "Sky blue"], [255, "Blue"],
+  [285, "Violet"], [315, "Magenta"], [345, "Pink"], [360, "Red"],
+];
+const hueName = (h) => HUE_NAMES.find(([end]) => h < end)[1];
+const hueCss = (h) => `hsl(${h} 100% 50%)`;
+const wrapHue = (h) => ((Math.round(h) % 360) + 360) % 360;
+// The short way round from one hue to another: -179 to 180 degrees.
+function hueTurn(from, to) {
+  const d = wrapHue(to - from);
+  return d > 180 ? d - 360 : d;
+}
 
 function currentGrading() { return adjTarget().grading || {}; }
 function gradeZoneVals(zone) { return currentGrading()[zone] || {}; }
@@ -4933,15 +4960,64 @@ function gradeGlobal(k, dflt) {
   return v == null ? dflt : r1(v);
 }
 
-function buildGradeFields() {
-  if (gradeState.built) return;
+// A zone's hue, or null while it has none: at 0 with no strength nobody has set it.
+function gradeHue(zone) {
+  const v = gradeZoneVals(zone);
+  return r1(v.hue) || r1(v.sat) ? wrapHue(r1(v.hue)) : null;
+}
+
+// The hues a zone can take from the others, worked out rather than found by eye.
+// Opposites are 180 degrees apart, and their tints cancel where the two zones
+// meet (grading._tint_vector). A midtone goes on the arc between the two
+// ends: halfway, or beside one of them, since colours within 60 degrees go
+// together. The steps of 15 and 40 are a colour lecture's: orange at 30 with
+// sky blue at 210 takes amber at 45, green at 120 or cyan at 170.
+function gradeRelations(zone) {
+  const hi = gradeHue("highlights"), sh = gradeHue("shadows");
+  if (zone !== "midtones") {
+    const [name, h] = zone === "shadows" ? ["highlights", hi] : ["shadows", sh];
+    return [{ label: `Opposite ${name}`, hue: h === null ? null : wrapHue(h + 180) }];
+  }
+  let beside = () => null, mid = null;
+  if (hi !== null && sh !== null) {
+    // Two exact opposites have a middle on either side: the mean of the two
+    // numbers is the one taken.
+    mid = wrapHue((hi + sh) / 2 + (Math.abs(hi - sh) > 180 ? 180 : 0));
+    beside = (h, step) => {
+      const turn = hueTurn(h, mid);
+      return wrapHue(h + Math.sign(turn) * Math.min(step, Math.abs(turn)));
+    };
+  }
+  return [
+    { label: "Next to highlights", hue: beside(hi, 15) },
+    { label: "Halfway", hue: mid },
+    { label: "Next to shadows", hue: beside(sh, 40) },
+  ];
+}
+
+function bindGradePanel() {
   const row = (f, attr) =>
-    `<label class="look-row" title="${escapeHtml(f.hint)}">` +
+    `<label class="look-row" data-${attr}-row="${f.k}" title="${escapeHtml(f.hint)}">` +
     `<span class="look-label">${f.label}</span>` +
     `<input type="range" data-${attr}="${f.k}" ${sliderAttrs(f)} />` +
     `<span class="look-val" data-${attr}-val="${f.k}"></span></label>`;
+  // The buttons are made once and only relabelled: rebuilt on every change, one
+  // pressed while a typed hue was still open went away under the pointer (the
+  // press closes the field, which sets the hue) and the click with it.
+  $("#grade-zones").innerHTML = GRADE_ZONES.map((z) =>
+    `<button type="button" class="grade-zone" data-grade-zone="${z.k}">${z.label}</button>`).join("");
+  $("#grade-zones").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-grade-zone]");
+    if (b) setGradeZone(b.dataset.gradeZone);
+  });
+  $("#grade-relations").innerHTML = (`<button type="button" class="grade-rel"><span class="hsl-swatch"></span>` +
+    `<span class="grade-rel-label"></span><span class="grade-rel-deg"></span></button>`).repeat(3);   // a midtone's
+  $("#grade-relations").addEventListener("click", (e) => {
+    const b = e.target.closest(".grade-rel");
+    if (b) updateGradeZone({ hue: Number(b.dataset.hue) });
+  });
+  bindGradeWheel();
   const zoneWrap = $("#grade-fields");
-  if (!zoneWrap) return;
   zoneWrap.innerHTML = GRADE_FIELDS.map((f) => row(f, "grade")).join("");
   zoneWrap.addEventListener("input", (e) => {
     const sl = e.target.closest("input[type=range][data-grade]");
@@ -4953,42 +5029,131 @@ function buildGradeFields() {
     const sl = e.target.closest("input[type=range][data-gradeg]");
     if (sl) updateGrading({ [sl.dataset.gradeg]: parseFloat(sl.value) });
   });
-  gradeState.built = true;
+}
+
+const wheelAt = (deg, r) => {
+  const a = deg * Math.PI / 180;
+  return [Math.sin(a) * r, -Math.cos(a) * r].map((v) => Number(v.toFixed(2)));
+};
+
+function bindGradeWheel() {
+  const wheel = $("#grade-wheel");
+  wheel.innerHTML = `<div class="grade-disc"></div>` +
+    `<svg viewBox="-100 -100 200 200" role="img">` +
+    WHEEL_ANCHORS.map(([h, name]) => {
+      // Clear of the knob a hand on this very angle has, which would cover it.
+      const [sx, sy] = wheelAt(h, 1), side = Math.sign(sx);
+      return `<text class="grade-anchor" x="${side * 73}" y="${sy * 90}" data-wheel-hue="${h}"` +
+        ` style="text-anchor:${["end", "middle", "start"][side + 1]}">` +
+        `<title>${name}. Click to use ${h}\u00b0</title>${h}\u00b0</text>`;
+    }).join("") + `<g id="grade-hands"></g></svg>`;
+  const at = (e) => {
+    const box = wheel.getBoundingClientRect();
+    const x = (e.clientX - box.left) / box.width * 200 - 100;
+    const y = (e.clientY - box.top) / box.height * 200 - 100;
+    return { hue: wrapHue(Math.atan2(x, -y) * 180 / Math.PI), out: Math.hypot(x, y) / WHEEL_R };
+  };
+  wheel.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    // A typed hue still open is set as its field closes. Close it first, or the
+    // old number would land after the wheel's and take it back.
+    document.activeElement.blur();
+    const anchor = e.target.closest("[data-wheel-hue]");
+    if (anchor) { updateGradeZone({ hue: Number(anchor.dataset.wheelHue) }); return; }
+    const hand = e.target.closest("[data-hand]");
+    if (hand) setGradeZone(hand.dataset.hand);
+    wheel.setPointerCapture(e.pointerId);
+    // Inside the disc, how far out is the Strength, as on Lightroom's wheels.
+    const rimOnly = at(e).out >= WHEEL_RIM;
+    const move = (ev) => {
+      const { hue, out } = at(ev);
+      updateGradeZone(rimOnly ? { hue } : { hue, sat: Math.round(Math.min(1, out) * 100) });
+    };
+    const up = () => {
+      wheel.removeEventListener("pointermove", move);
+      wheel.removeEventListener("pointerup", up);
+      wheel.removeEventListener("pointercancel", up);
+      settleDrag();
+    };
+    wheel.addEventListener("pointermove", move);
+    wheel.addEventListener("pointerup", up);
+    wheel.addEventListener("pointercancel", up);
+    if (!hand) move(e);   // a hand is picked up where it is
+  });
+}
+
+// Each zone is a hand on the wheel: where it points is the hue, how far it
+// reaches the strength. Two opposites make one straight line.
+function renderGradeWheel() {
+  const hands = GRADE_ZONES
+    .map((z) => ({ ...z, hue: gradeHue(z.k), sat: r1(gradeZoneVals(z.k).sat), on: z.k === gradeState.zone }))
+    .filter((z) => z.hue !== null)
+    .sort((a, b) => a.on - b.on);   // the one being set is drawn over the others
+  const says = (z) => `${z.label}: ${z.hue}\u00b0 ${hueName(z.hue)}, strength ${z.sat}`;
+  $("#grade-hands").innerHTML = hands.map((z) => {
+    const [x, y] = wheelAt(z.hue, z.sat / 100 * WHEEL_R), [mx, my] = wheelAt(z.hue, WHEEL_R);
+    return `<g class="grade-hand${z.on ? " on" : ""}" data-hand="${z.k}"><title>${says(z)}</title>` +
+      (z.sat ? `<line x1="0" y1="0" x2="${x}" y2="${y}"/><circle class="tip" cx="${x}" cy="${y}" r="3.5"/>` : "") +
+      `<circle class="knob" cx="${mx}" cy="${my}" r="9" style="--hue:${hueCss(z.hue)}"/>` +
+      `<text x="${mx}" y="${my}">${z.label[0]}</text></g>`;
+  }).join("");
+  $("#grade-wheel svg").setAttribute("aria-label",
+    `Hue wheel. ${hands.length ? hands.map(says).join(". ") : "No colours yet"}`);
+
+  const hue = gradeHue(gradeState.zone), sat = r1(gradeZoneVals(gradeState.zone).sat);
+  $("#grade-now").innerHTML = hue === null ? `<span class="grade-now-note">No colour yet</span>`
+    : `<span class="hsl-swatch" style="background:${hueCss(hue)}"></span>` +
+      `<b>${hue}\u00b0</b> ${hueName(hue)}` +
+      // A hue with no strength behind it is a setting, not a change: say so.
+      (sat ? "" : `<span class="grade-now-note">Raise Strength to see it</span>`);
+  const rels = gradeRelations(gradeState.zone);
+  $$("#grade-relations .grade-rel").forEach((b, i) => {
+    const rel = rels[i];
+    b.classList.toggle("hidden", !rel);
+    if (!rel) return;
+    b.disabled = rel.hue === null;
+    b.classList.toggle("on", rel.hue !== null && rel.hue === hue);
+    b.dataset.hue = rel.hue ?? "";
+    b.querySelector(".hsl-swatch").style.background = rel.hue === null ? "" : hueCss(rel.hue);
+    b.querySelector(".grade-rel-label").textContent = rel.label;
+    b.querySelector(".grade-rel-deg").textContent = rel.hue === null ? "" : `${rel.hue}\u00b0`;
+    b.title = rel.hue !== null ? `Use ${hueName(rel.hue)}, ${rel.hue}\u00b0`
+      : gradeState.zone === "midtones" ? "Give the shadows and the highlights a hue first"
+        : `Give the ${gradeState.zone === "shadows" ? "highlights" : "shadows"} a hue first`;
+  });
+}
+
+function setGradeZone(zone) {
+  gradeState.zone = zone;
+  renderGradePanel();
+  syncGuideStep();
 }
 
 function renderGradePanel() {
-  if (!$("#grade-fields")) return;
-  buildGradeFields();
   const touched = GRADE_ZONES.filter((z) => gradeZoneTouched(z.k)).length;
   $("#grade-summary-state").textContent =
     touched ? `\u00b7 ${touched} zone${touched > 1 ? "s" : ""}` : "";
-  $("#grade-zones").innerHTML = GRADE_ZONES.map((z) =>
-    `<button type="button" class="grade-zone${z.k === gradeState.zone ? " active" : ""}` +
-    `${gradeZoneTouched(z.k) ? " touched" : ""}" data-grade-zone="${z.k}">${z.label}</button>`
-  ).join("");
   $$("#grade-zones .grade-zone").forEach((b) => {
-    b.addEventListener("click", () => {
-      gradeState.zone = b.dataset.gradeZone;
-      renderGradePanel();
-    });
+    b.classList.toggle("active", b.dataset.gradeZone === gradeState.zone);
+    b.classList.toggle("touched", gradeZoneTouched(b.dataset.gradeZone));
   });
+  renderGradeWheel();
   const vals = gradeZoneVals(gradeState.zone);
   for (const f of GRADE_FIELDS) {
     const v = r1(vals[f.k]);
     const sl = $(`#grade-fields input[data-grade="${f.k}"]`);
     sl.value = v;
-    const cell = $(`#grade-fields [data-grade-val="${f.k}"]`);
-    // A hue with no strength behind it is a setting, not a change — say so
-    // rather than showing a number that is doing nothing.
-    cell.textContent = (f.k === "hue" && !r1(vals.sat)) ? `${fmtSlider(sl, v)}\u00b0 \u00b7 off` : fmtSlider(sl, v);
+    paintSlider(sl);   // set here, not dragged: the fill is not redrawn on its own
+    $(`#grade-fields [data-grade-val="${f.k}"]`).textContent = fmtSlider(sl, v) + (f.k === "hue" ? "\u00b0" : "");
   }
   for (const f of GRADE_GLOBALS) {
     const v = gradeGlobal(f.k, f.dflt);
     const sl = $(`#grade-globals input[data-gradeg="${f.k}"]`);
     sl.value = v;
+    paintSlider(sl);
     $(`#grade-globals [data-gradeg-val="${f.k}"]`).textContent = fmtSlider(sl, v);
   }
-  $("#grade-reset").disabled = !r1(vals.hue) && !gradeZoneTouched(gradeState.zone);
+  $("#grade-reset").disabled = gradeHue(gradeState.zone) === null && !gradeZoneTouched(gradeState.zone);
 }
 
 // What is held while editing is more than what counts as an edit. A hue typed
@@ -12181,6 +12346,7 @@ function bindUi() {
   bindOpticsPanel();
   bindPortraitPanel();
   bindTour();
+  bindGradePanel();
   bindGuides();
   bindExplainer();
   bindMaskUi();
@@ -14728,7 +14894,8 @@ function bindTour() {
 // guide never dims the photo, blocks clicks or captures the keyboard, and it
 // never writes slider values for the user: judgement steps describe what to
 // look for while the user drags the highlighted control themselves. Setup
-// steps offer a "Do it" button that calls the editor's own layer actions.
+// steps offer a "Do it" button that calls the editor's own layer actions, or
+// sets a hue that is worked out rather than judged (gradeStep).
 function isAutoMaskActive(group) {
   const m = activeMask();
   return !!(m && m.type === "auto" && m.group === group);
@@ -14808,6 +14975,35 @@ function layerStep(group, label, field, step) {
   };
 }
 
+// A step on one zone of Color Grading. Its hue is arithmetic, and shows nothing
+// until Strength is up, so a button may set it (`hue` works it out, or is left
+// out where the choice is the user's); the Strength, which is the judgement, stays
+// with them. While another zone is picked the step points at the zone buttons, for
+// the reason layerStep points at the layers.
+function gradeStep(zone, hue, step) {
+  const rows = ['[data-grade-row="hue"]', '[data-grade-row="sat"]'];
+  const at = zone === "midtones" ? [".grade-tool", ...rows] : rows;   // its choices are by the wheel
+  return {
+    ...step,
+    layer: "photo",
+    zone,
+    slider: at,
+    target: () => (gradeState.zone === zone ? at : "#grade-zones"),
+    ...(hue && { action: {
+      label: () => (hue() === null ? "Set the hue" : `Set ${hue()}\u00b0`),
+      note: `Sets the hue of the ${zone}. It shows as Strength goes up.`,
+      doneNote: "Hue set. The Strength is yours to judge.",
+      blocked: () => (hue() === null ? "The highlights have no hue yet. Go back a step and set one." : ""),
+      done: () => hue() !== null && gradeHue(zone) === hue(),
+      run: () => {
+        if (activeMask()) selectMask(-1);
+        setGradeZone(zone);
+        updateGradeZone({ hue: hue() });
+      },
+    } }),
+  };
+}
+
 function portraitRows(...keys) {
   return () => keys.map((k) => {
     const el = $(`#portrait-${k}`);
@@ -14869,6 +15065,48 @@ const GUIDES = [
         target: () => ($("#film-enabled").checked
           ? '[data-film-row="grain"]'
           : [".film-enable", "#film-stocks", "#film-emulsions"]) },
+    ],
+  },
+  // The next two are a lecture's way of grading by hue angle
+  // (youtu.be/y5BZH9uR7HE). The angles are the lecture's.
+  {
+    id: "teal-orange",
+    name: "Teal and orange, by hue angle",
+    desc: "The cinema look from two numbers, 30\u00b0 and 190\u00b0.",
+    steps: [
+      { title: "A colour is an angle",
+        body: "On the hue wheel every colour is a number. Learn these six and you can place any other: <b>red 0\u00b0</b>, <b>yellow 60\u00b0</b>, <b>green 120\u00b0</b>, <b>cyan 180\u00b0</b>, <b>blue 240\u00b0</b>, <b>magenta 300\u00b0</b>. Orange is halfway from red to yellow, so 30\u00b0. Teal is just past cyan, about 190\u00b0.",
+        layer: "photo",
+        target: "#grade-wheel" },
+      gradeStep("highlights", () => 30, { title: "Orange in the highlights",
+        body: "Press the button below, or click the number beside <b>Hue</b> and type 30. The photo does not change yet. Then raise <b>Strength</b> until the bright areas turn warm, and stop before white walls and clouds look painted." }),
+      gradeStep("shadows", () => 190, { title: "Teal in the shadows",
+        body: "The same for the <b>Shadows</b>, at 190. Raise <b>Strength</b> until the dark areas lean teal and set off the orange. Go by eye: a saturation number from a Lightroom video does not carry over." }),
+      gradeStep("shadows", null, { title: "Fit the teal to this photo",
+        body: "Teal runs from 185 (greener) to 200 (bluer). Click the <b>Hue</b> number and step it with the up and down keys until it belongs to this scene." }),
+      { title: "Compare with the original",
+        body: "Hold <kbd>C</kbd> (or press and hold this button) to check against the original. If the colours are the first thing you notice, lower both Strengths.",
+        target: "#edit-compare" },
+    ],
+  },
+  {
+    id: "opposite-colours",
+    name: "Opposite colours, with a midtone",
+    desc: "Two hues 180\u00b0 apart, and a third between.",
+    steps: [
+      gradeStep("highlights", () => 30, { title: "Start from one colour",
+        body: "The other hues are worked out from this one. The button takes orange, 30\u00b0, but any colour on the wheel will do. Raise <b>Strength</b> until you can see it in the bright areas." }),
+      gradeStep("shadows", () => gradeRelations("shadows")[0].hue, { title: "Its opposite in the shadows",
+        body: "Opposites face each other on the wheel, so add or take away 180: orange at 30\u00b0 is answered by sky blue at 210\u00b0. Set it and raise <b>Strength</b>. This is colder than teal, and a harder contrast." }),
+      gradeStep("midtones", null, { title: "Settle the midtones",
+        body: "Both colours reach into the midtones. If it looks muddy there, or the blue stands out, pick a third colour by the wheel and raise <b>Strength</b> a little. If not, skip this.<ul><li><b>Next to highlights</b>: warm and kind to skin, a film look.</li><li><b>Halfway</b>: neutral, for scenes full of green. Go easy, green looks strong early.</li><li><b>Next to shadows</b>: teal all over and uneasy, like cross-processed film.</li></ul>" }),
+      { title: "If there are people",
+        body: "Skin lies in the midtones, at around 30\u00b0, so a green or blue there shows on faces first. Raise <b>Skin tone</b> to hold faces and hands near their own colour whatever the grade does.",
+        layer: "photo",
+        target: portraitRows("skin_tone") },
+      { title: "Compare with the original",
+        body: "Hold <kbd>C</kbd> (or press and hold this button) to check against the original. To soften the contrast, lower the shadows' Strength first.",
+        target: "#edit-compare" },
     ],
   },
   {
@@ -15069,6 +15307,10 @@ function guideStepSignature(step) {
     const src = step.action ? ((activeMask() && activeMask().adj) || EDIT_NEUTRAL) : adjTarget();
     for (const k of step.watchFields) add(`edit:${k}`, r1(src[k]));
   }
+  if (step.zone) {
+    const v = gradeZoneVals(step.zone);
+    add(`grade:${step.zone}`, `${r1(v.hue)},${r1(v.sat)}`);
+  }
   for (const el of rawGuideEls(step)) {
     const query = (sel) => [
       ...(el.matches(sel) ? [el] : []),
@@ -15111,6 +15353,8 @@ function isGuideStepDone(step, idx) {
   const sig = guideStepSignature(step);
   const init = guideState.initialSig[idx];
   const changed = init !== undefined && sig !== "" && sig !== init;
+  // A hue alone shows nothing, so the step is not done with it.
+  if (step.zone) return changed && !!r1(gradeZoneVals(step.zone).sat);
   if (rawGuideEls(step).some((el) => el.id === "portrait-blemishes" || el.querySelector("#portrait-blemishes"))) {
     if (guideState.blemishes.has(idx)) return true;
   }
@@ -15197,6 +15441,10 @@ function revealGuideStep(step) {
     hslState.band = step.band;
     renderHslPanel();
   }
+  if (step.zone && gradeState.zone !== step.zone) {
+    gradeState.zone = step.zone;
+    renderGradePanel();
+  }
   const els = rawGuideEls(step);
   if (!els.length) return;
   const tabEl = els[0].closest(".edit-tab[data-tab]");
@@ -15259,11 +15507,13 @@ function syncGuideAction(step) {
     return;
   }
   wrap.classList.remove("hidden");
+  const { label, note, doneNote, blocked } = step.action;
   const done = !!step.action.done();
+  const first = blocked ? blocked() : "";   // what has to be done before it can run
   const btn = $("#guide-do");
-  btn.disabled = guideState.busy || done;
-  setBtnLabel(btn, "Do it");
-  $("#guide-setup-note").textContent = done ? step.action.doneNote : step.action.note;
+  btn.disabled = guideState.busy || done || !!first;
+  setBtnLabel(btn, label ? label() : "Do it");
+  $("#guide-setup-note").textContent = done ? doneNote : first || note;
 }
 
 function renderGuideProgress() {
@@ -15385,7 +15635,8 @@ async function runGuideAction() {
   // The step's values are now the new layer's, not whatever was selected
   // before: measure "changed" from here, or a fresh layer's 0 against an
   // earlier layer's +30 would tick the step before the user moved anything.
-  if (guideState.steps[i] === step) guideState.initialSig[i] = guideStepSignature(step);
+  // Setting a zone's hue makes no layer: the zone is the one it was.
+  if (guideState.steps[i] === step && !step.zone) guideState.initialSig[i] = guideStepSignature(step);
   syncGuideStep();
 }
 
