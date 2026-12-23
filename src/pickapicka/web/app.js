@@ -13662,8 +13662,10 @@ const workspaceState = { current: null, list: [], firstRun: false, defaultDir: n
   location: "workspace", missing: [] };
 
 async function loadWorkspaces() {
+  let read = false;
   try {
     const res = await fetch("/api/workspaces", { cache: "no-store" });
+    read = res.ok;
     if (res.ok) {
       const d = await res.json();
       workspaceState.list = d.workspaces || [];
@@ -13678,6 +13680,50 @@ async function loadWorkspaces() {
   renderOnboarding();
   renderWorkspaceSelect();
   loadWorkspaceProjects();
+  renderSettingsLost(read);
+}
+
+// The app's settings, where the project list is, were lost: say so, and offer the
+// copy that has it. `read` is whether the settings could be read just now.
+async function renderSettingsLost(read) {
+  const el = $("#settings-lost");
+  let text = "", acts = [], copy = null;
+  if (!read) {
+    text = "The app's settings could not be read, so the project list is not shown. Nothing was changed. "
+      + "Close other programs that may be using them and try again.";
+    acts = [["retry", "Try again"]];
+  } else {
+    const res = await fetch("/api/settings/copy", { cache: "no-store" });
+    if (!res.ok) throw new Error("settings copy: " + res.status);
+    const d = await res.json();
+    copy = d.copy;
+    const aside = d.damaged && `The app's settings could not be read, so that file was set aside as ${basename(d.damaged)}. `;
+    if (copy) {
+      const has = [copy.projects && plural(copy.projects, "project"), copy.presets && plural(copy.presets, "preset")]
+        .filter(Boolean).join(" and ");
+      const when = new Date(copy.saved_at).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
+      text = (aside || "Your project list is empty. ") + `There is a copy of it from ${when}${has ? ` with ${has}` : ""}.`;
+      acts = [["dismiss", "Not now"], ["restore", "Restore"]];
+    } else if (aside) {
+      text = aside + "Your projects are safe in their own folders: choose the folder that holds them as the workspace, "
+        + "or look for those kept with their photos.";
+      acts = [["find", "Find projects…"], ["dismiss", "OK"]];
+    }
+  }
+  el.classList.toggle("hidden", !text);
+  el.innerHTML = text && `<div>${icon("warning")}<span>${escapeHtml(text)}</span>${acts.map(([act, label]) =>
+    `<button type="button" data-act="${act}"${act === "restore" ? ' class="primary"' : ""}>${label}</button>`).join("")}</div>`;
+  const on = (act, fn) => el.querySelector(`[data-act="${act}"]`)?.addEventListener("click", fn);
+  on("retry", loadWorkspaces);
+  on("find", findProjects);
+  on("dismiss", async () => { await postJSON("/api/settings/copy/dismiss", {}); loadWorkspaces(); });
+  on("restore", async () => {
+    try {
+      await postJSON("/api/settings/copy/restore", { name: copy.name });
+    } catch (e) { tell("The copy was not restored", e.message); return; }
+    showLanding();
+    showLandingToast("Your project list and presets are back, with what was added since.");
+  });
 }
 
 async function inspectFolder(path, workspace = null) {

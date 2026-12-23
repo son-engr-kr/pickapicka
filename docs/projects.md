@@ -160,7 +160,13 @@ The Windows app runs with no console, so what it would have printed goes to
 `app.log` instead. If it misbehaves, that file says why.
 
 The split is by what it costs to lose. `state.json` cannot be regenerated, so it
-sits in the data directory and gets backed up. The YOLOX weights (~20 MB)
+sits in the data directory and gets backed up. The app also keeps ten copies of it,
+one for each of the last days it changed on, in `settings-copies/` beside it. If the
+project list is ever empty while a copy still has projects that are there, the start
+screen offers to **Restore** it, and keeps what was added since. A `state.json` that
+cannot be read is never written over: it is set aside as `state.json.damaged-…`, and
+the start screen says so. Projects are in their own folders, so losing this file never
+loses a decision or an edit. The YOLOX weights (~20 MB)
 re-download on demand, so they sit in the cache directory and stay out of every
 Time Machine snapshot — deleting them only costs one download.
 

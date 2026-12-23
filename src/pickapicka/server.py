@@ -624,6 +624,10 @@ class SceneGroupingPayload(BaseModel):
     gap_minutes: int = 30
 
 
+class SettingsCopyPayload(BaseModel):
+    name: str
+
+
 class WorkspacePayload(BaseModel):
     dir: str
 
@@ -3963,12 +3967,45 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
                 "projects": [c for c in cards if c],
                 "with_photos": [c for c in with_photos if c]}
 
+    def _project_dirs_of(workspaces: list[str], known: list[str]) -> list[Path]:
+        dirs = [c for w in workspaces for c in _workspace_children(Path(w))]
+        dirs += [Path(k) for k in known]
+        return list(dict.fromkeys(dirs))
+
     def _all_project_dirs() -> list[Path]:
         """Every folder that is or was a project the app knows of: each
         workspace's subfolders, and the known list. Unique, in that order."""
-        dirs = [c for w in userstate.get_workspaces() for c in _workspace_children(Path(w))]
-        dirs += [Path(k) for k in userstate.known_projects()]
-        return list(dict.fromkeys(dirs))
+        return _project_dirs_of(userstate.get_workspaces(), userstate.known_projects())
+
+    @app.get("/api/settings/copy")
+    def settings_copy() -> dict[str, Any]:
+        """What the start screen offers when the app's own settings were lost: the
+        newest copy with projects in it that are still there, once the list has none
+        or the file could not be read. A list with projects in it is left alone."""
+        def there(dirs: list[Path]) -> int:
+            return sum((d / "picks.json").is_file() for d in dirs)
+
+        damaged = userstate.damaged_file()
+        if damaged is None and there(_all_project_dirs()):
+            return {"damaged": None, "copy": None}
+        kept = [{"name": c["name"], "saved_at": c["saved_at"], "presets": len(c["state"].get("presets", [])),
+                 "projects": there(_project_dirs_of(c["state"].get("workspaces", []),
+                                                    c["state"].get("known_projects", [])))}
+                for c in userstate.copies()]
+        best = next((c for c in kept if c["projects"]), kept[0] if damaged and kept else None)
+        return {"damaged": damaged, "copy": best}
+
+    @app.post("/api/settings/copy/restore")
+    def restore_settings_copy(payload: SettingsCopyPayload) -> dict[str, Any]:
+        if payload.name not in {c["name"] for c in userstate.copies()}:
+            raise HTTPException(status_code=404, detail="that copy of the settings is no longer there")
+        userstate.restore_copy(payload.name)
+        return {"ok": True}
+
+    @app.post("/api/settings/copy/dismiss")
+    def dismiss_settings_copy() -> dict[str, Any]:
+        userstate.turn_down_copies()
+        return {"ok": True}
 
     @app.get("/api/projects/all")
     def list_all_projects() -> dict[str, Any]:

@@ -443,7 +443,7 @@ body:has(#selection-bar:not(.hidden)) #undo-toast { bottom: 92px; }
 .projects-banner > div { display: flex; align-items: center; gap: 10px; padding: 9px 10px 9px 14px; border-radius: var(--r2); background: var(--lift); font-size: var(--t-sm); }
 .projects-banner > div > span { flex: 1; min-width: 0; }
 .projects-banner .icon { color: var(--review); }
-.projects-banner button { background: var(--lift-2); }
+.projects-banner button:not(.primary) { background: var(--lift-2); }
 .projects-selbar { position: sticky; top: 0; z-index: 3; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 14px; padding: 8px 8px 8px 16px;
   border-radius: var(--r2); background: #232323; box-shadow: var(--float); font-size: var(--t-sm); }
 #projects-selcount { flex: 1; min-width: 160px; }

@@ -1,9 +1,16 @@
 """User-level state in `state.json`: recents, last db, and app-global edit
-presets. Lives in the platform's application-data directory — see `paths`."""
+presets. Lives in the platform's application-data directory — see `paths`.
+
+It is the one file of the app's that cannot be made again, and the list of where
+the projects are is in it. So a file that cannot be read is never taken for an
+empty one and written over: one that makes no sense is set aside, one the disk will
+not give up is an error. And a copy is kept for each of the last days it changed on
+(`copies`), which the start screen offers when the list has gone."""
 from __future__ import annotations
 
 import functools
 import json
+import shutil
 import threading
 import uuid
 from datetime import datetime
@@ -17,17 +24,26 @@ STATE_FILE = CONFIG_DIR / "state.json"
 MAX_RECENTS = 10
 
 
-def _load() -> dict[str, Any]:
-    if not STATE_FILE.is_file():
-        return {"recents": [], "last_db_path": None}
+def _read(path: Path) -> dict[str, Any] | None:
+    """What a state file says, or None when it is not one: cut short, or not JSON."""
     try:
-        return json.loads(fsutil.read_text(STATE_FILE))
-    except (OSError, json.JSONDecodeError):
+        data = json.loads(fsutil.read_text(path))
+    except ValueError:      # not JSON, or not even text
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _load() -> dict[str, Any]:
+    try:
+        data = _read(STATE_FILE)
+    except FileNotFoundError:
         return {"recents": [], "last_db_path": None}
+    return data if data is not None else _set_aside()
 
 
 def _save(data: dict[str, Any]) -> None:
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    _keep_copy()
     fsutil.write_text(STATE_FILE, json.dumps(data, indent=2, ensure_ascii=False))
 
 
@@ -46,6 +62,111 @@ def _changes(fn: F) -> F:
             return fn(*args, **kwargs)
     return held  # type: ignore[return-value]
 
+
+# ----- when the file is lost -------------------------------------------------
+
+COPIES = "settings-copies"      # a folder beside the file
+MAX_COPIES = 10
+_WORTH_KEEPING = ("workspaces", "known_projects", "recents", "presets")
+
+
+def _set_aside() -> dict[str, Any]:
+    """Move a state file that cannot be read out of the way, under a name that says
+    so, and start a new one that remembers it."""
+    with _CHANGING:
+        try:
+            data = _read(STATE_FILE)
+        except FileNotFoundError:
+            data = None
+        if data is not None:        # another thread was here first
+            return data
+        kept = STATE_FILE.with_name(f"{STATE_FILE.name}.damaged-{datetime.now():%Y%m%d-%H%M%S}")
+        if STATE_FILE.is_file():
+            fsutil.replace(STATE_FILE, kept)
+        fresh = {"recents": [], "last_db_path": None, "damaged": str(kept)}
+        _save(fresh)
+        return fresh
+
+
+def _keep_copy(now: bool = False) -> None:
+    """Keep the file as it is before it is written over: once a day, or `now`. One
+    with nothing in it is not kept, so that an emptied list cannot push out, day
+    by day, the copies from before it."""
+    folder = STATE_FILE.parent / COPIES
+    stamp = datetime.now()
+    if not now and any(folder.glob(f"state-{stamp:%Y%m%d}-*.json")):
+        return
+    try:
+        data = _read(STATE_FILE)
+    except FileNotFoundError:
+        return
+    if data is None or not any(data.get(k) for k in _WORTH_KEEPING):
+        return
+    folder.mkdir(exist_ok=True)
+    copy = folder / f"state-{stamp:%Y%m%d-%H%M%S-%f}.json"
+    tmp = copy.with_suffix(".tmp")
+    shutil.copy2(STATE_FILE, tmp)       # with its time: when it last changed
+    fsutil.replace(tmp, copy)
+    for old in sorted(folder.glob("state-*.json"))[:-MAX_COPIES]:
+        old.unlink()
+
+
+def copies() -> list[dict[str, Any]]:
+    """The copies kept, the newest first, without those already turned down: each
+    one's name, when it last changed, and what it says."""
+    seen = _load().get("copies_seen", "")
+    out = []
+    for path in sorted((STATE_FILE.parent / COPIES).glob("state-*.json"), reverse=True):
+        state = _read(path) if path.name > seen else None
+        if state is not None:
+            out.append({"name": path.name, "state": state,
+                        "saved_at": datetime.fromtimestamp(path.stat().st_mtime).isoformat()})
+    return out
+
+
+def damaged_file() -> str | None:
+    """Where a state file that could not be read was put, until that is dealt with."""
+    return _load().get("damaged")
+
+
+@_changes
+def turn_down_copies() -> None:
+    """Stop offering the copies there are now, and speaking of a damaged file."""
+    data = _load()
+    names = sorted(p.name for p in (STATE_FILE.parent / COPIES).glob("state-*.json"))
+    if names:
+        data["copies_seen"] = names[-1]
+    data.pop("damaged", None)
+    _save(data)
+
+
+@_changes
+def restore_copy(name: str) -> None:
+    """Go back to a copy, keeping what was added since: a project made, a preset
+    saved. What is there now is kept as a copy first."""
+    was = next(c["state"] for c in copies() if c["name"] == name)
+    now = _load()
+    _keep_copy(now=True)
+
+    def both(key: str, by: Callable[[Any], Any], newest_first: bool = False) -> list[Any]:
+        found: dict[Any, Any] = {}
+        first, then = (now, was) if newest_first else (was, now)
+        for item in first.get(key, []) + then.get(key, []):
+            found.setdefault(by(item), item)
+        return list(found.values())
+    data = {**now, **was}
+    for key in ("workspaces", "known_projects"):
+        data[key] = both(key, str)
+    data["presets"] = both("presets", lambda p: p.get("id"))
+    data["recents"] = both("recents", lambda r: r.get("project_dir") or r.get("db_path"), newest_first=True)[:MAX_RECENTS]
+    for key in ("views", "project_ids", "models"):
+        data[key] = {**was.get(key, {}), **now.get(key, {})}
+    data.pop("damaged", None)
+    data.pop("copies_seen", None)
+    _save(data)
+
+
+# ----- recents ----------------------------------------------------------------
 
 def get_recents() -> list[dict[str, Any]]:
     return _load().get("recents", [])
