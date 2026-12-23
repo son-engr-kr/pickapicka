@@ -4988,12 +4988,21 @@ function renderGradePanel() {
     sl.value = v;
     $(`#grade-globals [data-gradeg-val="${f.k}"]`).textContent = fmtSlider(sl, v);
   }
-  $("#grade-reset").disabled = !gradeZoneTouched(gradeState.zone);
+  $("#grade-reset").disabled = !r1(vals.hue) && !gradeZoneTouched(gradeState.zone);
+}
+
+// What is held while editing is more than what counts as an edit. A hue typed
+// before its Strength, or Blending set before any colour, changes nothing yet
+// (canonGrading says so, and the server drops it on save), but it has to stay:
+// it used to go back to 0 at once, and raising Strength next tinted the photo red.
+function heldGrading(g) {
+  const set = GRADE_ZONES.some((z) => GRADE_FIELDS.some((f) => r1((g[z.k] || {})[f.k])))
+    || GRADE_GLOBALS.some((f) => g[f.k] != null && r1(g[f.k]) !== f.dflt);
+  return set ? g : null;
 }
 
 function updateGrading(patch) {
-  const next = { ...currentGrading(), ...patch };
-  adjTarget().grading = canonGrading(next) ? next : null;
+  adjTarget().grading = heldGrading({ ...currentGrading(), ...patch });
   renderGradePanel();
   setEditDirty();
   previewDuringDrag();
@@ -5002,7 +5011,7 @@ function updateGrading(patch) {
 function updateGradeZone(patch) {
   const next = cloneGrading(currentGrading()) || {};
   next[gradeState.zone] = { ...gradeZoneVals(gradeState.zone), ...patch };
-  adjTarget().grading = canonGrading(next) ? next : null;
+  adjTarget().grading = heldGrading(next);
   renderGradePanel();
   setEditDirty();
   previewDuringDrag();
@@ -8967,7 +8976,7 @@ function slotSummary(e) {
            "black_point", "white_point", "gamma"])) parts.push("light");
   if (any(["temp", "tint", "vibrance", "saturation", "clean"])) parts.push("colour");
   if (e.hsl || canonPoints(e.points)) parts.push("mixer");
-  if (e.grading) parts.push("grading");
+  if (canonGrading(e.grading)) parts.push("grading");
   if (CURVE_CHANNELS.some((c) => !curveIsIdentity(e[c.k]))) parts.push("curves");
   if (any(["clarity", "texture", "dehaze", "denoise", "ai_denoise", "sharpen", "vignette",
            "blur", "motion", "glow", "burn", "pixelate"])) parts.push("detail");
