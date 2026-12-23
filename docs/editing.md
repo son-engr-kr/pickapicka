@@ -1075,6 +1075,10 @@ eyes, body shape) with its size, its licence and whether it is here.
   the old maths and shows the badge. One that does not looks the same at either,
   so it shows none, and moves up by itself when film, a tone slider or a preset is
   put on it. New edits, Auto and a reset are made at the current process.
+  An app older than an edit has no maths for it, so a project with one new edit
+  opens only in a version that knows its process. 0.22 and older show such a
+  project as an empty grid; later ones say that the app needs updating. The
+  project itself is unharmed either way.
 - **Four tabs, one open at a time**, down the right edge: **Adjust**, then what
   is done to the photo itself, **Retouch** (heal and red eye, portrait) and
   **Geometry** (crop and straighten, lens and perspective), and **Output**

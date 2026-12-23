@@ -14663,6 +14663,7 @@ async function nativeBrowse(targetInput, status, purpose = "photos") {
 
 function showOpenProgress(title) {
   hideLanding();
+  $("#landing-status").textContent = "";
   closeWizard();
   $("#score-title").textContent = title;
   startScoreProgress("open");
@@ -14687,7 +14688,8 @@ async function openProjectByDir(projectDir) {
       openRelinkModal(err.detail);
       return;
     }
-    $("#landing-status").textContent = "Failed: " + errText(err, res);
+    $("#landing-status").textContent = "";
+    tell("The project did not open", errText(err, res));
     return;
   }
   showOpenProgress("Opening project…");
@@ -14706,7 +14708,8 @@ async function openLegacyDb(entry) {
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    $("#landing-status").textContent = "Failed: " + errText(err, res);
+    $("#landing-status").textContent = "";
+    tell("The project did not open", errText(err, res));
     return;
   }
   showOpenProgress("Opening project…");
@@ -16910,7 +16913,6 @@ function pollOpenStatus() {
         if (s.needs_relink) {
           openRelinkModal(s.needs_relink);   // photos moved → offer to re-link
         } else {
-          $("#landing-status").textContent = s.error;
           tell("The project did not open", s.error);
         }
         return;

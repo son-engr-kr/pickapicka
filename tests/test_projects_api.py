@@ -7,8 +7,9 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from fastapi import HTTPException
 
-from pickapicka import db, server, userstate
+from pickapicka import db, editing, server, userstate
 
 
 @pytest.fixture
@@ -29,6 +30,12 @@ def _project(d: Path, photo_root: Path, photos=None) -> Path:
     data["photos"] = photos or []
     db.save(d / "picks.json", data)
     return d
+
+
+def _project_photos(d: Path, photos) -> None:
+    data = db.load(d / "picks.json")
+    data["photos"] = photos
+    db.save(d / "picks.json", data)
 
 
 def test_move_into_the_photos_and_find_it_after_the_folder_moves(app, tmp_path) -> None:
@@ -59,6 +66,38 @@ def test_move_into_the_photos_and_find_it_after_the_folder_moves(app, tmp_path) 
     assert found == {"located": True, "project_dir": str(new_dir)}
     assert db.load(new_dir / "picks.json")["photo_root"] == str(moved.resolve())
     assert userstate.known_projects() == [str(new_dir)]
+
+
+@pytest.mark.parametrize("where", ["edit", "slot"])
+def test_a_project_edited_by_a_newer_app_is_refused_with_the_reason(app, tmp_path, where) -> None:
+    """Its photos cannot be listed, so it opened as an empty grid: a shoot
+    that looked lost."""
+    shoot = tmp_path / "trip"
+    shoot.mkdir()
+    newer = {"pv": editing.PROCESS_VERSION + 1, "exposure": 0.3}
+    held = {"edit": newer} if where == "edit" else {"edit_slots": [None, {"name": "Warm", "edit": newer}]}
+    pdir = _project(tmp_path / "ws" / "trip", shoot, [{"rel_path": "a.jpg"}, {"rel_path": "b.jpg", **held}])
+    userstate.add_workspace(tmp_path / "ws")
+    before = (pdir / "picks.json").read_bytes()
+
+    with pytest.raises(HTTPException) as refused:
+        _route(app, "/api/project/open", "POST")(server.OpenProjectPayload(project_dir=str(pdir)))
+    assert refused.value.status_code == 400 and "newer version" in refused.value.detail
+    ctx = app.state.ctx
+    assert not ctx.opening_state["running"] and not ctx.opening_state["ready"]
+    for load, path in ((ctx.load_project, pdir), (ctx.load_db, pdir / "picks.json")):
+        with pytest.raises(AssertionError, match="newer version"):
+            load(path)
+    assert ctx.db_path is None and (pdir / "picks.json").read_bytes() == before
+
+    # It stays in the list, and opens once its edits are ones this app knows.
+    listed = _route(app, "/api/workspaces/projects", "GET")(workspace=str(tmp_path / "ws"))
+    assert [p["project_dir"] for p in listed["projects"]] == [str(pdir)]
+    newer["pv"] = editing.PROCESS_VERSION
+    _project_photos(pdir, [{"rel_path": "a.jpg"}, {"rel_path": "b.jpg", **held}])
+    ctx.ahead = False
+    ctx.load_project(pdir)
+    assert set(ctx.photo_index) == {"a.jpg", "b.jpg"}
 
 
 def test_a_card_has_its_decisions_in_shooting_order(app, tmp_path) -> None:

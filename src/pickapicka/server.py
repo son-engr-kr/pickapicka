@@ -779,6 +779,18 @@ class PhotoArrays:
             self._generation += 1
 
 
+def _known_edits(data: dict[str, Any]) -> None:
+    """Refuse a project that a newer version of the app has edited: its edits
+    have a process this one has no maths for. It opened as an empty grid, for
+    its photos could not be listed, and nothing said why."""
+    edits = [e for p in data.get("photos", [])
+             for e in (p.get("edit"), *((s or {}).get("edit") for s in p.get("edit_slots") or []))]
+    newest = max((editing.process_version(e) for e in edits if e), default=1)
+    assert newest <= editing.PROCESS_VERSION, (
+        "This project was edited in a newer version of Pickapicka, which this one cannot read. "
+        "Its photos and edits are safe: update the app and open it again.")
+
+
 class AppContext:
     """Holds all per-project mutable state. Swapped on /api/open."""
 
@@ -936,6 +948,7 @@ class AppContext:
         """Legacy: adopt a `picks.json` that lives next to the photos."""
         db_path = db_path.resolve()
         data = db.load(db_path)
+        _known_edits(data)
         photo_root = Path(data["photo_root"])
         jpeg_subdir = data.get("jpeg_subdir", "")
         jpeg_root = photo_root / jpeg_subdir if jpeg_subdir else photo_root
@@ -968,6 +981,7 @@ class AppContext:
         db_path = project_dir / "picks.json"
         assert db_path.is_file(), f"not a project directory (no picks.json): {project_dir}"
         data = db.load(db_path)
+        _known_edits(data)
         photo_root = Path(data["photo_root"])
         jpeg_subdir = data.get("jpeg_subdir", "")
         jpeg_root = photo_root / jpeg_subdir if jpeg_subdir else photo_root
@@ -3731,6 +3745,7 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
         try:
             projects_mod.heal_photo_root(project_dir)
             data = db.load(db_path)
+            _known_edits(data)
             photo_dir = projects_mod.photo_root_of(project_dir, data).resolve()
             jpeg_subdir = data.get("jpeg_subdir", "") or ""
         except Exception as exc:

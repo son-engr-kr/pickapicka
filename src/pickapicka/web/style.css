@@ -493,6 +493,8 @@ body:has(#selection-bar:not(.hidden)) #undo-toast { bottom: 92px; }
 .recent-forget { width: 28px; padding: 0; background: none; color: var(--ink-3); }
 .legacy-tag { padding: 1px 6px; border-radius: 4px; background: var(--lift-2); font-size: var(--t-xs); font-weight: 500; }
 #landing-status { display: block; min-height: 20px; margin-top: 14px; font-size: var(--t-sm); color: var(--ink-2); }
+/* In view however long the list of projects is: it answers a click made at the top. */
+#landing-status:not(:empty) { position: sticky; bottom: 0; padding: 10px 0; background: var(--page); }
 
 /* ---------- first launch ---------- */
 /* What to do on the left, in view from the start; how it works beside it. */
