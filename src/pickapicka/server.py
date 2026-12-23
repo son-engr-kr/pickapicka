@@ -34,8 +34,8 @@ from PIL import Image, ImageOps
 from pydantic import BaseModel, Field
 
 from . import (
-    aifill as aifill_mod, bodyshape, cameras, clothes, db, denoise as denoise_mod, editing, genfill as genfill_mod,
-    facemesh, healing as healing_mod,
+    aifill as aifill_mod, bodyshape, cameras, clickmask, clothes, db, denoise as denoise_mod, depthmask, edges,
+    editing, genfill as genfill_mod, facemesh, healing as healing_mod,
     modelstore, exifinfo, exporting, film as film_mod, folderinfo, fsutil, hdr, imfile,
     launch, link, looks as looks_mod, lut as lut_mod, matching, metadata as metadata_mod, openeyes,
     originals as originals_mod,
@@ -88,7 +88,8 @@ EDIT_VIEW_EDGE = 2560      # long edge the full-size viewer renders edited/RAW p
 EDIT_BASE_CACHE_MAX = 4    # photos whose preview arrays are kept (RAW A/B benefits from >1)
 EDIT_VARIANTS_PER_PHOTO = 10  # the decodes, the denoised copy, those corrected, and a draft, fit and sharp size
 PORTRAIT_CACHE_MAX = 64    # photos whose faces are kept analysed
-FINDS_CACHE_BYTES = 160 << 20   # what was found beside those faces: stray hair, creases
+FINDS_CACHE_BYTES = 160 << 20   # what was found beside those faces, and of a photo for its object and depth masks
+MASKS_CACHE_BYTES = 48 << 20    # and those masks, 3 MB each: one for every step of a depth slider
 FILL_CACHE_MAX = 64        # AI fill patches kept decoded
 MEASURE_CACHE_MAX = 48     # small copies Keep brightness measures, kept decoded
 MATCH_WORKERS = 4          # photos read at once when a series is matched, about 50 ms each
@@ -164,6 +165,12 @@ class HdrPreviewPayload(BaseModel):
 class MaskPreviewPayload(BaseModel):
     rel_path: str
     mask: dict[str, Any]
+    edit: dict[str, Any] | None = None   # only its optics are read
+
+
+class MaskReadyPayload(BaseModel):
+    rel_path: str
+    kind: Literal["object", "depth"]
     edit: dict[str, Any] | None = None   # only its optics are read
 
 
@@ -816,6 +823,7 @@ class AppContext:
         self.portrait_cache: "OrderedDict[str, list[dict[str, Any]]]" = OrderedDict()
         self.portrait_lock = threading.Lock()
         self.finds = Kept(FINDS_CACHE_BYTES)
+        self.masks = Kept(MASKS_CACHE_BYTES)
         self.fill_cache: "OrderedDict[str, np.ndarray]" = OrderedDict()
         self.fill_lock = threading.Lock()
         # Keep brightness's small copies, apart from the editor's decodes so
@@ -916,6 +924,7 @@ class AppContext:
         self.view_cache.clear()
         self.portrait_cache.clear()
         self.finds.clear()
+        self.masks.clear()
         self.ca_cache.clear()
         self.settled_optics.clear()
         self.measure_cache.clear()
@@ -1000,6 +1009,7 @@ class AppContext:
         self.view_cache.clear()
         self.portrait_cache.clear()
         self.finds.clear()
+        self.masks.clear()
         self.ca_cache.clear()
         self.settled_optics.clear()
         self.measure_cache.clear()
@@ -1312,8 +1322,9 @@ class AppContext:
 
     def auto_fields(self, rel_path: str,
                     edit: dict[str, Any] | None) -> dict[str, np.ndarray] | None:
-        """Segmentation fields for whatever automatic masks `edit` actually
-        uses, and the body skin when its portrait panel holds skin tones.
+        """Fields for whatever automatic masks, objects and ranges of distances
+        `edit` actually uses, by `editing.field_key`, and the body skin when its
+        portrait panel holds skin tones.
 
         This exists here rather than in `editing` because of two constraints that
         module cannot satisfy from the inside (see its note on MASK_TYPES). The
@@ -1325,14 +1336,81 @@ class AppContext:
         Returns None when nothing reads a field, so a photo without one never
         pays for the model, not even to check whether it is downloaded.
         """
-        groups = editing.auto_groups(edit)
-        if not groups:
+        groups, found = editing.auto_groups(edit), editing.found_shapes(edit)
+        if not groups and not found:
             return None
         # The corrected frame, since that is the frame the masks sit on; the
         # cache key carries the optics so a new correction segments afresh.
         base = self.get_corrected_base(rel_path, edit)
         key = f"{rel_path}#{self.optics_key(rel_path, edit)}"
-        return {g: segment_mod.class_mask(base, g, key=key) for g in groups}
+        # Before process 4 a group's mask is the network's own, which glows at its edges. The
+        # body skin is no mask but a weight, and stays as soft as the skin tone was tuned with.
+        soft = groups if editing.process_version(edit) < 4 else groups & {"body"}
+        fitted = {**{g: {"type": "auto", "group": g} for g in groups - soft}, **found}
+        return {**{g: segment_mod.class_mask(base, g, key=key) for g in soft},
+                **{name: self.masks.get(f"{key}#{name}", lambda: {"mask": self._on_edges(key, base, shape)})["mask"]
+                   for name, shape in fitted.items()}}
+
+    def _on_edges(self, key: str, base: np.ndarray, shape: dict[str, Any]) -> np.ndarray:
+        """What a shape selects on `base`, a photo's corrected frame, which `key` names,
+        with its edges on the photo's."""
+        guide = self.finds.get(f"{key}#edges", lambda: edges.guide(base))
+        if shape["type"] == "auto":
+            return edges.outline(guide, segment_mod.class_mask(base, shape["group"], key=key))
+        size = edges.grid(guide)
+        if shape["type"] == "object":
+            return edges.outline(guide, clickmask.alpha(self._object(key, base, shape["clicks"], shape["box"]), size))
+        return edges.fit(guide, depthmask.alpha(
+            self.distances(key, base), shape["near"], shape["far"], shape["feather"], size))
+
+    def _object(self, key: str, base: np.ndarray, clicks: list[list[float]],
+                box: list[float] | None) -> np.ndarray:
+        """What was clicked on, as `clickmask` answers, each question after the last. Every
+        answer is kept, so one more click is one more question."""
+        answer = None
+        for k in clickmask.steps(clicks, box):
+            answer = self.masks.get(f"{key}#answer#{json.dumps([clicks[:k], box])}", lambda: {
+                "logits": clickmask.ask(self.objects_read(key, base), clicks[:k], box, answer)})["logits"]
+        return answer
+
+    def objects_read(self, key: str, base: np.ndarray) -> dict[str, np.ndarray]:
+        """A photo as `clickmask` needs it, read once: a second."""
+        def read() -> dict[str, np.ndarray]:
+            if not clickmask.is_ready():
+                raise ModelMissing(clickmask.PACK)
+            return clickmask.read(base)
+        return self.finds.get(f"{key}#objects", read)
+
+    def distances(self, key: str, base: np.ndarray) -> np.ndarray:
+        """How far away everything in a photo is (`depthmask.read`), worked out once."""
+        def read() -> dict[str, np.ndarray]:
+            if not depthmask.is_ready():
+                raise ModelMissing(depthmask.PACK)
+            return {"far": depthmask.read(base)}
+        return self.finds.get(f"{key}#distances", read)["far"]
+
+    def model_missing(self, rel_path: str, edit: dict[str, Any] | None) -> str | None:
+        """The pack of a model a full render of `edit` needs and that is not here, if any."""
+        e = editing.normalize(edit)
+        kinds = {shape["type"] for shape in editing.found_shapes(e).values()}
+        if self.denoise_share(rel_path, e) > 0.0 and not self.denoise_ready(rel_path):
+            return "denoise"
+        for pack, wanted, there in ((pose.PACK, portrait_mod.shapes_body(e["portrait"]), pose.is_ready),
+                                    (clickmask.PACK, "object" in kinds, clickmask.is_ready),
+                                    (depthmask.PACK, "depth" in kinds, depthmask.is_ready)):
+            if wanted and not there():
+                return pack
+        return None
+
+    def without_missing(self, edit: dict[str, Any] | None) -> dict[str, Any] | None:
+        """`edit` without what a model that is not here would make of it: new shapes for
+        bodies, layers over an object or a range of distances. Itself if nothing is missing."""
+        if not edit:
+            return edit
+        if portrait_mod.shapes_body(edit.get("portrait")) and not pose.is_ready():
+            edit = {**edit, "portrait": portrait_mod.without_body(edit["portrait"])}
+        gone = [kind for kind, there in (("object", clickmask.is_ready), ("depth", depthmask.is_ready)) if not there()]
+        return editing.without_found(edit, gone) if gone else edit
 
     def fills_for(self, edit: dict[str, Any] | None) -> dict[str, np.ndarray] | None:
         """The patches an edit's AI heals composite, read from the project's
@@ -2553,8 +2631,9 @@ def _thumb_name(photo: dict[str, Any], watermark: bool = True) -> str:
 # preview alone, without the lens correction and the light past white that are in
 # the RAW. Its proper one is made once the RAW is back.
 _AWAY = ".away.jpg"
-# And of one made while the model that finds bodies was not: without their new shape.
-_UNSHAPED = ".unshaped.jpg"
+# And of one made while a model its edit needs was not: without what that would have
+# made (`AppContext.without_missing`).
+_WITHOUT = ".without.jpg"
 
 
 def _thumb_of(ctx: "AppContext", photo: dict[str, Any], src: Path, watermark: bool = True) -> Path:
@@ -2569,9 +2648,10 @@ def _thumb_of(ctx: "AppContext", photo: dict[str, Any], src: Path, watermark: bo
         if (ctx.thumbs_root / name).is_file():
             return ctx.thumbs_root / name
         name += _AWAY
-    edit = ctx.developed(rel, photo.get("edit"))
-    if edit and portrait_mod.shapes_body(edit.get("portrait")) and not pose.is_ready():
-        edit, name = {**edit, "portrait": portrait_mod.without_body(edit["portrait"])}, name + _UNSHAPED
+    asked = ctx.developed(rel, photo.get("edit"))
+    edit = ctx.without_missing(asked)
+    if edit is not asked:
+        name += _WITHOUT
 
     def render(small: np.ndarray) -> np.ndarray:
         # Watermark included: it is part of how the photo will look, and the grid
@@ -4735,6 +4815,7 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
         denoise_mod.release()
         facemesh.release()
         pose.release()
+        clickmask.release()
         modelstore.delete(pack_id)
         return downloads.status(pack_id)
 
@@ -5907,6 +5988,12 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
             raise HTTPException(status_code=400, detail="the target folder must be a full path")
         target = target.resolve()
         among_photos = _check_export_target(ctx, target)
+        # Before the first photo is written, not when the one that needs it comes up.
+        for photo in _export_selection(payload.scenes, payload.which):
+            for edit in (photo.get("edit"), *(e for _, e in (_export_versions(photo) if settings.versions else []))):
+                missing = ctx.model_missing(photo["rel_path"], edit)
+                if missing:
+                    raise ModelMissing(missing)
         try:
             target.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
@@ -6136,17 +6223,34 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
         segment_mod.ensure_model()
         return {"model_ready": segment_mod.is_model_ready()}
 
+    @app.post("/api/mask/ready")
+    def mask_ready(payload: MaskReadyPayload) -> dict[str, Any]:
+        """Read a photo for its object or its depth masks, as the tool that makes them is
+        picked up, so that the first click has nothing to wait for. For depth, how far away
+        everything is as well, a byte a place from the nearest to the furthest: what the
+        panel draws its scale from, and reads under the pointer."""
+        _require_loaded()
+        if payload.rel_path not in ctx.photo_index:
+            raise HTTPException(status_code=404, detail="photo not found")
+        base = ctx.get_corrected_base(payload.rel_path, payload.edit)
+        key = f"{payload.rel_path}#{ctx.optics_key(payload.rel_path, payload.edit)}"
+        if payload.kind == "object":
+            ctx.objects_read(key, base)
+            return {}
+        far = np.rint(ctx.distances(key, base) * 2.55).astype(np.uint8)
+        return {"w": far.shape[1], "h": far.shape[0], "far": base64.b64encode(far.tobytes()).decode("ascii")}
+
     @app.post("/api/mask/preview")
     def mask_preview(payload: MaskPreviewPayload) -> Response:
         """The alpha of one mask as an RGBA PNG — white, with the coverage in the
         alpha channel so it drops straight into the editor's tint pipeline.
 
         The editor rasterizes a radial, a gradient and a brush itself, from the
-        same numbers the server has. It cannot do that for the two kinds derived
-        from the pixels: a segmentation is not a shape, and a range selection is
-        measured on a fixed grid over the whole ungraded frame, which is not
-        something to reproduce in JS from a displayed preview. So those come back
-        from here, and what the user sees is what will be graded.
+        same numbers the server has. It cannot do that for the kinds derived
+        from the pixels: a segmentation, an object or a depth is not a shape, and a
+        range selection is measured on a fixed grid over the whole ungraded frame,
+        which is not something to reproduce in JS from a displayed preview. So those
+        come back from here, and what the user sees is what will be graded.
         """
         _require_loaded()
         if payload.rel_path not in ctx.photo_index:
@@ -6163,7 +6267,7 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
             src=ctx.range_src(payload.rel_path, one))
         a8 = np.rint(np.clip(alpha, 0.0, 1.0) * 255.0).astype(np.uint8)
         white = np.full_like(a8, 255)
-        ok, buf = cv2.imencode(".png", cv2.merge([white, white, white, a8]))
+        ok, buf = cv2.imencode(".png", cv2.merge([white, white, white, a8]), [cv2.IMWRITE_PNG_COMPRESSION, 1])
         assert ok, "failed to encode the mask preview"
         return Response(content=buf.tobytes(), media_type="image/png",
                         headers={"Cache-Control": "no-store"})

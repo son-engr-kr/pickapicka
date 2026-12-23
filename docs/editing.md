@@ -449,11 +449,16 @@ Two stages that fix the captured image rather than interpret it, and they run
   brush you drew yourself.
 - The model (16 MB, Apache-2.0) is fetched the **first time you add an automatic
   mask**, not at startup — a shoot with nobody in it never pays for it.
-- **No threshold, so no staircase.** What the mask carries is the model's own
-  probability, not a cut at 50%: where hair genuinely half-covers a pixel the
-  alpha is genuinely a half, which is the correct answer and the one a hard mask
-  throws away. Feather starts at zero for the same reason — the good edge is
-  already there — and is available for when you want it softer anyway.
+- **Its edge is the photo's.** The model answers on a small picture, so on its own
+  its edge is soft and a little beside the real one. The mask is moved onto the
+  edges the photo has: a shoulder against a wall comes out sharp, and where hair
+  half covers a pixel the mask is still a half. Feather starts at zero, since the
+  good edge is already there, and is available for when you want it softer. An
+  edit from before this came in keeps the softer mask it was made with until
+  you update its process.
+- Somebody who is small in the frame is small in the model's picture too, and
+  their outline comes out rough. Clicking them with **Object** (below) is the
+  better mask there.
 - The mask is computed from the **whole, ungraded frame**, and this matters twice
   over. Shown only the visible window at 1:1, the segmenter would find a
   different subject than the fit view found, and the mask would jump as you
@@ -462,6 +467,35 @@ Two stages that fix the captured image rather than interpret it, and they run
 - Press `\` to see exactly what it selected. The editor draws its own tint for a
   radial or a brush, but a segmentation is not a shape it can redraw, so that one
   comes back from the server as an image.
+
+## Objects and distances
+
+- **Object** (`O`) selects whatever you click: a car, a tree, the sky, one person
+  of three. Click a part that was left out to add it, `Alt`-click one that does
+  not belong to take it away (**Add** and **Take away** in the panel do the same
+  without the key), and click a mark to remove it. Or drag a box round the
+  thing. On the 36 things it was tuned on, one click was enough for 34; where it
+  takes part of a thing, or too much, the next click or two usually put that
+  right.
+- **Depth** (`D`) selects by how far away things are: the foreground, or all that
+  is behind somebody. The strip in the panel shows how much of the photo lies at
+  each distance, the nearest on the left, and its two ends drag; or press **Pick
+  on the photo** and click what should be in it. Feather is how far past the two
+  ends the selection fades.
+- The scale of distances is each photo's own, 0 the nearest thing in it and 100
+  the furthest, not metres. That is what makes "the far end a little darker" a
+  preset: it finds the far end of the next photo as well.
+- What an edit keeps is the clicks and the distances, not a picture of the mask.
+  Put on another photo, a click asks for what is in that place there, so an
+  Object layer carries well within a burst and not between scenes.
+- Each comes from a model that runs on this computer (126 MB and 99 MB, both
+  Apache 2.0), fetched when the tool is first picked up. A photo is read once,
+  which takes up to about a second, and a click after that answers at once.
+  Without its model a layer does nothing in the grid's tiles; the editor and an
+  export offer the download instead of leaving it out.
+- The edges are fitted to the photo's like an automatic mask's. The outline of a
+  thing that is out of focus comes out somewhat crisper than the thing is; a
+  little Feather puts that right.
 
 ## Range shapes
 
@@ -497,12 +531,12 @@ Two stages that fix the captured image rather than interpret it, and they run
   perspective) moves the whole frame, the repairs and portrait retouching are
   already placed where they act, and the watermark is a stamp on the frame.
 - **A layer is a set of shapes with one set of sliders.** **New layer** (`N`)
-  makes an empty one; **Add shape** puts things in it: a radial, a gradient, a
-  brush, a tonal range, or an automatic Subject, Background, Skin, Face, Hair
-  or Clothes selection. The list names layers by their place, not by what is
-  in them; the layer's **Shapes** list says that. So "the subject, minus a
-  brushed-out hand" or "a gradient, but only over the ellipse" is one layer,
-  Lightroom's mask components.
+  makes an empty one; **Add shape** puts things in it: an object, a range of
+  distances, a radial, a gradient, a brush, a tonal range, or an automatic
+  Subject, Background, Skin, Face, Hair or Clothes selection. The list names
+  layers by their place, not by what is in them; the layer's **Shapes** list
+  says that. So "the subject, minus a brushed-out hand" or "a gradient, but only
+  over the ellipse" is one layer, Lightroom's mask components.
 - **Each shape after the first says how it meets the ones above it**: **Add**
   (the union, the larger alpha wins), **Subtract** (taken out, `a × (1 − b)`)
   or **Intersect** (only the overlap, `a × b`). The choice sits on the shape's
@@ -512,9 +546,9 @@ Two stages that fix the captured image rather than interpret it, and they run
   shows it as the same Range shape, last in the stack, and renders it the same.
 - **Feather, inside/outside and a Range's tones belong to each shape**, the
   amount to the whole layer. Click a shape's row, or grab its handle on the
-  photo, to work on it; the other shapes stay outlined. `R`, `G` and `B` add
-  an ellipse, a gradient or a brush to the selected layer, and to a new one
-  while the whole photo is selected.
+  photo, to work on it; the other shapes stay outlined. `O`, `D`, `R`, `G` and
+  `B` add an object, a range of distances, an ellipse, a gradient or a brush to
+  the selected layer, and to a new one while the whole photo is selected.
 - `Del` removes the selected shape. Removing the first moves the next one up
   into its place; removing the last leaves the layer empty, with its sliders,
   for another shape, and `Del` on an empty layer removes it. **Delete** in the
@@ -862,7 +896,9 @@ where noise actually lives, and negative texture can be brushed onto skin alone.
 
 - **Local adjustments (masks)**: grade just part of a photo. Draw a **radial**
   ellipse (drag to place, handles to resize and rotate), a **gradient** for
-  skies and foregrounds, or **brush** an area freehand (Alt to erase). Each mask
+  skies and foregrounds, **brush** an area freehand (Alt to erase), or have it
+  selected for you by a click, by distance, by tone or by what it is (see
+  *Objects and distances*, *Range shapes* and *Automatic masks*). Each mask
   carries its own full slider set plus Feather, Amount and an inside/outside
   toggle, and can hold several shapes (see *Layers and their shapes*); up to
   16 layers per photo. Press `\` to tint the affected area.
@@ -963,8 +999,8 @@ where noise actually lives, and negative texture can be brushed onto skin alone.
 ## AI models
 
 Preferences, **AI models**, lists every model the app downloads (AI denoise, AI
-fill, Generative fill, the automatic masks, subject detection) with its size,
-its licence and whether it is here.
+fill, Generative fill, the automatic, object and depth masks, subject detection,
+eyes, body shape) with its size, its licence and whether it is here.
 
 - **Download** and **Delete** are there for each. A download runs in the
   background with its progress; one that stops (a dropped connection, a server

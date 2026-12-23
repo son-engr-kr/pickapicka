@@ -992,7 +992,7 @@ body.resizing-edit, body.resizing-edit * { cursor: col-resize !important; user-s
 .mask-part-op, #mask-part-op { background: var(--bg); color: var(--fg);
   border: 1px solid var(--border); border-radius: 4px; padding: 1px 4px;
   font: inherit; font-size: 11px; cursor: pointer; }
-.mask-part-add-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--s1); }
+.mask-part-add-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--s1); }
 .mask-part-add-auto { grid-template-columns: repeat(3, 1fr); }
 /* The caption and how the next shape stacks, on one line above the kinds. */
 .mask-part-add-head { display: flex; align-items: center; justify-content: space-between;
@@ -1007,7 +1007,11 @@ body.resizing-edit, body.resizing-edit * { cursor: col-resize !important; user-s
 /* Its note ("nothing to drag") was shown under every shape, automatic or not:
    only the group buttons inside it were ever empty. */
 #mask-auto-tools { display: flex; flex-direction: column; gap: var(--s1); }
-#mask-auto-tools.hidden, #mask-range-tools.hidden { display: none; }
+#mask-auto-tools.hidden, #mask-range-tools.hidden, #mask-object-tools.hidden, #mask-depth-tools.hidden { display: none; }
+#mask-object-tools, #mask-depth-tools, #mask-depth-fields { display: flex; flex-direction: column; gap: 8px; }
+#mask-depth-strip { width: 100%; height: 44px; display: block; background: var(--bg); border-radius: 4px;
+  cursor: ew-resize; touch-action: none; }
+.mask-depth-ends { display: flex; justify-content: space-between; margin-top: -4px; font-size: 10px; color: var(--fg-dim); }
 /* ---------- Watermark ---------- */
 #edit-wm-group.wm-on > summary { color: var(--accent); }
 #wm-summary-state { color: var(--accent); font-weight: 600; }

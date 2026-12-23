@@ -41,6 +41,10 @@ uv run pytest tests/test_faceparams.py   # a face's own portrait settings
 uv run pytest tests/test_strayhair.py    # stray hair, on a drawn head whose background is known
 uv run pytest tests/test_clothes.py      # clothes wrinkles, on a drawn garment that is known ironed
 uv run pytest tests/test_bodyshape.py    # body shape and its joints, on a drawn person (tests/madebody.py)
+uv run pytest tests/test_edges.py        # masks moved onto a photo's edges, on a drawn outline that is known
+uv run pytest tests/test_clickmask.py    # what a click selects; the model checks skip until it is downloaded
+uv run pytest tests/test_depthmask.py    # the scale of distances; the model checks skip until it is downloaded
+uv run pytest tests/test_found_masks.py  # object, depth and automatic masks through the server
 uv run pytest tests/test_aifill.py       # AI fill; the model checks skip until it is downloaded
 uv run pytest tests/test_facemesh.py     # shut eyes; the model checks skip until it is downloaded
 uv run pytest tests/test_openeyes.py     # eyes taken from another photo, on made-up heads

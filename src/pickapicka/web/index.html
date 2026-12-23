@@ -1338,6 +1338,8 @@
                       </select>
                     </div>
                     <div class="mask-part-add-row">
+                      <button class="mask-add-btn" data-add-part="object" data-icon="object">Object</button>
+                      <button class="mask-add-btn" data-add-part="depth" data-icon="depth">Depth</button>
                       <button class="mask-add-btn" data-add-part="radial" data-icon="radial">Radial</button>
                       <button class="mask-add-btn" data-add-part="linear" data-icon="gradient">Gradient</button>
                       <button class="mask-add-btn" data-add-part="brush" data-icon="brush">Brush</button>
@@ -1374,6 +1376,24 @@
                       ungraded frame, so the selection is the same at every zoom and
                       does not chase the exposure you set through it. To narrow a
                       layer to some tones, add a Range that intersects it.</p>
+                  </div>
+                  <div id="mask-object-tools" class="hidden">
+                    <div class="mask-detail-bar">
+                      <button type="button" id="mask-object-add" class="active" title="A click selects more">Add</button>
+                      <button type="button" id="mask-object-take" title="A click takes away; or hold Alt while clicking">Take away</button>
+                      <button type="button" id="mask-object-clear" title="Forget every click and the box">Start over</button>
+                    </div>
+                    <p class="mask-help">Click the thing, or drag a box round it. If too much
+                      or too little is selected, click again there.</p>
+                  </div>
+                  <div id="mask-depth-tools" class="hidden">
+                    <canvas id="mask-depth-strip" title="How much of the photo is how far away. Drag the ends."></canvas>
+                    <div class="mask-depth-ends"><span>Near</span><span>Far</span></div>
+                    <div id="mask-depth-fields"></div>
+                    <div class="mask-detail-bar">
+                      <button type="button" id="mask-depth-pick" data-icon="pipette"
+                              title="Click something in the photo: the range goes round its distance">Pick on the photo</button>
+                    </div>
                   </div>
                   <div id="mask-auto-tools" class="hidden">
                     <span class="mask-add-label">This shape selects</span>

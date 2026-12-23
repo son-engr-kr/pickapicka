@@ -125,8 +125,8 @@ In the viewer: a click zooms to 100% there · scroll or pinch zooms · drag pans
 `F` fit ↔ 100% · `+` `-` zoom · `Tab` hide the bars · `S` straighten (drag
 along a line that should be level)
 
-In the editor: `R` `G` `B` add a radial, gradient or brush mask · `\` show the
-mask · `Del` remove it · `C` hold the original · `F` fit ↔ 100% ·
+In the editor: `O` `D` `R` `G` `B` add an object, depth, radial, gradient or brush
+mask · `\` show the mask · `Del` remove it · `C` hold the original · `F` fit ↔ 100% ·
 `⌘Z` / `Ctrl+Z` undo · `⇧⌘Z` / `Ctrl+Y` redo
 
 A bar along the bottom of the culling screen, the viewer and the editor shows

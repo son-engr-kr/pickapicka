@@ -13,9 +13,19 @@ MLAS's own kernels are as quick.
 
 `mlas.disable_kleidiai` is a session config key; it is read per session, so
 every session needs it, including the ones insightface makes for itself.
+
+A graph as it was written, for the network behind the Object mask (`plain`).
+Folding that network's constants, onnxruntime 1.25 frees one it still needs, an 8 by 8
+table of positions, and the first 16 bytes of it are then whatever the allocator left
+there. Its answers came out wrong by a different amount in every process, and on a
+smooth picture hardly at all. As written they match its authors' own code to one part
+in a million, in the same time. Every other model whose session comes from here was run
+with freed memory overwritten (MallocScribble) and answers as it does unoptimised: do that
+with a new one.
 """
 from __future__ import annotations
 
+import threading
 from typing import Any
 
 PROVIDERS = ["CPUExecutionProvider"]
@@ -25,13 +35,17 @@ PROVIDERS = ["CPUExecutionProvider"]
 GPU_PROVIDERS = [("CoreMLExecutionProvider", {"ModelFormat": "MLProgram", "MLComputeUnits": "CPUAndGPU"}),
                  *PROVIDERS]
 DISABLE_KLEIDIAI = "mlas.disable_kleidiai"
+_ONE_AT_A_TIME = threading.Lock()
 
 
-def session_options(log_severity: int | None = None, threads: int | None = None) -> Any:
+def session_options(log_severity: int | None = None, threads: int | None = None, plain: bool = False) -> Any:
     """`threads` for a small model run on several pictures at a time, each on its
-    own; left out, a run spreads over the machine's cores."""
+    own; left out, a run spreads over the machine's cores. `plain` leaves the graph as
+    it was written."""
     import onnxruntime as ort
     so = ort.SessionOptions()
+    if plain:
+        so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
     if threads is not None:
         so.intra_op_num_threads = threads
     so.add_session_config_entry(DISABLE_KLEIDIAI, "1")
@@ -41,10 +55,19 @@ def session_options(log_severity: int | None = None, threads: int | None = None)
 
 
 def session(model_path: str, log_severity: int | None = None, gpu: bool = False,
-            threads: int | None = None) -> Any:
+            threads: int | None = None, plain: bool = False) -> Any:
     import onnxruntime as ort
-    return ort.InferenceSession(model_path, session_options(log_severity, threads),
+    return ort.InferenceSession(model_path, session_options(log_severity, threads, plain),
                                 providers=GPU_PROVIDERS if gpu else PROVIDERS)
+
+
+def run_once(model_path: str, feed: dict[str, Any], plain: bool = False) -> list[Any]:
+    """One run of a big network, loaded for it and let go. Loading takes a tenth of a
+    second; kept, a session holds on to the memory it worked in, 1.5 GB for one of
+    these, which let go serves the photos and the models that come after. A grid of
+    thumbnails asks for several at once: they take their turn."""
+    with _ONE_AT_A_TIME:
+        return session(model_path, log_severity=3, plain=plain).run(None, feed)
 
 
 def face_analysis(allowed_modules: list[str]) -> Any:

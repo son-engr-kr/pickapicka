@@ -2065,6 +2065,138 @@ def test_edits_that_would_seam_are_rendered_whole() -> None:
         assert np.array_equal(editing.render_bands(img, edit), editing.render(img, edit)), edit
 
 
+# ----- objects and distances ----------------------------------------------
+
+def _object(*clicks: list, **kw) -> dict:
+    return {"type": "object", "clicks": list(clicks), "adj": {"exposure": 1.0}, **kw}
+
+
+def _depth(near: float, far: float, **kw) -> dict:
+    return {"type": "depth", "near": near, "far": far, "adj": {"exposure": 1.0}, **kw}
+
+
+def _fields(field: np.ndarray, *masks: dict) -> dict[str, np.ndarray]:
+    """`field` for whatever of the masks is read from one."""
+    return {k: field for k in editing.found_shapes({"masks": list(masks)})}
+
+
+def test_an_object_needs_something_wanted() -> None:
+    read = lambda **kw: editing.normalize_mask({"type": "object", **kw})
+    assert read() is None and read(clicks=[[0.5, 0.5, 0]]) is None and read(clicks="here") is None
+    m = read(clicks=[[0.2, 0.3, 0], [0.5, 1.7, 1], [0.1, 0.1, True], [0.4], None, [0.6, 0.6, 1, 1]])
+    assert m["clicks"] == [[0.5, 1.0, 1], [0.2, 0.3, 0], [0.1, 0.1, 1]], "what it is comes first"
+    assert m["box"] is None and m["feather"] == 0
+    assert len(read(clicks=[[0.5, 0.5, 1]] * 100)["clicks"]) == editing.CLICKS_MAX
+    # A box says what is wanted too, and then a click may take away first.
+    m = read(box=[0.8, 0.1, 0.2, 0.6], clicks=[[0.5, 0.5, 0]])
+    assert m["box"] == [0.2, 0.1, 0.8, 0.6] and m["clicks"] == [[0.5, 0.5, 0]]
+    assert read(box=[0.5, 0.1, 0.5, 0.9]) is None and read(box=[0.1, 0.2]) is None
+    assert editing.normalize_mask(m) == m
+
+
+def test_a_range_of_distances() -> None:
+    read = lambda **kw: editing.normalize_mask({"type": "depth", **kw})
+    plain = read()
+    assert (plain["near"], plain["far"], plain["feather"]) == (0.0, 50.0, 20)
+    assert (read(near=70, far=20)["near"], read(near=70, far=20)["far"]) == (20.0, 70.0)
+    assert read(near=0, far=100) is None and read(near=-5, far=300) is None
+    for near, far in ((40, 40), (0, 0), (100, 100), (99.7, 100)):
+        m = read(near=near, far=far)
+        assert 0 <= m["near"] < m["far"] <= 100 and m["far"] - m["near"] >= 0.99
+    assert read(near=12.34, far=56.78)["near"] == 12.3
+    assert editing.normalize_mask(read(near=40, far=40)) == read(near=40, far=40)
+
+
+def test_every_question_has_a_field_of_its_own() -> None:
+    a, b = [0.2, 0.3, 1], [0.6, 0.7, 0]
+    asked = [_object(a), _object(a, b), _object(a, box=[0.1, 0.1, 0.9, 0.9]), _object([0.2, 0.3001, 1]),
+             _depth(0, 50), _depth(0, 51), _depth(1, 50), _depth(0, 50, feather=30)]
+    keys = [editing.field_key(editing.normalize_mask(m)) for m in asked]
+    assert len(set(keys)) == len(keys)
+    again = [editing.field_key(editing.normalize_mask({**m, "adj": {"contrast": 40}, "amount": 30, "invert": True})) for m in asked]
+    assert again == keys, "what a layer does with it is not part of the question"
+    # A feather is drawn on the field of an object, and is part of a range of distances.
+    assert editing.field_key(editing.normalize_mask(_object(a, feather=60))) == keys[0]
+
+
+def test_a_render_asks_for_what_its_layers_hold_and_no_more() -> None:
+    disc = {"type": "radial", "cx": 0.5, "cy": 0.5, "rx": 0.4, "ry": 0.4}
+    edit = {"masks": [_stack(disc, _part("subtract", _object([0.5, 0.5, 1]))), _depth(0, 30),
+                      {**_depth(0, 40), "enabled": False}, {**_depth(0, 60), "adj": {}}]}
+    found = editing.found_shapes(edit)
+    assert [s["type"] for s in found.values()] == ["object", "depth"] and editing.auto_groups(edit) == set()
+    assert [s["far"] for s in found.values() if s["type"] == "depth"] == [30.0]
+    assert editing.found_shapes({"masks": [disc]}) == {} == editing.found_shapes(None)
+
+
+def test_layers_nothing_can_be_found_for_are_left_out() -> None:
+    disc = {"type": "radial", "cx": 0.5, "cy": 0.5, "rx": 0.4, "ry": 0.4}
+    cut = _stack(disc, _part("subtract", _object([0.5, 0.5, 1])))
+    edit = {"pv": 4, "exposure": 0.5, "masks": [cut, _stack(disc), _depth(0, 30), {**_object([0.1, 0.1, 1]), "enabled": False}]}
+    kinds = lambda e: [m["type"] for m in e["masks"]]
+    assert kinds(editing.without_found(edit, ["object"])) == ["radial", "depth", "object"], "one switched off does no harm"
+    assert kinds(editing.without_found(edit, ["depth"])) == ["radial", "radial", "object"]
+    assert editing.without_found(edit, ["depth"])["exposure"] == 0.5
+    plain = {"pv": 4, "masks": [_stack(disc)]}
+    assert editing.without_found(plain, ["object", "depth"]) is plain
+
+
+def test_an_object_and_a_distance_are_graded_where_their_fields_say() -> None:
+    img = np.full((64, 64, 3), 100, dtype=np.uint8)
+    for m in (_object([0.2, 0.5, 1]), _depth(0, 40)):
+        out = editing.render(img, {"masks": [m]}, auto=_fields(_half_field(), m))
+        assert out[:, :24].mean() > 130 and abs(float(out[:, 40:].mean()) - 100.0) < 1.0
+        turned = editing.render(img, {"masks": [{**m, "invert": True}]}, auto=_fields(_half_field(), m))
+        assert turned[:, 40:].mean() > 130 and abs(float(turned[:, :24].mean()) - 100.0) < 1.0
+        with pytest.raises(AssertionError, match="automatic mask needs its field"):
+            editing.render(img, {"masks": [m]})
+        with pytest.raises(AssertionError, match="not cached"):
+            editing._alpha_key(editing.normalize_mask(m), 64, 64, editing.FULL_ROI)
+
+
+def test_a_field_as_bytes_grades_as_the_same_one_in_floats() -> None:
+    img = np.full((120, 160, 3), 100, dtype=np.uint8)
+    ramp = np.linspace(0, 1, 160, dtype=np.float32)[None].repeat(120, axis=0)
+    m = _object([0.5, 0.5, 1], feather=40)
+    a, b = (editing.render(img, {"masks": [m]}, auto=_fields(f, m)) for f in (ramp, np.rint(ramp * 255).astype(np.uint8)))
+    assert np.abs(a.astype(int) - b.astype(int)).max() <= 1
+
+
+def _edge_photo(h: int = 1000, w: int = 2600) -> tuple[np.ndarray, np.ndarray]:
+    """A photo larger than any grid, and a field of the preview's size with a hard, slanted edge."""
+    fh, fw = round(h * 2048 / w), 2048
+    y, x = np.indices((fh, fw))
+    return np.full((h, w, 3), 100, np.uint8), np.where(x < 900.3 + 0.21 * y, 255, 0).astype(np.uint8)
+
+
+def test_an_edge_fitted_to_the_photo_stays_sharp_in_the_whole() -> None:
+    img, field = _edge_photo()
+    m = _object([0.2, 0.5, 1])
+    soft = lambda out: int((np.abs(out[500, :, 0].astype(int) - (int(out[500, 0, 0]) + 100) / 2) < 0.4 * (int(out[500, 0, 0]) - 100)).sum())
+    fitted, plain = (editing.render(img, {"masks": [m]}, auto=_fields(f, m)) for f in (field, field.astype(np.float32) / 255))
+    assert soft(fitted) <= 2 < soft(plain), "bytes are a fitted edge, and get the finer grid"
+
+
+def test_a_window_has_the_edge_where_the_whole_has_it() -> None:
+    img, field = _edge_photo()
+    for m in (_object([0.2, 0.5, 1]), _object([0.2, 0.5, 1], feather=60), _depth(0, 40, feather=100)):
+        auto = _fields(field, m)
+        whole = editing.render(img, {"masks": [m]}, auto=auto)
+        for x, y, w, h in ((1001, 333, 397, 301), (1130, 517, 401, 299)):
+            window = editing.render(img[y:y + h, x:x + w], {"masks": [m]}, auto=auto,
+                                    roi=(x / 2600, y / 1000, w / 2600, h / 1000), frame_size=(2600, 1000))
+            off = np.abs(window.astype(int) - whole[y:y + h, x:x + w].astype(int))
+            assert np.ptp(window[..., 0].astype(int)) > 60, "the edge is in the window"
+            assert off.mean() < 0.25 and off.max() < 30, (m["type"], m.get("feather"), off.mean(), off.max())
+
+
+def test_the_feather_of_a_distance_is_not_drawn_across_the_picture() -> None:
+    field = (_half_field(256, 256) * 255).astype(np.uint8)
+    for m, same in ((_depth(0, 40, feather=100), True), (_object([0.2, 0.5, 1], feather=100), False)):
+        a = editing.mask_alpha(editing.normalize_mask(m), 256, 256, auto=_fields(field, m))
+        assert np.array_equal(a, _half_field(256, 256)) == same
+
+
 def _main() -> None:
     import re
     from pathlib import Path

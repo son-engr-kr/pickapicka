@@ -348,7 +348,11 @@ const MASK_KINDS = {
   brush:  { icon: "brush", label: "Brush" },
   auto:   { icon: "wand", label: "Auto" },
   range:  { icon: "palette", label: "Range" },
+  object: { icon: "object", label: "Object" },
+  depth:  { icon: "depth", label: "Depth" },
 };
+// The kinds a model finds on the photo, and the model each needs.
+const FOUND_MODEL = { object: "click", depth: "depth" };
 
 // Mirrors rangemask.LUMA_DEFAULT. A refinement any mask may carry, which is what
 // makes "the subject, but only its highlights" one mask instead of two.
@@ -365,6 +369,14 @@ const LUMA_RANGE_FIELDS = [
 // A new range mask must select something, or the server normalizes it away the
 // moment it is saved. The darker half is a starting point you can see.
 const LUMA_RANGE_NEW = { lo: 0, hi: 50, feather_lo: 10, feather_hi: 10 };
+// Mirrors the range of a depth shape: 0 is the nearest thing in the photo, 100 the furthest.
+const DEPTH_FIELDS = [
+  { k: "near", label: "From", min: 0, max: 100, hint: "The nearest distance selected: 0 is the nearest thing in the photo" },
+  { k: "far", label: "To", min: 0, max: 100, hint: "The furthest distance selected: 100 is the furthest thing in the photo" },
+];
+const DEPTH_ROUND = 8;    // how far to either side of a thing clicked on its range goes
+const CLICKS_MAX = 64;    // mirrors editing.CLICKS_MAX
+
 function lumaRangeIsAll(r) {
   return !r || (r1(r.lo) <= 0 && r1(r.hi) >= 100);
 }
@@ -444,6 +456,8 @@ function shapeDefaults(kind, aspect, group) {
   if (kind === "linear") return { feather: 100, x1: 0.5, y1: 0.15, x2: 0.5, y2: 0.55 };
   if (kind === "auto") return { feather: 0, group: group || "subject" };
   if (kind === "range") return { feather: 0, range_luma: { ...LUMA_RANGE_NEW }, range_color: null };
+  if (kind === "object") return { feather: 0, clicks: [], box: null };
+  if (kind === "depth") return { feather: 20, near: 0, far: 50 };
   return { feather: 50, strokes: [] };
 }
 
@@ -473,6 +487,8 @@ function cloneRange(s, c) {
 function cloneShape(s) {
   const c = { ...s };
   if (s.strokes) c.strokes = s.strokes.map((st) => ({ ...st, points: st.points.map((p) => p.slice()) }));
+  if (s.clicks) c.clicks = s.clicks.map((p) => p.slice());
+  if (s.box) c.box = s.box.slice();
   if ("range_luma" in s || "range_color" in s) cloneRange(s, c);
   return c;
 }
@@ -497,8 +513,13 @@ function cloneMask(m) {
 // A mask's own shape followed by its parts, in stacking order.
 function maskShapes(m) { return [m, ...(m.parts || [])]; }
 
-// A part the server would drop on normalize: a brush with nothing painted yet.
-function partIsEmpty(p) { return p.type === "brush" && !(p.strokes && p.strokes.length); }
+// A shape the server would drop on normalize: a brush with nothing painted yet, an
+// object nobody has pointed at. What is still to be done to it, or "" when it selects something.
+function shapeWants(s) {
+  if (s.type === "brush" && !(s.strokes && s.strokes.length)) return "nothing painted";
+  if (s.type === "object" && !s.box && !(s.clicks || []).some((c) => c[2])) return "nothing clicked";
+  return "";
+}
 
 function opInfo(k) { return PART_OPS.find((o) => o.k === k) || PART_OPS[0]; }
 
@@ -542,6 +563,8 @@ function canonShape(s) {
   // switching Subject to Hair would not register as a change.
   if (s.type === "auto") return s.group;
   if (s.type === "range") return canonRange(s);
+  if (s.type === "object") return [(s.clicks || []).map((c) => [rnd4(c[0]), rnd4(c[1]), c[2] ? 1 : 0]), s.box ? s.box.map(rnd4) : null];
+  if (s.type === "depth") return [r1(s.near), r1(s.far)];
   return (s.strokes || []).map((st) => [rnd4(st.radius), !!st.erase,
                                         st.points.map((p) => [rnd4(p[0]), rnd4(p[1])])]);
 }
@@ -610,6 +633,8 @@ const ICONS = {
   radial: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8z",
   gradient: "M4 4h16v16H4zM4 11h16M4 15h16M4 18h16",
   brush: "M17 3a3 3 0 0 1 4 4l-9 9-4 1 1-4zM7 14c-2 1-3 3-3 6 3 0 5-1 6-3z",
+  object: "M9 9l4.2 11 2-4.8L20 13.2zM4 4h3M4 4v3M14 4h2M4 14v2M20 4h-3M20 4v3M4 20h3M4 20v-3",
+  depth: "M2.5 19.5h19M5.5 15h13M8.2 11.2h7.6M10.2 8h3.6M11.4 5.4h1.2",
   warning: "M12 3 2 20h20zM12 9v5M12 17.5h.01",
   check: "M20 6 9 17l-5-5",
   layers: "M12 3 3 7.5l9 4.5 9-4.5L12 3zM3 12l9 4.5 9-4.5M3 16.5l9 4.5 9-4.5",
@@ -726,6 +751,8 @@ const SHORTCUT_TIPS = {
   "#crop-reset": ["Back to the whole frame, level", null],
   "#crop-tilt": ["Straighten. Positive levels a horizon drooping to the right", null],
   "#mask-new": ["A new layer; add its shapes below", "N"],
+  '[data-add-part="object"]': ["Whatever you click on, or draw a box round", "O"],
+  '[data-add-part="depth"]': ["What is near, or what is far away", "D"],
   '[data-add-part="radial"]': ["An ellipse: drag it on the photo", "R"],
   '[data-add-part="linear"]': ["A gradient: drag its direction on the photo", "G"],
   '[data-add-part="brush"]': ["Paint it on the photo", "B"],
@@ -2877,8 +2904,10 @@ async function confirmExport() {
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    $("#export-status").textContent = "Failed: " + errText(err, res);
     $("#export-confirm").disabled = false;
+    // A photo's edit needs a model that is not here: with it, the export goes on.
+    if (err.model && (await needModel(err.model))) return confirmExport();
+    $("#export-status").textContent = "Failed: " + errText(err, res);
     return;
   }
   followExport();
@@ -3347,6 +3376,7 @@ const editSession = {
   // which create tool is armed, the brush settings, and the in-flight drag.
   activeMask: -1, activePart: -1, tool: null, tab: "adjust", showMask: false, showRepairs: true, showFaces: true, drag: null, hover: null,
   brush: { size: 60, erase: false },
+  objectTake: false,         // what a click on an object says: this belongs, or this does not
   // Zoom: 0 = fit the whole frame (rendered from the cached preview), anything
   // else = that many CSS pixels per original image pixel, rendered from the
   // full-resolution original through the server's ROI path.
@@ -4226,7 +4256,7 @@ function fitEdge() {
 // photo has it, and nobody's new shape is part of that: while one of these is out,
 // the photo is shown with everybody as they were, so that a stroke lands where it
 // is drawn.
-function placingTool(tool) { return isRepairTool(tool) || ["radial", "linear", "brush"].includes(tool); }
+function placingTool(tool) { return isRepairTool(tool) || ["radial", "linear", "brush", "object", "depth"].includes(tool); }
 function reshapeKeys() { return [...FACE_SHAPE_KEYS, ...BODY_SHAPE_KEYS]; }
 function shownEdit(edit) {
   return placingTool(editSession.tool) && portraitHas(edit.portrait, reshapeKeys())
@@ -4299,6 +4329,14 @@ async function askForRenderModel(id) {
   if (!got && id === "body") {
     editSession.edit.portrait = portraitWithout(editSession.edit.portrait, BODY_SHAPE_KEYS);
     renderPortraitPanel();
+    setEditDirty();
+  }
+  const kind = Object.keys(FOUND_MODEL).find((k) => FOUND_MODEL[k] === id);
+  if (!got && kind) {
+    // The layers stay as they are and are switched off: the photo shows without them.
+    for (const m of editSession.edit.masks) if (maskShapes(m).some((s) => s.type === kind)) m.enabled = false;
+    renderMaskList();
+    renderMaskDetail();
     setEditDirty();
   }
   fetchEditPreview(true);
@@ -5901,6 +5939,23 @@ async function modelStatus(id) {
 
 // True once the model is here and its feature is on, asking for both first if
 // need be; false if the person backs out.
+// The model a photo with this edit cannot be made without and that is not here, or null.
+async function missingModel(edit) {
+  const holds = (kind) => (edit.masks || []).some((m) =>
+    m.enabled !== false && maskShapes(m).some((s) => s.type === kind));
+  const uses = {
+    denoise: edit.ai_denoise > 0,
+    body: portraitHas(edit.portrait, BODY_SHAPE_KEYS),
+    click: holds("object"),
+    depth: holds("depth"),
+  };
+  for (const id of Object.keys(uses).filter((k) => uses[k])) {
+    const st = await modelStatus(id);
+    if (!(st.ready && st.on)) return st;
+  }
+  return null;
+}
+
 async function needModel(id) {
   const st = await modelStatus(id);
   if (st.ready && st.on) return true;
@@ -7145,9 +7200,9 @@ function bindWatermarkUi() {
 // from its mask.
 function persistableMasks(masks) {
   return (masks || [])
-    .filter((m) => m.type && (m.type !== "brush" || (m.strokes && m.strokes.length)))
-    .map((m) => ((m.parts || []).some(partIsEmpty)
-      ? { ...m, parts: m.parts.filter((p) => !partIsEmpty(p)) } : m));
+    .filter((m) => m.type && !shapeWants(m))
+    .map((m) => ((m.parts || []).some(shapeWants)
+      ? { ...m, parts: m.parts.filter((p) => !shapeWants(p)) } : m));
 }
 
 function activeMask() {
@@ -7164,12 +7219,12 @@ function activeShape() {
   return (i >= 0 && m.parts && m.parts[i]) || m;
 }
 
-// Picking a brush shape re-arms the brush, so painting continues immediately;
-// any other drops a mask tool that no longer fits what is selected. Backing
-// out with Esc only drops: it must not arm what it lands on.
+// Picking a brush or an object re-arms its tool, so painting or clicking goes on
+// at once; any other drops a mask tool that no longer fits what is selected.
+// Backing out with Esc only drops: it must not arm what it lands on.
 function armForShape(arm = true) {
   const s = activeShape();
-  if (arm && s && s.type === "brush") setEditTool("brush");
+  if (arm && s && (s.type === "brush" || s.type === "object")) setEditTool(s.type);
   else if (editSession.tool && (!s || s.type !== editSession.tool)) setEditTool(null);
 }
 
@@ -7200,9 +7255,9 @@ function selectPart(i, opts) {
 function setEditTool(tool) {
   const was = editSession.tool;
   editSession.tool = tool;
-  // Painting blind is never what you want, so picking up the brush turns the
-  // tint on — visibly, by ticking the box, rather than behind its back.
-  if (tool === "brush" && !editSession.showMask) {
+  // Painting blind is never what you want, nor is clicking on things, so picking up
+  // the tool turns the tint on, by ticking its box where it can be seen.
+  if (["brush", "object", "depth"].includes(tool) && !editSession.showMask) {
     editSession.showMask = true;
     $("#mask-show").checked = true;
   }
@@ -7214,7 +7269,7 @@ function setEditTool(tool) {
   $$("#edit-repair-group [data-repair-tool]").forEach((b) =>
     b.classList.toggle("armed", b.dataset.repairTool === tool));
   const wrap = $(".edit-canvas-wrap");
-  wrap.classList.toggle("tool-place", tool === "radial" || tool === "linear"
+  wrap.classList.toggle("tool-place", tool === "radial" || tool === "linear" || tool === "object" || tool === "depth"
     || tool === "redeye" || tool === "peteye");
   wrap.classList.toggle("tool-brush", tool === "brush" || isRepairBrush(tool));
   wrap.classList.toggle("tool-crop", tool === "crop");
@@ -7222,6 +7277,8 @@ function setEditTool(tool) {
   const text = tool === "radial" ? "Drag on the photo to place the ellipse"
     : tool === "linear" ? "Drag on the photo to set the gradient direction"
     : tool === "brush" ? "Paint over the area · Alt = erase · [ ] = brush size"
+    : tool === "object" ? "Click what you want, or drag a box round it · Alt-click what does not belong · click a mark to remove it"
+    : tool === "depth" ? "Click something: the range goes round its distance"
     : tool === "crop" ? "Drag the box or its corners · press Crop again when done"
     : tool === "wb" ? "Click something that should be grey — a white wall, a grey card, a white shirt"
     : tool === "point" ? "Click the colour to move: a muddy sky, dull water, olive leaves"
@@ -7236,8 +7293,17 @@ function setEditTool(tool) {
     : "";
   const reshaped = !!editSession.edit && portraitHas(editSession.edit.portrait, reshapeKeys());
   const hint = $("#edit-tool-hint");
-  hint.textContent = text && placingTool(tool) && reshaped ? `${text} · shape changes show again when the tool is put down` : text;
+  const says = text && placingTool(tool) && reshaped ? `${text} · shape changes show again when the tool is put down` : text;
+  hint.textContent = says;
   hint.classList.toggle("hidden", !text);
+  if (FOUND_MODEL[tool] && editSession.relPath) {
+    // Read as soon as the tool is out, so the first click has less to wait for, or nothing.
+    const rel = editSession.relPath;
+    hint.textContent = `Reading the photo… · ${says}`;
+    photoRead(tool).then(() => {
+      if (editSession.tool === tool && editSession.relPath === rel) hint.textContent = says;
+    });
+  }
   // Arming or dropping the crop tool changes whether the frame is shown cropped,
   // and a tool that places something whether anybody is shown reshaped, so the
   // preview has to be asked for again.
@@ -7268,15 +7334,17 @@ function addLayer() {
 // lands selected, with its tool armed: a radial or a gradient lands centred so
 // it shows at once, and the next drag puts it where it belongs.
 async function addShape(kind, op, group) {
-  const m = activeMask() || addLayer();
-  if (!m) return;
-  if (m.type && (m.parts || []).length >= PART_MAX) {
+  if (activeMask() && (activeMask().parts || []).length >= PART_MAX) {
     $("#edit-status").textContent = `shape limit reached (${PART_MAX + 1} in one layer)`;
     return;
   }
   // The model is fetched on the first automatic shape, not at startup: a shoot
-  // with no people in it should never pay for it.
+  // with no people in it should never pay for it. And before a layer is made for
+  // the shape, so that turning it down leaves nothing behind.
   if (kind === "auto" && !(await ensureSegmentModel())) return;
+  if (FOUND_MODEL[kind] && !(await needModel(FOUND_MODEL[kind]))) return;
+  const m = activeMask() || addLayer();
+  if (!m) return;
   const r = overlayRect();
   const aspect = r.h ? r.w / r.h : 1;
   if (!m.type) {
@@ -7289,12 +7357,12 @@ async function addShape(kind, op, group) {
   }
   // Nothing to drag for a selection the photo makes.
   setEditTool(kind === "auto" || kind === "range" ? null : kind);
-  maskChanged(kind !== "brush");
+  maskChanged(!shapeWants(activeShape()));
 }
 
 // What a shape is, beyond its type, feather and invert: removing a layer's first
 // shape takes these off it before the next shape's are put on.
-const SHAPE_KEYS = ["cx", "cy", "rx", "ry", "angle", "x1", "y1", "x2", "y2", "strokes", "group"];
+const SHAPE_KEYS = ["cx", "cy", "rx", "ry", "angle", "x1", "y1", "x2", "y2", "strokes", "group", "clicks", "box", "near", "far"];
 
 // Remove one of the selected layer's shapes. The first goes like any other:
 // the next takes its place, and how that one was stacked stops mattering, as
@@ -7381,32 +7449,59 @@ function renderShapeRange(s) {
 // an image — white with the coverage in its alpha channel, which is exactly what
 // the tint pipeline wants — and cached per photo and group.
 //
-// Both kinds are found on the corrected frame, so the key carries the optics: those
+// All are found on the corrected frame, so the key carries the optics: those
 // of the last settled render, which a drag of them does not change on every step.
-const fetchedTints = new Map();
+//
+// Each shape has one request out at a time, and of those asked for meanwhile only the
+// newest is sent after it. What landed last stays up until then: a range or a depth
+// being dragged asks for another on every step, and showed none of them.
+const TINTS_MAX = 8;                 // pictures the size of the preview, 11 MB each
+const fetchedTints = new Map();      // key -> ImageBitmap, the least recently used first
+const shapeTints = new WeakMap();    // shape -> { rel, key, img, busy, next }
 
-function fetchedTint(relPath, probe) {
-  const optics = editSession.settledOptics || opticsPayload();
-  const key = `${relPath}|${JSON.stringify([probe, optics])}`;
-  const hit = fetchedTints.get(key);
-  if (hit !== undefined) return hit.complete && hit.naturalWidth ? hit : null;
-  const img = new Image();
-  fetchedTints.set(key, img);
-  // Redraw once it lands: the first paint after adding a mask has nothing to
-  // show, and without this it would stay blank until the next pointer move.
-  img.addEventListener("load", () => drawOverlay());
-  img.addEventListener("error", () => fetchedTints.delete(key));
-  fetch("/api/mask/preview", { ...JSON_POST, body: JSON.stringify({ rel_path: relPath, mask: probe, edit: optics }) })
-    .then((r) => (r.ok ? r.blob() : Promise.reject(r.status)))
-    .then((b) => { img.src = URL.createObjectURL(b); })
-    .catch(() => fetchedTints.delete(key));
-  return null;
+function fetchedTint(shape, probe) {
+  const rel = editSession.relPath, optics = editSession.settledOptics || opticsPayload();
+  const key = `${rel}|${JSON.stringify([probe, optics])}`;
+  let at = shapeTints.get(shape);
+  if (!at || at.rel !== rel) shapeTints.set(shape, at = { rel, key: "", img: null, busy: false, next: null });
+  if (at.key === key) { at.next = null; return at.img; }
+  const kept = fetchedTints.get(key);
+  if (kept) {
+    fetchedTints.delete(key);
+    fetchedTints.set(key, kept);
+    Object.assign(at, { key, img: kept, next: null });
+    return kept;
+  }
+  const ask = { key, body: JSON.stringify({ rel_path: rel, mask: probe, edit: optics }) };
+  if (at.busy) at.next = ask; else askForTint(at, ask);
+  return at.img;
+}
+
+async function askForTint(at, ask) {
+  at.busy = true;
+  const res = await fetch("/api/mask/preview", { ...JSON_POST, body: ask.body });
+  if (res.ok) {
+    const img = await createImageBitmap(await res.blob());
+    fetchedTints.set(ask.key, img);
+    if (fetchedTints.size > TINTS_MAX) fetchedTints.delete(fetchedTints.keys().next().value);
+    Object.assign(at, { key: ask.key, img });
+  }
+  at.busy = false;
+  const next = at.next;
+  at.next = null;
+  if (next && next.key !== ask.key) askForTint(at, next);
+  // Without this what has landed would wait for the next pointer move to show.
+  if (res.ok) drawOverlay();
 }
 
 const TINT_PROBE = { enabled: true, invert: false, feather: 0, amount: 100, adj: { exposure: 1 } };
 
-function autoTintImage(relPath, group) {
-  return fetchedTint(relPath, { ...TINT_PROBE, type: "auto", group });
+// An automatic shape, an object or a depth. The feather is drawn here, except a depth's,
+// which is over distance.
+function foundTintImage(s) {
+  return fetchedTint(s, s.type === "auto" ? { ...TINT_PROBE, type: "auto", group: s.group }
+    : s.type === "object" ? { ...TINT_PROBE, type: "object", clicks: s.clicks, box: s.box }
+    : { ...TINT_PROBE, type: "depth", near: s.near, far: s.far, feather: s.feather });
 }
 
 // A range selection is measured on a fixed grid over the whole ungraded frame,
@@ -7414,12 +7509,217 @@ function autoTintImage(relPath, group) {
 // than the one being graded. Fetch it instead, keyed on the parameters that
 // decide it — the mask's identity does not, since two masks with the same range
 // select the same pixels.
-function rangeTintImage(relPath, mask) {
+function rangeTintImage(mask) {
   // A bare range over the whole frame: the shape, if any, is painted separately
   // and the two are multiplied by the canvas, exactly as the server multiplies
   // them when it grades.
-  return fetchedTint(relPath, { ...TINT_PROBE, type: "range",
-                                range_luma: mask.range_luma, range_color: mask.range_color });
+  return fetchedTint(mask.range_luma || mask.range_color,
+                     { ...TINT_PROBE, type: "range", range_luma: mask.range_luma, range_color: mask.range_color });
+}
+
+// ---------- objects and depth ----------
+// What the server has to read of a photo before it can answer: a second for its
+// objects, half a one for its distances, then kept there. The distances come back too,
+// for the scale in the panel. `null` while the model is missing or the photo is.
+const photoReads = new Map();
+
+function photoRead(kind) {
+  const body = JSON.stringify({ rel_path: editSession.relPath, kind, edit: editSession.settledOptics || opticsPayload() });
+  if (!photoReads.has(body)) {
+    const read = fetch("/api/mask/ready", { ...JSON_POST, body }).then(async (res) => {
+      if (!res.ok) { photoReads.delete(body); return null; }
+      const got = await res.json();
+      return got.far ? { w: got.w, h: got.h, far: Uint8Array.from(atob(got.far), (c) => c.charCodeAt(0)) } : got;
+    });
+    photoReads.set(body, read);
+    if (photoReads.size > 6) photoReads.delete(photoReads.keys().next().value);
+  }
+  return photoReads.get(body);
+}
+
+const OBJECT_DRAG = 5;       // px the pointer moves before a click is a box
+const CLICK_MARK = 7;        // px radius of a click's mark
+
+// Which of an object's marks is under `f`, or -1.
+function clickMarkAt(s, r, f) {
+  return (s.clicks || []).findIndex(([x, y]) =>
+    Math.hypot(fx2px(r, x) - fx2px(r, f.x), fy2px(r, y) - fy2px(r, f.y)) <= CLICK_MARK + 2);
+}
+
+// A click says what the object is, or what it is not. A box round it starts over.
+function objectClicked(d) {
+  const s = activeShape();
+  if (d.box) {
+    s.box = d.box;
+    s.clicks = [];
+  } else if (d.mark >= 0) {
+    s.clicks.splice(d.mark, 1);
+  } else if (d.take && shapeWants(s)) {
+    $("#edit-status").textContent = "click what you want first, then what does not belong";
+    drawOverlay();
+    return;
+  } else if (s.clicks.length >= CLICKS_MAX) {
+    $("#edit-status").textContent = `that is all the clicks one object takes (${CLICKS_MAX})`;
+    drawOverlay();
+    return;
+  } else {
+    s.clicks.push([d.start.x, d.start.y, d.take ? 0 : 1]);
+  }
+  maskChanged(true);
+}
+
+function drawObjectMarks(ctx, s, r) {
+  if (editSession.tool !== "object") return;
+  const d = editSession.drag && editSession.drag.kind === "object" ? editSession.drag : null;
+  const box = d && d.box ? d.box : s.box;
+  ctx.save();
+  ctx.lineWidth = 1.5;
+  if (box) {
+    const x = fx2px(r, box[0]), y = fy2px(r, box[1]), w = fx2px(r, box[2]) - x, h = fy2px(r, box[3]) - y;
+    ctx.setLineDash(d && d.box ? [] : [5, 4]);
+    ctx.strokeStyle = "rgba(0,0,0,0.6)";
+    ctx.strokeRect(x + 1, y + 1, w, h);
+    ctx.strokeStyle = "rgba(255,255,255,0.95)";
+    ctx.strokeRect(x, y, w, h);
+    ctx.setLineDash([]);
+  }
+  for (const [fx, fy, want] of (d && d.box ? [] : s.clicks)) {
+    const x = fx2px(r, fx), y = fy2px(r, fy);
+    ctx.beginPath();
+    ctx.arc(x, y, CLICK_MARK, 0, Math.PI * 2);
+    ctx.fillStyle = want ? "#fff" : "#16161a";
+    ctx.fill();
+    ctx.strokeStyle = want ? "rgba(0,0,0,0.65)" : "rgba(255,255,255,0.9)";
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(x - 3.5, y);
+    ctx.lineTo(x + 3.5, y);
+    if (want) { ctx.moveTo(x, y - 3.5); ctx.lineTo(x, y + 3.5); }
+    ctx.strokeStyle = want ? "#16161a" : "#fff";
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+// The distance at `f`, 0 to 100, or null off the photo.
+function distanceAt(map, f) {
+  if (!map || f.x < 0 || f.x > 1 || f.y < 0 || f.y > 1) return null;
+  const x = Math.min(map.w - 1, Math.floor(f.x * map.w)), y = Math.min(map.h - 1, Math.floor(f.y * map.h));
+  return map.far[y * map.w + x] / 2.55;
+}
+
+async function pickDistance(f) {
+  const s = activeShape(), at = distanceAt(await photoRead("depth"), f);
+  if (at === null || activeShape() !== s) return;
+  s.near = Math.round(Math.max(0, at - DEPTH_ROUND));
+  s.far = Math.round(Math.min(100, at + DEPTH_ROUND));
+  setEditTool(null);
+  maskChanged(true);
+}
+
+function buildDepthFields() {
+  const wrap = $("#mask-depth-fields");
+  if (wrap.dataset.built) return;
+  wrap.dataset.built = "1";
+  wrap.innerHTML = DEPTH_FIELDS.map((f) =>
+    `<label class="look-row" title="${escapeHtml(f.hint)}">` +
+    `<span class="look-name">${f.label}</span>` +
+    `<input type="range" data-depth="${f.k}" ${sliderAttrs(f)} />` +
+    `<span class="look-val" data-depth-val="${f.k}"></span></label>`).join("");
+  wrap.addEventListener("input", (e) => {
+    if (e.target.dataset.depth) setDepthEnd(e.target.dataset.depth, parseFloat(e.target.value));
+  });
+  $("#mask-depth-pick").addEventListener("click", () => setEditTool(editSession.tool === "depth" ? null : "depth"));
+  // The ends of the range are handles on the scale as well.
+  const strip = $("#mask-depth-strip");
+  const at = (e) => { const b = strip.getBoundingClientRect(); return Math.round(Math.min(100, Math.max(0, (e.clientX - b.left) / b.width * 100))); };
+  let end = null;
+  strip.addEventListener("pointerdown", (e) => {
+    const s = activeShape(), v = at(e);
+    end = Math.abs(v - s.near) <= Math.abs(v - s.far) ? "near" : "far";
+    strip.setPointerCapture(e.pointerId);
+    setDepthEnd(end, v);
+  });
+  strip.addEventListener("pointermove", (e) => { if (end) setDepthEnd(end, at(e)); });
+  for (const over of ["pointerup", "pointercancel"]) strip.addEventListener(over, () => { end = null; });
+}
+
+// One end of the range moved; the other gives way rather than let it turn inside out.
+function setDepthEnd(k, v) {
+  const s = activeShape();
+  if (!s || s.type !== "depth") return;
+  s[k] = v;
+  if (s.near > s.far) s[k === "near" ? "far" : "near"] = v;
+  renderDepthTools(s);
+  renderMaskParts(activeMask());
+  drawOverlay();
+  setEditDirty();
+  previewDuringDrag();
+}
+
+function renderDepthTools(s) {
+  const on = s.type === "depth";
+  $("#mask-depth-tools").classList.toggle("hidden", !on);
+  if (!on) return;
+  buildDepthFields();
+  for (const f of DEPTH_FIELDS) {
+    const sl = $(`#mask-depth-fields input[data-depth="${f.k}"]`), v = r1(s[f.k]);
+    sl.value = v;
+    $(`#mask-depth-fields [data-depth-val="${f.k}"]`).textContent = fmtSlider(sl, v);
+    paintSlider(sl);
+  }
+  $("#mask-depth-pick").classList.toggle("active", editSession.tool === "depth");
+  drawDepthStrip(s);
+}
+
+// How much of the photo lies at each distance, the range over it, and where the thing
+// under the pointer is.
+async function drawDepthStrip(s, under = null) {
+  const map = await photoRead("depth");
+  if (activeShape() !== s) return;
+  const cv = $("#mask-depth-strip"), dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
+  if (!W) return;
+  cv.width = Math.round(W * dpr);
+  cv.height = Math.round(H * dpr);
+  const ctx = cv.getContext("2d"), ink = getComputedStyle(cv);
+  ctx.scale(dpr, dpr);
+  const x = (v) => v / 100 * W, fade = Math.max(1, s.feather / 2);
+  if (map) {
+    if (!map.bars) {
+      const bars = new Float32Array(64);
+      for (const v of map.far) bars[Math.min(63, v >> 2)] += 1;
+      const top = [...bars].sort((a, b) => b - a)[3] || 1;       // a few tall bars, a sky's, must not flatten the rest
+      map.bars = bars.map((b) => Math.min(1, b / top));
+    }
+    map.bars.forEach((b, i) => {
+      const v = (i + 0.5) / 64 * 100;
+      const inside = v >= s.near && v <= s.far;
+      ctx.fillStyle = inside ? ink.getPropertyValue("--accent") : ink.getPropertyValue("--ink-faint");
+      ctx.globalAlpha = inside ? 0.95 : 0.55;
+      ctx.fillRect(x(i / 64 * 100), H - 1 - b * (H - 5), W / 64 - 1, 1 + b * (H - 5));
+    });
+    ctx.globalAlpha = 1;
+  }
+  ctx.fillStyle = ink.getPropertyValue("--accent");
+  ctx.globalAlpha = 0.16;
+  ctx.beginPath();
+  ctx.moveTo(s.near > 0 ? x(Math.max(0, s.near - fade)) : 0, H);
+  ctx.lineTo(x(s.near), 0);
+  ctx.lineTo(x(s.far), 0);
+  ctx.lineTo(s.far < 100 ? x(Math.min(100, s.far + fade)) : W, H);
+  ctx.fill();
+  ctx.globalAlpha = 1;
+  for (const v of [s.near, s.far]) ctx.fillRect(Math.min(W - 2, Math.max(0, x(v) - 1)), 0, 2, H);
+  if (under !== null) {
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(x(under) - 0.5, 0, 1, H);
+  }
+}
+
+// The scale follows the pointer over the photo, so it can be read there too.
+async function showDistanceUnder(f) {
+  const s = activeShape();
+  if (s && s.type === "depth") drawDepthStrip(s, distanceAt(await photoRead("depth"), f));
 }
 
 async function ensureSegmentModel() {
@@ -7463,7 +7763,7 @@ const EDIT_TAB_KEY = "pcls.editTab";
 // The tools each tab arms. Leaving a tab puts its tool down: a brush still
 // armed on Adjust would paint a layer nobody can see.
 const TAB_TOOLS = {
-  adjust: ["wb", "radial", "linear", "brush"],
+  adjust: ["wb", "radial", "linear", "brush", "object", "depth"],
   retouch: [...REPAIR_TOOLS], geometry: ["crop"], output: [],
 };
 
@@ -7557,7 +7857,7 @@ function renderMaskList() {
     const n = (m.parts || []).length;
     const hint = !m.type ? "no shape yet"
       : maskAdjNeutral(m) ? "no effect yet"
-      : (m.type === "brush" && !m.strokes.length) ? "nothing painted"
+      : shapeWants(m) ? shapeWants(m)
       : n ? `${n + 1} shapes` : "";
     rows.push(
       `<div class="mask-row${i === editSession.activeMask ? " active" : ""}` +
@@ -7634,6 +7934,13 @@ function renderMaskDetail() {
   $("#mask-amount").value = m.amount;
   $("#mask-amount-val").textContent = fmtSlider($("#mask-amount"), m.amount);
   renderShapeRange(s);
+  renderDepthTools(s);
+  $("#mask-object-tools").classList.toggle("hidden", s.type !== "object");
+  if (s.type === "object") {
+    $("#mask-object-add").classList.toggle("active", !editSession.objectTake);
+    $("#mask-object-take").classList.toggle("active", editSession.objectTake);
+    $("#mask-object-clear").disabled = !s.box && !s.clicks.length;
+  }
   const auto = s.type === "auto";
   $("#mask-auto-tools").classList.toggle("hidden", !auto);
   if (auto) {
@@ -7657,11 +7964,13 @@ function renderMaskDetail() {
     $("#mask-brush-erase").classList.toggle("active", editSession.brush.erase);
     $("#mask-brush-undo").disabled = !s.strokes.length;
   }
+  $$("#mask-detail input[type=range]").forEach(paintSlider);
 }
 
 function shapeLabel(s) {
   if (s.type === "auto") return autoGroupLabel(s.group);
   if (s.type === "range" && s.range_luma) return `Range ${r1(s.range_luma.lo)}–${r1(s.range_luma.hi)}`;
+  if (s.type === "depth") return `Depth ${r1(s.near)}–${r1(s.far)}`;
   return MASK_KINDS[s.type].label;
 }
 
@@ -7680,7 +7989,7 @@ function renderMaskParts(m) {
     `<div class="mask-part-row${editSession.activePart < 0 ? " active" : ""}" data-part="-1">` +
     `<span class="mask-icon">${icon(MASK_KINDS[m.type].icon)}</span>` +
     `<span class="mask-part-name">${escapeHtml(shapeLabel(m))}${m.invert ? " (outside)" : ""}</span>` +
-    `<span class="mask-hint">${m.type === "brush" && !m.strokes.length ? "nothing painted" : ""}</span>` +
+    `<span class="mask-hint">${shapeWants(m)}</span>` +
     `<button class="mask-del" data-part-del="-1" title="${parts.length
       ? "Remove this shape; the next one takes its place"
       : "Remove this shape; the layer stays, with its sliders"}">×</button></div>`,
@@ -7696,7 +8005,7 @@ function renderMaskParts(m) {
       `</select>` +
       `<span class="mask-icon">${icon(MASK_KINDS[p.type].icon)}</span>` +
       `<span class="mask-part-name">${escapeHtml(shapeLabel(p))}${p.invert ? " (outside)" : ""}</span>` +
-      `<span class="mask-hint">${partIsEmpty(p) ? "nothing painted" : ""}</span>` +
+      `<span class="mask-hint">${shapeWants(p)}</span>` +
       `<button class="mask-del" data-part-del="${i}" title="Remove this shape">×</button></div>`);
   });
   list.innerHTML = rows.join("");
@@ -8303,8 +8612,8 @@ function drawBrushCursor(ctx, r) {
 // A hard edge around the affected area, so the mask is readable whatever the
 // photo underneath is doing. For a brush this traces the painted strokes.
 function drawMaskOutline(ctx, m, r) {
-  // Neither a segmentation nor a tonal selection has an outline to trace.
-  if (m.type === "auto" || m.type === "range") return;
+  // Neither what a model finds nor a tonal selection has an outline to trace.
+  if (["auto", "range", "object", "depth"].includes(m.type)) return;
   ctx.save();
   ctx.lineWidth = 1.2;
   ctx.setLineDash([6, 4]);
@@ -8383,7 +8692,7 @@ function drawMaskTint(ctx, m, r, W, H, alpha = 0.34, cheap = false) {
   // grades. destination-in multiplies the alphas, so this is the same product,
   // not an approximation of it.
   if (m.type !== "range" && (m.range_luma || m.range_color)) {
-    const img = rangeTintImage(editSession.relPath, m);
+    const img = rangeTintImage(m);
     if (img) {
       const mr = maskRect(r);
       o.save();
@@ -8454,22 +8763,22 @@ function paintMaskShape(o, m, r, inverted, cheap = false) {
     o.fillStyle = g;
     o.fillRect(r.x, r.y, r.w, r.h);
   } else if (m.type === "range") {
-    const img = rangeTintImage(editSession.relPath, m);
+    const img = rangeTintImage(m);
     if (img) {
       o.save();
       if (inverted) o.globalCompositeOperation = "destination-out";
       o.drawImage(img, r.x, r.y, r.w, r.h);
       o.restore();
     }
-  } else if (m.type === "auto") {
+  } else if (m.type === "auto" || m.type === "object" || m.type === "depth") {
     // The alpha arrives as an image because a segmentation cannot be redrawn
-    // from a handful of numbers. Until it lands there is nothing to paint; the
-    // load handler calls drawOverlay again.
-    const img = autoTintImage(editSession.relPath, m.group);
+    // from a handful of numbers. Until it lands there is nothing to paint, and
+    // then drawOverlay is called again.
+    const img = shapeWants(m) ? null : foundTintImage(m);
     if (img) {
       o.save();
       if (inverted) o.globalCompositeOperation = "destination-out";
-      o.filter = f > 0 ? `blur(${Math.max(0.5, f * r.w * 0.02).toFixed(2)}px)` : "none";
+      o.filter = m.feather > 0 && m.type !== "depth" ? `blur(${Math.max(0.5, f * Math.max(r.w, r.h) * 0.02).toFixed(2)}px)` : "none";
       o.drawImage(img, r.x, r.y, r.w, r.h);
       o.filter = "none";
       o.restore();
@@ -8516,6 +8825,7 @@ function strokeHandle(ctx, p, kind) {
 }
 
 function drawMaskHandles(ctx, m, r) {
+  if (m.type === "object") { drawObjectMarks(ctx, m, r); return; }
   if (m.type !== "radial" && m.type !== "linear") return;
   ctx.save();
   ctx.shadowColor = "rgba(0,0,0,0.75)";
@@ -8700,6 +9010,11 @@ function overlayDown(e) {
     };
     s.strokes.push(stroke);
     drag = { kind: "paint", stroke };
+  } else if (armed === "object" || armed === "depth") {
+    // Beside the photo there is nothing to point at.
+    if (f.x < 0 || f.x > 1 || f.y < 0 || f.y > 1) return;
+    if (armed === "depth") { pickDistance(f); e.preventDefault(); return; }
+    drag = { kind: "object", start: f, take: editSession.objectTake !== e.altKey, mark: clickMarkAt(s, r, f), box: null };
   } else {
     const at = shapeHit(m, r, f);
     if (at) {
@@ -8759,12 +9074,23 @@ function overlayMove(e) {
       cv.style.cursor = "none";
       scheduleOverlay();           // the brush ring follows the pointer
     } else if (editSession.tool) {
-      cv.style.cursor = "crosshair";
+      cv.style.cursor = editSession.tool === "object" && m && clickMarkAt(activeShape(), r, f) >= 0 ? "pointer" : "crosshair";
     } else {
       const at = m && m.enabled ? shapeHit(m, r, f) : null;
       cv.style.cursor = at ? CURSORS[at.hit] : (isZoomed() ? "grab" : "default");
     }
+    if (m && activeShape().type === "depth") showDistanceUnder(f);
     return;
+  }
+  if (d.kind === "object") {
+    const far = Math.hypot(fx2px(r, f.x) - fx2px(r, d.start.x), fy2px(r, f.y) - fy2px(r, d.start.y)) >= OBJECT_DRAG;
+    const inside = (v) => Math.min(1, Math.max(0, v));
+    if (far || d.box) {
+      d.box = [Math.min(d.start.x, inside(f.x)), Math.min(d.start.y, inside(f.y)),
+               Math.max(d.start.x, inside(f.x)), Math.max(d.start.y, inside(f.y))];
+    }
+    scheduleOverlay();
+    return;     // nothing is asked until the pointer is let go
   }
   if (d.kind === "pan") {
     panBy(f.x - d.last.x, f.y - d.last.y);
@@ -8889,6 +9215,13 @@ function overlayUp(e) {
   }
   const s = activeShape();
   if (!s) return;
+  if (d.kind === "object") {
+    if (e && e.pointerId != null) {
+      try { $("#edit-overlay").releasePointerCapture(e.pointerId); } catch { /* gone */ }
+    }
+    objectClicked(d);
+    return;
+  }
   const r = overlayRect(), aspect = r.h ? r.w / r.h : 1;
   // A click without a drag still deserves a usable shape.
   if (d.kind === "place-radial" && s.rx <= 0.02 && s.ry <= 0.02) {
@@ -8995,6 +9328,14 @@ function bindMaskUi() {
   $("#mask-brush-paint").addEventListener("click", () => setBrushErase(false));
   $("#mask-brush-erase").addEventListener("click", () => setBrushErase(true));
   $("#mask-brush-undo").addEventListener("click", undoLastStroke);
+  $("#mask-object-add").addEventListener("click", () => setObjectTake(false));
+  $("#mask-object-take").addEventListener("click", () => setObjectTake(true));
+  $("#mask-object-clear").addEventListener("click", () => {
+    Object.assign(activeShape(), { clicks: [], box: null });
+    setObjectTake(false);
+    setEditTool("object");
+    maskChanged(true);
+  });
   // Crop & straighten
   $("#film-enabled").addEventListener("change", (e) =>
     updateFilm({ enabled: e.target.checked }));
@@ -9096,6 +9437,12 @@ function bindMaskUi() {
   document.addEventListener("keyup", (e) => {
     if (e.code === "Space") editSession.spaceHeld = false;
   });
+}
+
+function setObjectTake(on) {
+  editSession.objectTake = on;
+  if (editSession.tool !== "object") setEditTool("object");
+  renderMaskDetail();
 }
 
 function setBrushErase(on) {
@@ -10653,18 +11000,9 @@ function showModalImage(photo, rel) {
     if (seq !== modalLoadSeq) return;
     let why = state.missing.has(photo.rel_path) ? "The original is gone from disk"
       : "The full-size photo could not be loaded";
-    if (photo.edit && photo.edit.ai_denoise > 0) {
-      const st = await modelStatus("denoise");
-      if (seq !== modalLoadSeq) return;
-      if (!(st.ready && st.on)) {
-        why = `This edit uses AI denoise, which is ${st.ready ? "switched off" : "not downloaded"} (Preferences, AI models)`;
-      }
-    }
-    if (photo.edit && portraitHas(photo.edit.portrait, BODY_SHAPE_KEYS)) {
-      const st = await modelStatus("body");
-      if (seq !== modalLoadSeq) return;
-      if (!st.ready) why = "This edit changes a body's shape, and the model that finds it is not downloaded (Preferences, AI models)";
-    }
+    const st = photo.edit ? await missingModel(photo.edit) : null;
+    if (seq !== modalLoadSeq) return;
+    if (st) why = `This edit needs ${st.title}, which is ${st.ready ? "switched off" : "not downloaded"} (Preferences, AI models)`;
     note.textContent = `${why}; this is its thumbnail.`;
     note.classList.remove("hidden");
     note.classList.add("error");
@@ -10988,11 +11326,11 @@ function bindKeys() {
       if (k === "ArrowRight") { editNav(+1); e.preventDefault(); return; }
       if ((k === "c" || k === "C") && !e.repeat) { editCompareOn(); e.preventDefault(); return; }
       if (k === "Enter") { saveEdit(); e.preventDefault(); return; }
-      // Layers: R, G and B add a shape to the selected one, as the buttons do
+      // Layers: O, D, R, G and B add a shape to the selected one, as the buttons do
       // (and to a new layer while the whole photo is selected).
       if (k === "n" || k === "N") { addLayer(); e.preventDefault(); return; }
       if (k === "l" || k === "L") { likeLastPhoto(); e.preventDefault(); return; }
-      const kind = { r: "radial", g: "linear", b: "brush" }[k.toLowerCase()];
+      const kind = { o: "object", d: "depth", r: "radial", g: "linear", b: "brush" }[k.toLowerCase()];
       if (kind) {
         if (editSession.tab !== "adjust") setEditTab("adjust");
         addShape(kind, $("#mask-part-op").value);
@@ -14650,6 +14988,8 @@ const KEYMAP = {
     ]},
     { group: "Layers", keys: [
       { k: ["N"], label: "New layer" },
+      { k: ["O"], label: "Add an object to the layer: click it, or draw a box round it", bar: "Object" },
+      { k: ["D"], label: "Add a range of distances to the layer" },
       { k: ["R"], label: "Add an ellipse to the layer" },
       { k: ["G"], label: "Add a gradient to the layer" },
       { k: ["B"], label: "Add a brush to the layer", bar: "Brush" },
@@ -14778,7 +15118,7 @@ const TOURS = {
     { target: "#preset-open", title: "Presets",
       body: "A preset carries the parts you ticked when you saved it, and applying one sets those and leaves the rest of the edit alone. Hover one to see it on the photo; once applied, <b>Amount</b> sets how much of it." },
     { target: "#edit-tabbtn-adjust", title: "Adjust",
-      body: "Pick what the sliders act on first: the whole photo, or a layer, which is part of it made of shapes (a radial, gradient, brush, tonal range or an automatic Subject, Background or Skin selection, each added or taken out). The sliders below are then that one's." },
+      body: "Pick what the sliders act on first: the whole photo, or a layer, which is part of it made of shapes (an object you click on, a distance, a radial, gradient, brush, tonal range or an automatic Subject, Background or Skin selection, each added or taken out). The sliders below are then that one's." },
     { target: "#edit-tabbtn-retouch", title: "Retouch",
       body: "Heal dust and small things, fix red eyes, and the portrait tools: smooth skin, soften lines, whiten teeth and eyes, reshape a face." },
     { target: "#edit-tabbtn-geometry", title: "Geometry",

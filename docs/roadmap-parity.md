@@ -373,7 +373,8 @@ Evoto's `AI Culling` and Lightroom's flags and ratings, in more detail than
 either.
 
 Editing — the light and colour sliders, master tone curve, clarity, sharpen,
-vignette, crop and straighten, 16 local masks (radial, gradient, brush),
+vignette, crop and straighten, 16 local masks (radial, gradient, brush, and
+since December 2026 by click, distance, tone and subject),
 defocus, motion, glow, mosaic, film emulation as a chain, EXIF watermarks,
 stacking presets, batch apply, JPEG export, RAW decode for all major
 formats. Covers Evoto's `RAW Photo Editor`, `RAW Converter`, `AI Image Cropper`,

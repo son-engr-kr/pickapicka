@@ -157,6 +157,26 @@ PACKS: dict[str, Pack] = {p.id: p for p in (
                           "https://download.openmmlab.com/mmpose/v1/projects/rtmposev1/onnx_sdk/"
                           "rtmpose-s_simcc-body7_pt-body7_420e-256x192-acd4a1ef_20230504.zip",
                           "7673922e531014906ca4f0f239b7e233b740146a10b632deaa2a28d45470d802", 20496303)),
+    Pack(
+        id="click", title="Object masks",
+        detail="Selects whatever is clicked on in a photo, or has a box drawn round it. "
+               "SAM 2.1 Tiny (Meta).",
+        licence="Apache 2.0", folder=paths.MODEL_DIR / "sam2.1-tiny", switchable=False,
+        # An export of Meta's checkpoint, compared with their own code answer by
+        # answer (see clickmask). The encoder, then the decoder.
+        files=tuple(ModelFile(n, "https://huggingface.co/nrl-ai/samexporter-onnx-models/resolve/"
+                              "5050a79cd4b912dd745fff83047c4ef6fbd97be5/sam2_1_hiera_tiny/" + n, h, s) for n, h, s in (
+            ("sam2.1_hiera_tiny.encoder.onnx", "3d5ae796097a6afb1198ceea4187ecaa82736242d07f5658541829d6dfc3f871", 109471931),
+            ("sam2.1_hiera_tiny.decoder.onnx", "197f1c7c8fd070aaf6f15ffc635f4c384422ba5eaa0f8c9e543e3d4b8e0e8e87", 16519561)))),
+    Pack(
+        id="depth", title="Depth masks",
+        detail="Works out how far away everything in a photo is, for a mask of what is near or what is far. "
+               "Depth Anything V2 Small.",
+        licence="Apache 2.0", folder=paths.MODEL_DIR / "depth-anything-v2-small", switchable=False,
+        files=(ModelFile("model.onnx",
+                         "https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/"
+                         "4472b7362082ad9968fee890ca0f1e5aca36b93d/onnx/model.onnx",
+                         "afb6a5c28f3b6bf1618c6e43f02073ef9dfdc70e937502d51603e57b0a1df10c", 99060839),)),
 )}
 
 _CHUNK = 1 << 20

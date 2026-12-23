@@ -32,7 +32,7 @@ import json
 import math
 import threading
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
@@ -434,8 +434,9 @@ def geometry_norm_matrix(w: int, h: int,
 # The order of a mask's alpha, then: its own shape, inverted if asked; each part
 # in turn, combined by its op; the range refinement; the amount.
 
-MASK_TYPES = ("radial", "linear", "brush", "auto", "range")
-PART_TYPES = ("radial", "linear", "brush", "auto", "range")
+MASK_TYPES = ("radial", "linear", "brush", "auto", "range", "object", "depth")
+PART_TYPES = MASK_TYPES
+FOUND_TYPES = ("object", "depth")   # drawn by a model and fitted to the photo's edges
 PART_OPS = ("add", "subtract", "intersect")
 PART_MAX = 8               # parts stacked onto one mask
 
@@ -453,6 +454,15 @@ PART_MAX = 8               # parts stacked onto one mask
 # photo, and everything here does is crop the window out and scale it. That also
 # keeps onnxruntime out of this module's import path and leaves it testable
 # without the model present.
+#
+# An "object" mask (whatever was clicked on, or has a box round it) and a "depth"
+# mask (whatever lies between two distances) are automatic in the same way, and
+# come in the same dict, each under a name of its own (`field_key`).
+#
+# A field that comes as bytes has had its edges fitted to the photo's (edges.py), and
+# they are as fine as the preview it was found on, so a mask that holds one is built on
+# a finer grid. Objects and distances always do, and the groups from process 4 on;
+# before that a group's field is the model's own probability, as floats.
 #
 # A "range" mask, and the range refinement any mask may carry, are the third
 # kind of thing: also derived from the pixels, but cheaply and with pure numpy,
@@ -496,6 +506,10 @@ MASK_MAX = 16              # masks per photo
 STROKE_MAX = 400           # brush strokes per mask
 STROKE_POINTS_MAX = 4000   # points per stroke
 _MASK_WORK_EDGE = 1024     # long edge the alpha map is built at, then upscaled
+_FITTED_WORK_EDGE = 2048   # and of a mask with a fitted edge in it: as fine as those come
+CLICKS_MAX = 64            # places clicked on per object
+_BOX_LEAST = 0.004         # of the frame: a smaller box round something is a slip of the hand
+_DEPTH_LEAST = 1.0         # a range of distances is no thinner
 _BRUSH_RADIUS_RANGE = (0.002, 0.5)  # as a fraction of the image width
 
 
@@ -534,6 +548,12 @@ def _default_shape(kind: str) -> dict[str, Any]:
         # with no shape at all. A mask of this kind keeps its range in the same
         # two fields every mask has for a refinement.
         return dict(feather=0, range_luma=None, range_color=None)
+    if kind == "object":
+        return dict(feather=0, clicks=[], box=None)
+    if kind == "depth":
+        # The feather is over distance here, not across the picture: how far past
+        # its ends the range fades out.
+        return dict(feather=20, near=0.0, far=50.0)
     assert kind == "brush", f"no shape for mask type {kind!r}"
     return dict(feather=50, strokes=[])
 
@@ -722,9 +742,42 @@ def _normalize_shape(out: dict[str, Any], raw: dict[str, Any], kind: str) -> boo
         out["range_color"] = rangemask_mod.normalize_color(raw.get("range_color"))
         if out["range_luma"] is None and out["range_color"] is None:
             return False  # a range that selects every tone is no shape
+    elif kind == "object":
+        out["clicks"], out["box"] = _normalize_clicks(raw.get("clicks")), _normalize_box(raw.get("box"))
+        if out["box"] is None:
+            wanted = [c for c in out["clicks"] if c[2]]
+            if not wanted:
+                return False  # nothing says what the object is
+            # The first question has to name it; what it is not corrects that.
+            out["clicks"] = [wanted[0], *(c for c in out["clicks"] if c is not wanted[0])]
+    elif kind == "depth":
+        near, far = (_tenth(_fnum(raw.get(k), 0.0, 100.0, out[k])) for k in ("near", "far"))
+        near, far = min(near, far), max(near, far)
+        out["near"] = min(near, 100.0 - _DEPTH_LEAST)
+        out["far"] = max(far, out["near"] + _DEPTH_LEAST)
+        if out["near"] <= 0 and out["far"] >= 100:
+            return False  # every distance is no selection
     else:
         raise AssertionError(f"unhandled mask type {kind!r}")
     return True
+
+
+def _normalize_clicks(raw: Any) -> list[list[float]]:
+    """Where an object was clicked, in the order it was: x and y as fractions of the
+    frame, and 1 for what is wanted or 0 for what is not."""
+    if not isinstance(raw, (list, tuple)):
+        return []
+    return [[_fnum(c[0], 0.0, 1.0, 0.5), _fnum(c[1], 0.0, 1.0, 0.5), 1 if c[2] else 0]
+            for c in raw[:CLICKS_MAX] if isinstance(c, (list, tuple)) and len(c) == 3]
+
+
+def _normalize_box(raw: Any) -> list[float] | None:
+    """A box round an object, x0, y0, x1, y1 as fractions of the frame."""
+    if not isinstance(raw, (list, tuple)) or len(raw) != 4:
+        return None
+    x0, y0, x1, y1 = (_fnum(v, 0.0, 1.0, 0.0) for v in raw)
+    x0, x1, y0, y1 = min(x0, x1), max(x0, x1), min(y0, y1), max(y0, y1)
+    return [x0, y0, x1, y1] if min(x1 - x0, y1 - y0) >= _BOX_LEAST else None
 
 
 def mask_shapes(mask: dict[str, Any]) -> list[dict[str, Any]]:
@@ -747,6 +800,33 @@ def auto_groups(edit: dict[str, Any] | None) -> set[str]:
     if not portrait_mod.skin_tone_is_neutral(e["portrait"]) and not _colour_is_neutral(e):
         groups.add("body")
     return groups
+
+
+def field_key(shape: dict[str, Any]) -> str:
+    """The name in `auto` of the field a shape is read from: its group's, or one that says
+    all there is to say about an object or a range of distances."""
+    if shape["type"] == "auto":
+        return shape["group"]
+    if shape["type"] == "object":
+        said = json.dumps([shape["clicks"], shape["box"]], separators=(",", ":"))
+        return "object:" + hashlib.blake2b(said.encode(), digest_size=12).hexdigest()
+    assert shape["type"] == "depth", f"a {shape['type']} shape is drawn, not found"
+    return f"depth:{shape['near']:g}:{shape['far']:g}:{shape['feather']:g}"
+
+
+def found_shapes(edit: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
+    """The objects and the ranges of distances a render of `edit` reads from `auto`, by
+    `field_key`."""
+    return {field_key(s): s for m in normalize(edit)["masks"] if mask_is_active(m)
+            for s in mask_shapes(m) if s["type"] in FOUND_TYPES}
+
+
+def without_found(edit: dict[str, Any], kinds: Collection[str]) -> dict[str, Any]:
+    """`edit` without the layers that hold a shape of `kinds`: what can be shown of it
+    where the model that finds them is not there."""
+    masks = normalize(edit)["masks"]
+    left = [m for m in masks if not (mask_is_active(m) and any(s["type"] in kinds for s in mask_shapes(m)))]
+    return edit if len(left) == len(masks) else {**edit, "masks": left}
 
 
 def _holds_skin(film: dict[str, Any] | None, pv: int) -> bool:
@@ -2169,14 +2249,22 @@ def _smoothstep(t: np.ndarray) -> np.ndarray:
     return t * t * (3.0 - 2.0 * t)
 
 
-def _work_size(h: int, w: int) -> tuple[int, int]:
-    """Alpha-map resolution: the image size, capped at _MASK_WORK_EDGE. Building
+def _work_size(h: int, w: int, edge: int = _MASK_WORK_EDGE) -> tuple[int, int]:
+    """Alpha-map resolution: the image size, capped at `edge`. Building
     the mask small and upscaling keeps cost flat in megapixels and makes the
     feather look identical on the preview and on the export."""
-    scale = _MASK_WORK_EDGE / max(h, w)
+    scale = edge / max(h, w)
     if scale >= 1.0:
         return h, w
     return max(1, int(round(h * scale))), max(1, int(round(w * scale)))
+
+
+def _mask_work_size(mask: dict[str, Any], h: int, w: int, fields: dict[str, np.ndarray] | None) -> tuple[int, int]:
+    """`_work_size` for a mask: finer for one with an edge fitted to the photo's, which
+    halved would be soft in an export and sharp at 1:1."""
+    read = [(fields or {}).get(field_key(s)) for s in mask_shapes(mask) if s["type"] in ("auto", *FOUND_TYPES)]
+    fine = any(f is not None and f.dtype == np.uint8 for f in read)
+    return _work_size(h, w, _FITTED_WORK_EDGE if fine else _MASK_WORK_EDGE)
 
 
 def _grid(sh: int, sw: int, roi: tuple[float, float, float, float]) -> tuple[np.ndarray, np.ndarray]:
@@ -2335,19 +2423,21 @@ def _window_of(field: np.ndarray, sh: int, sw: int,
                roi: tuple[float, float, float, float]) -> np.ndarray:
     """Crop `roi` out of a whole-frame alpha and scale it to sh x sw.
 
-    Shared by the two pixel-derived mask sources. Both compute their field over
-    the whole photo — that is what makes them agree between the fit preview and
-    a 1:1 window — so both need the same last step.
+    Shared by the pixel-derived mask sources. All compute their field over
+    the whole photo, which is what makes them agree between the fit preview and
+    a 1:1 window, so all need the same last step. A window starts where it starts,
+    between two pixels of the field as a rule: cut at the nearest one, its edges sat up
+    to half a field pixel from where the export has them, 3 px of a 33 MP frame.
     """
     fh, fw = field.shape[:2]
-    x0 = max(0, min(fw - 1, int(round(roi[0] * fw))))
-    y0 = max(0, min(fh - 1, int(round(roi[1] * fh))))
-    x1 = max(x0 + 1, min(fw, int(round((roi[0] + roi[2]) * fw))))
-    y1 = max(y0 + 1, min(fh, int(round((roi[1] + roi[3]) * fh))))
-    window = np.ascontiguousarray(field[y0:y1, x0:x1], dtype=np.float32)
-    if window.shape[:2] != (sh, sw):
-        window = cv2.resize(window, (sw, sh), interpolation=cv2.INTER_LINEAR)
-    return window
+    if tuple(roi) == tuple(FULL_ROI):
+        window = field if (fh, fw) == (sh, sw) else cv2.resize(field, (sw, sh), interpolation=cv2.INTER_LINEAR)
+    else:
+        sx, sy = roi[2] * fw / sw, roi[3] * fh / sh
+        at = np.array([[sx, 0.0, roi[0] * fw + 0.5 * sx - 0.5], [0.0, sy, roi[1] * fh + 0.5 * sy - 0.5]])
+        window = cv2.warpAffine(field, at, (sw, sh), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
+                                borderMode=cv2.BORDER_REPLICATE)
+    return np.ascontiguousarray(window, dtype=np.float32)
 
 
 def _range_alpha(mask: dict[str, Any], sh: int, sw: int,
@@ -2386,23 +2476,29 @@ _AUTO_FEATHER_FRAC = 0.02   # blur radius at feather 100, as a fraction of the e
 def _auto_alpha(mask: dict[str, Any], sh: int, sw: int,
                 roi: tuple[float, float, float, float],
                 fields: dict[str, np.ndarray] | None) -> np.ndarray:
-    """Crop and scale a whole-frame automatic mask down to this render window.
+    """Crop and scale a whole-frame automatic mask, an object or a range of distances
+    down to this render window.
 
-    `fields` maps a group name to its alpha over the whole photo, at whatever
-    resolution the caller computed it (the model's output is 256 px wide, so it
-    is a small array however big the photo is). See the note on MASK_TYPES for
-    why it has to come from outside rather than be computed here.
+    `fields` maps each one's `field_key` to its alpha over the whole photo, at whatever
+    resolution the caller computed it, as floats from 0 to 1 or as bytes. See the note
+    on MASK_TYPES for why it has to come from outside rather than be computed here.
+
+    The feather is a share of the photo's long side, so at 1:1 it is as many of the
+    window's pixels wider as the window is smaller than the photo.
     """
-    assert fields is not None and mask["group"] in fields, (
-        f"the {mask['group']!r} automatic mask needs its field supplied by the "
-        f"caller: pass auto={{'{mask['group']}': alpha}} to render()"
+    key = field_key(mask)
+    assert fields is not None and key in fields, (
+        f"the {key!r} automatic mask needs its field supplied by the "
+        f"caller: pass auto={{'{key}': alpha}} to render()"
     )
-    window = _window_of(fields[mask["group"]], sh, sw, roi)
-    if mask["feather"]:
-        sigma = mask["feather"] / 100.0 * _AUTO_FEATHER_FRAC * max(sh, sw)
-        if sigma > 0.3:
-            window = cv2.GaussianBlur(window, (0, 0), sigma)
-    return np.clip(window, 0.0, 1.0)
+    field = fields[key]
+    if field.dtype == np.uint8:
+        field = cv2.multiply(field, 1.0 / 255.0, dtype=cv2.CV_32F)
+    sigma = 0.0 if mask["type"] == "depth" else mask["feather"] / 100.0 * _AUTO_FEATHER_FRAC * max(field.shape)
+    if sigma > 0.3:
+        # On the whole of it, before the window is cut: what is just outside bleeds in.
+        field = _at_reduced(field, sigma, lambda a, s: cv2.GaussianBlur(a, (0, 0), s))
+    return np.clip(_window_of(field, sh, sw, roi), 0.0, 1.0)
 
 
 # Entries are shapes, not masks, so a mask with parts holds one per shape.
@@ -2423,7 +2519,7 @@ def _alpha_key(shape: dict[str, Any], sh: int, sw: int,
     elif shape["type"] == "linear":
         h.update(np.asarray([shape[k] for k in ("x1", "y1", "x2", "y2")],
                             dtype=np.float64).tobytes())
-    elif shape["type"] in ("auto", "range"):
+    elif shape["type"] in ("auto", "range", *FOUND_TYPES):
         raise AssertionError(
             f"{shape['type']} masks depend on the pixels and are not cached here")
     else:
@@ -2444,9 +2540,9 @@ def _shape_alpha(shape: dict[str, Any], sh: int, sw: int,
     applied to, so a hit would be plain wrong. It is a crop and a resize of a
     small field, which is cheaper than hashing the photo.
     """
-    if shape["type"] in ("auto", "range"):
-        alpha = (_auto_alpha(shape, sh, sw, roi, auto) if shape["type"] == "auto"
-                 else _range_alpha(shape, sh, sw, roi, src))
+    if shape["type"] in ("auto", "range", *FOUND_TYPES):
+        alpha = (_range_alpha(shape, sh, sw, roi, src) if shape["type"] == "range"
+                 else _auto_alpha(shape, sh, sw, roi, auto))
         return 1.0 - alpha if shape["invert"] else alpha
 
     key = _alpha_key(shape, sh, sw, roi)
@@ -2521,7 +2617,7 @@ def mask_alpha(mask: dict[str, Any], h: int, w: int,
                auto: dict[str, np.ndarray] | None = None,
                src: np.ndarray | None = None) -> np.ndarray:
     """Alpha map of a normalized mask for an h x w image: float32 in [0,1]."""
-    sh, sw = _work_size(h, w)
+    sh, sw = _mask_work_size(mask, h, w, auto)
     alpha = _mask_alpha_at(mask, sh, sw, roi, auto, src)
     if (sh, sw) != (h, w):
         alpha = cv2.resize(alpha, (w, h), interpolation=cv2.INTER_LINEAR)
@@ -2568,19 +2664,20 @@ def _apply_masks(img: np.ndarray, masks: list[dict[str, Any]],
         fw, fh = frame_size
         assert abs(fh / fw - h / w) < 0.01, \
             f"frame_size {frame_size} is not the shape of this {w}x{h} frame"
-        sh, sw = _work_size(fh, fw)
     else:
-        sh, sw = _work_size(h, w)
+        fw, fh = w, h
     for m in masks:
         if not mask_is_active(m):
             continue
+        sh, sw = _mask_work_size(m, fh, fw, auto)
         small = _mask_alpha_at(m, sh, sw, roi, auto, src)
-        hits = np.argwhere(small > 1.0 / 512.0)
-        if not len(hits):
+        hit = small > 1.0 / 512.0
+        rows, cols = np.flatnonzero(hit.any(axis=1)), np.flatnonzero(hit.any(axis=0))
+        if not len(rows):
             continue
         # Grade only the mask's bounding box (padded by a work pixel, so the
         # upscaled falloff is fully covered) instead of the whole frame.
-        (sy0, sx0), (sy1, sx1) = hits.min(axis=0), hits.max(axis=0) + 1
+        sy0, sy1, sx0, sx1 = rows[0], rows[-1] + 1, cols[0], cols[-1] + 1
         y0, y1 = int(max(0, sy0 - 1) * h / sh), int(min(sh, sy1 + 1) * h / sh + 0.5)
         x0, x1 = int(max(0, sx0 - 1) * w / sw), int(min(sw, sx1 + 1) * w / sw + 0.5)
         y1, x1 = min(h, max(y1, y0 + 1)), min(w, max(x1, x0 + 1))
