@@ -33,7 +33,7 @@ from PIL import Image, ImageOps
 from pydantic import BaseModel, Field
 
 from . import (
-    aifill as aifill_mod, cameras, db, denoise as denoise_mod, editing, genfill as genfill_mod,
+    aifill as aifill_mod, cameras, clothes, db, denoise as denoise_mod, editing, genfill as genfill_mod,
     facemesh, healing as healing_mod,
     modelstore, exifinfo, exporting, film as film_mod, folderinfo, fsutil, hdr, imfile,
     launch, link, looks as looks_mod, lut as lut_mod, matching, metadata as metadata_mod, openeyes,
@@ -87,7 +87,7 @@ EDIT_VIEW_EDGE = 2560      # long edge the full-size viewer renders edited/RAW p
 EDIT_BASE_CACHE_MAX = 4    # photos whose preview arrays are kept (RAW A/B benefits from >1)
 EDIT_VARIANTS_PER_PHOTO = 10  # the decodes, the denoised copy, those corrected, and a draft, fit and sharp size
 PORTRAIT_CACHE_MAX = 64    # photos whose faces are kept analysed
-FINDS_CACHE_BYTES = 160 << 20   # what was found beside those faces, such as stray hair
+FINDS_CACHE_BYTES = 160 << 20   # what was found beside those faces: stray hair, creases
 FILL_CACHE_MAX = 64        # AI fill patches kept decoded
 MEASURE_CACHE_MAX = 48     # small copies Keep brightness measures, kept decoded
 MATCH_WORKERS = 4          # photos read at once when a series is matched, about 50 ms each
@@ -1395,31 +1395,47 @@ class AppContext:
         object every time for the same finds: the render's cache goes by that."""
         if not names:
             return face
-        finders = {"stray": self._find_stray}
+        finders = {"stray": self._find_stray, "creases": self._find_creases}
         found = {name: finders[name](rel_path, e, key, face) for name in names}
         return self.finds.get(f"{key}#face#" + "#".join(k for k, _ in found.values()),
                               lambda: {**face, **{name: value for name, (_, value) in found.items()}})
 
     def _find_stray(self, rel_path: str, e: dict[str, Any], key: str,
                     face: dict[str, Any]) -> tuple[str, dict[str, Any] | None]:
-        """A face's stray hairs (`strayhair.find`) and the name they are kept under.
+        """A face's stray hairs (`strayhair.find`) and the name they are kept under."""
+        return self._find_beside("stray", strayhair.head_crop, rel_path, e, key, face,
+                                 lambda frame, whole: strayhair.find(frame, face["box"], whole))
+
+    def _find_creases(self, rel_path: str, e: dict[str, Any], key: str,
+                      face: dict[str, Any]) -> tuple[str, dict[str, Any] | None]:
+        """The creases in a face's clothes (`clothes.find`) and the name they are kept
+        under."""
+        others = [f["box"] for f in self.faces_for(rel_path, e) if f is not face]
+        return self._find_beside("creases", clothes.body_crop, rel_path, e, key, face,
+                                 lambda frame, whole: clothes.find(frame, face["box"], others, whole))
+
+    def _find_beside(self, what: str, crop: Callable[..., tuple[int, int, int, int]], rel_path: str,
+                     e: dict[str, Any], key: str, face: dict[str, Any],
+                     look: Callable[[np.ndarray, np.ndarray | None], dict[str, Any] | None]
+                     ) -> tuple[str, dict[str, Any] | None]:
+        """What `look` finds in the `crop` round a face, and the name it is kept under.
 
         Looked for on the photo as repaired: a pole healed out of the background would
         come back wherever a hair crossed it, and a hair painted out already is not
-        there to find. Only the repairs that reach the head are in the name, so a spot
-        healed elsewhere does not have the hair looked for again. The background put in
-        the hairs' place is taken from the frame the edit is made from, which for a RAW
-        may go on past white; not from its denoised copy, whose background is the same."""
+        there to find. Only the repairs that reach the crop are in the name, so a spot
+        healed elsewhere does not have it looked for again. `look` is given that frame,
+        and the frame the edit is made from when that is another, which for a RAW may go
+        on past white; not its denoised copy, whose light is the same."""
         frame = self.get_corrected_base(rel_path, e)
         h, w = frame.shape[:2]
-        x0, y0, x1, y1 = strayhair.head_crop(face["box"], w, h)
+        x0, y0, x1, y1 = crop(face["box"], w, h)
 
         def reaches(op: dict[str, Any]) -> bool:
             a0, b0, a1, b1 = healing_mod.region_bbox(op, w, h)
             return healing_mod.op_is_active(op) and a0 < x1 and a1 > x0 and b0 < y1 and b1 > y0
         repairs = {"ops": [op for op in (e["healing"] or {"ops": []})["ops"] if reaches(op)]}
         whole = self.whole_range(rel_path, e)
-        name = f"{key}#stray{'+' if whole else ''}#" + (hashlib.sha256(
+        name = f"{key}#{what}{'+' if whole else ''}#" + (hashlib.sha256(
             json.dumps(repairs, sort_keys=True).encode()).hexdigest() if repairs["ops"] else "")
 
         def find() -> dict[str, Any] | None:
@@ -1428,7 +1444,7 @@ class AppContext:
                 fills = self.fills_for({"healing": repairs})
                 frames = [srgb_mod.from_float(healing_mod.apply_healing(
                     srgb_mod.to_float(f), repairs, inplace=True, fills=fills), f.dtype) for f in frames]
-            return strayhair.find(frames[0], face["box"], frames[1] if whole else None)
+            return look(frames[0], frames[1] if whole else None)
         return name, self.finds.get(name, find)
 
     def _faces_key(self, rel_path: str, edit: dict[str, Any] | None) -> str:

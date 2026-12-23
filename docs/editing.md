@@ -253,6 +253,24 @@ Two stages that fix the captured image rather than interpret it, and they run
   segmenter has read. The hairs are looked for once per photo and kept, so the 100%
   view and the export take out the same ones.
 
+### Clothes wrinkles
+
+- **Clothes wrinkles** takes the creases out of what somebody wears. The slider is how
+  much of them goes, for everyone or for the face you clicked.
+- **What it takes.** A crease is light and shade on cloth of one colour, wider than the
+  weave and narrower than the body under it. That band of the brightness is smoothed,
+  and nothing else is: no colour moves, and nothing is painted in.
+- **What stays.** The weave, stitching, and the wide shading that shows the shape of a
+  shoulder or a sleeve. A print, a badge, a button or a zip is told by its steep edges
+  or by its colour, and stands out from the cloth as it did.
+- **What to look out for.** A deep fold gets shallower and does not go. A quilted jacket
+  loses some of its padding, and a stripe or a rib in the cloth's own colour fades with
+  the creases, since both are only light and shade: lower the slider for those.
+- The clothes are the segmenter's, from the head to the feet, and belong to the face
+  they lie under; between two people, to the nearer one. Without a face nobody's are
+  found. It needs no new model, and the creases are looked for once per photo and
+  kept, so every view and the export take out the same ones.
+
 ### Open eyes
 
 - **Open eyes…** gives somebody who blinked their own eyes back, from another

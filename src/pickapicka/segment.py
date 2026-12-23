@@ -200,6 +200,33 @@ def probabilities(rgb: np.ndarray) -> np.ndarray:
     return cv2.resize(inside, (w, h), interpolation=cv2.INTER_LINEAR)
 
 
+_FACE_AT = 0.45            # the brightness a face is shown at
+_LIFT = 0.6                # how far towards that the shadows are lifted
+_LIFT_OVER = 0.04          # round each place, of the crop's long side
+_LIFT_FROM = 0.06          # darker than this is lifted no further: it is noise
+
+
+def lit(rgb: np.ndarray, face: tuple[int, int, int, int], shadows: bool = False) -> np.ndarray:
+    """A crop round somebody as the model is best shown it, float32 for `probabilities`:
+    brightened until their face (x0, y0, x1, y1 in its pixels) sits at mid-grey, never
+    darkened. With `shadows`, each place is then lifted towards that by how dark it is
+    there.
+
+    The model learnt from selfies, which are exposed for the face. On frames as shot,
+    often two or three stops under, it lost half of the hair of the darkest heads it
+    was tried on, and most of the dark clothes in the shade beside a face in the sun.
+    """
+    assert rgb.dtype == np.uint8 and rgb.ndim == 3, "lit wants uint8"
+    img = rgb.astype(np.float32) / 255.0
+    x0, y0, x1, y1 = face
+    mid = float(np.median(img[y0:y1, x0:x1].max(axis=2)))
+    img = np.clip(img * max(1.0, _FACE_AT / max(mid, 1.0 / 255.0)), 0.0, 1.0)
+    if not shadows:
+        return img
+    level = cv2.GaussianBlur(img.max(axis=2), (0, 0), max(1.0, _LIFT_OVER * max(img.shape[:2])))
+    return np.clip(img * ((_FACE_AT / np.maximum(level, _LIFT_FROM)) ** _LIFT)[..., None], 0.0, 1.0)
+
+
 _CACHE_MAX = 6
 _CACHE: "OrderedDict[tuple[Any, int, int], np.ndarray]" = OrderedDict()
 _CACHE_LOCK = threading.Lock()

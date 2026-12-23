@@ -308,7 +308,11 @@ Once that exists, inpainting powers all of:
 
 - AI Object Remover, AI Magic Eraser, AI People Remover
 - Shadow Remover, AI Tattoo Remover, Glasses Glare Remover
-- Clothes Wrinkle Remover, AI Lint Remover, Pet Leash Remover
+- AI Lint Remover, Pet Leash Remover
+- ~~Clothes Wrinkle Remover~~ `done` as **Clothes wrinkles**: the band of the
+  brightness between the weave and the body's shape, taken out of the clothes. No
+  inpainting, so a deep fold is softened and not removed. A learned one exists (ABPN,
+  CVPR 2022) with no weights or licence to use
 - ~~AI Stray Hairs Remover~~ `done` as **Stray hair**: a line filter with five
   tests for a hair, and the background round it put back. It needed no inpainting
   model, since what is behind a portrait is mostly soft. AI Stray Fur Removal,

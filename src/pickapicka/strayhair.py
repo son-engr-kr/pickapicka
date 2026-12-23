@@ -19,12 +19,11 @@ background does have:
     The rim of a lamp or of an out-of-focus light is a thin bright line, and dark
     hair is never as bright. Hair lit from behind is, and its own edge says so.
 
-Where the hair itself ends is the segmenter's word (see `segment`), run on a crop
-of the head brightened until the face sits at mid-grey. On the frame as shot,
-often two or three stops under, it lost half of the hair of the darkest heads it
-was tried on. Thick locks count as hair and stay, a band along the outline fades
-the removal in so that the head does not look cut out, and hair lying over skin
-or clothes is not touched: there is no telling there which was meant.
+Where the hair itself ends is the segmenter's word, run on a crop of the head
+brightened until the face sits at mid-grey (see `segment.lit`). Thick locks count as
+hair and stay, a band along the outline fades the removal in so that the head does
+not look cut out, and hair lying over skin or clothes is not touched: there is no
+telling there which was meant.
 
 What goes in its place
 ----------------------
@@ -114,7 +113,6 @@ _PULL_OVER = 0.03          # the neighbourhood in which hairs pull the same way
 _GRAIN_FROM = tuple((r * math.sin(math.pi * i / 4 + 9.0 * r), r * math.cos(math.pi * i / 4 + 9.0 * r))
                     for r in (0.03, 0.05, 0.08, 0.13, 0.2) for i in range(8))
 _GRAIN_MAX = 0.008         # past this and four times the usual, what is over the fill is no grain
-_FACE_AT = 0.45            # the brightness the segmenter is shown a face at
 
 
 def _smoothstep(e0: float, e1: float, x: np.ndarray) -> np.ndarray:
@@ -184,15 +182,6 @@ def head_crop(box: list[float], w: int, h: int) -> tuple[int, int, int, int]:
     return (max(0, int(x - _AROUND * bw)), max(0, int(y - _ABOVE * bh)),
             min(w, int(math.ceil(x + (1 + _AROUND) * bw))),
             min(h, int(math.ceil(y + (1 + _BELOW) * bh))))
-
-
-def _seen(rgb: np.ndarray, face: tuple[int, int, int, int]) -> np.ndarray:
-    """The crop as the segmenter is shown it: float32, brightened until the face's
-    brightest channel sits at `_FACE_AT`, never darkened."""
-    img = rgb.astype(np.float32) / 255.0
-    x0, y0, x1, y1 = face
-    mid = float(np.median(img[y0:y1, x0:x1].max(axis=2)))
-    return np.clip(img * max(1.0, _FACE_AT / max(mid, 1.0 / 255.0)), 0.0, 1.0)
 
 
 def _levels(answer: np.ndarray, ring: np.ndarray, cx: float, cy: float) -> np.ndarray:
@@ -418,7 +407,7 @@ def find(rgb: np.ndarray, box: list[float], behind: np.ndarray | None = None) ->
     small = on_grid(rgb)
     h, w = small.shape[:2]
     fx, fy, fh = (box[0] * W - x0) * k, (box[1] * H - y0) * k, box[3] * H * k
-    probs = segment.probabilities(_seen(small, (max(0, int(fx)), max(0, int(fy)), int(fx + fw) + 1, int(fy + fh) + 1)))
+    probs = segment.probabilities(segment.lit(small, (max(0, int(fx)), max(0, int(fy)), int(fx + fw) + 1, int(fy + fh) + 1)))
     hair, bg = (probs[..., segment.CLASSES.index(c)] for c in ("hair", "background"))
 
     # This head's hair and not a neighbour's: the piece with the most of it about the face.
