@@ -9,7 +9,7 @@ install for macOS, gets the same, and the installer's checksum. That is why the 
 whenever a release finishes building (.github/workflows/pages.yml): the links
 are baked in rather than looked up by every visitor's browser.
 
-The images, the icons and the font are the repository's own, copied rather
+The images, the icons and the fonts are the repository's own, copied rather
 than kept twice. The promo video is the one the README shows, fetched here so
 the site serves it from its own address.
 """
@@ -39,10 +39,14 @@ COPIES = {
     "style.css": SITE / "style.css",
     "media/promo-poster.jpg": SITE / "media" / "promo-poster.jpg",
     "images/grid.jpg": ROOT / "docs" / "images" / "grid.jpg",
+    "images/compare.jpg": ROOT / "docs" / "images" / "compare.jpg",
     "images/editor.jpg": ROOT / "docs" / "images" / "editor.jpg",
+    "images/select.jpg": ROOT / "docs" / "images" / "select.jpg",
     "images/guide.jpg": ROOT / "docs" / "images" / "guide.jpg",
     "icons/favicon-32.png": ROOT / "src" / "pickapicka" / "web" / "icons" / "favicon-32.png",
     "icons/apple-touch-icon.png": ROOT / "src" / "pickapicka" / "web" / "icons" / "apple-touch-icon.png",
+    "fonts/Archivo.woff2": ROOT / "src" / "pickapicka" / "web" / "fonts" / "Archivo.woff2",
+    "fonts/OFL-Archivo.txt": ROOT / "src" / "pickapicka" / "web" / "fonts" / "OFL-Archivo.txt",
     "fonts/Poppins-SemiBold.ttf": ROOT / "src" / "pickapicka" / "web" / "fonts" / "Poppins-SemiBold.ttf",
     "fonts/OFL.txt": ROOT / "src" / "pickapicka" / "web" / "fonts" / "OFL.txt",
 }

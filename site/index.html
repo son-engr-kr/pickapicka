@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#131313" />
   <title>Pickapicka: cull and edit a photo shoot on your own machine</title>
   <meta name="description" content="Pickapicka scores every frame for sharpness and exposure, groups the shoot into scenes and suggests what to keep, then edits the keepers non-destructively. Free, open source, and nothing is uploaded." />
   <meta property="og:type" content="website" />
@@ -13,7 +14,7 @@
   <meta name="twitter:card" content="summary_large_image" />
   <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png" />
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
-  <link rel="preload" href="fonts/Poppins-SemiBold.ttf" as="font" type="font/ttf" crossorigin />
+  <link rel="preload" href="fonts/Archivo.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
@@ -45,40 +46,58 @@
 
   <main id="top">
     <section class="hero">
-      <p class="eyebrow">Free and open source · macOS, Windows, Linux</p>
       <h1>Cull and edit a shoot on your own machine.</h1>
-      <p class="lead">Pickapicka scores every frame for sharpness and exposure, groups the shoot
-        into scenes and suggests what to keep. Then it edits the keepers, non-destructively.
-        Your photos never leave the computer they are on.</p>
-      <div class="cta" id="cta">
-        <a class="btn primary" data-os="mac" href="#mac">
-          <svg class="ico"><use href="#i-apple"/></svg><span>Install on macOS</span></a>
-        <a class="btn" data-os="win" href="{{WIN_URL}}">
-          <svg class="ico"><use href="#i-windows"/></svg><span>Download for Windows</span></a>
+      <div class="hero-row">
+        <p class="lead">Pickapicka scores every frame for sharpness and exposure, groups the shoot
+          into scenes and suggests what to keep. Then it edits the keepers, without changing the
+          originals. Your photos never leave the computer they are on.</p>
+        <div class="get">
+          <div class="cta" id="cta">
+            <a class="btn primary" data-os="mac" href="#mac">
+              <svg class="ico"><use href="#i-apple"/></svg><span>Install on macOS</span></a>
+            <a class="btn" data-os="win" href="{{WIN_URL}}">
+              <svg class="ico"><use href="#i-windows"/></svg><span>Download for Windows</span></a>
+          </div>
+          <p class="cta-meta">Free and open source. Version {{VERSION}},
+            <a href="{{RELEASE_URL}}">what's new</a>. <a href="#download">Linux and other ways to install</a>.</p>
+        </div>
       </div>
-      <p class="cta-meta">Version {{VERSION}} · <a href="#download">Linux and other ways to install</a> · <a href="{{RELEASE_URL}}">What's new</a></p>
 
-      <figure class="showcase">
-        <div class="glow" aria-hidden="true"></div>
-        <video controls playsinline preload="none" poster="media/promo-poster.jpg"
-               width="1280" height="720" aria-label="A 26-second tour of Pickapicka">
-          <source src="media/promo.mp4" type="video/mp4" />
-        </video>
+      <!-- The app's own picture of a shoot: a tick a photo, in the colour of its
+           decision. A made-up one, part of the way through. -->
+      <figure class="line" style="--at: calc(100% * 109 / 160)">
+        <div class="line-ticks" role="img" aria-label="A shoot of 160 photos as a line, a tick for each: 37 picked, 22 to look at again, 50 rejected, 51 still to decide.">
+          <svg viewBox="0 0 160 1" preserveAspectRatio="none"><path fill="#474747" d="M0 0h0.86v1H0zM1 0h0.86v1H1zM2 0h0.86v1H2zM3 0h0.86v1H3zM4 0h0.86v1H4zM5 0h0.86v1H5zM6 0h0.86v1H6zM7 0h0.86v1H7zM8 0h0.86v1H8zM9 0h0.86v1H9zM10 0h0.86v1H10zM11 0h0.86v1H11zM12 0h0.86v1H12zM13 0h0.86v1H13zM14 0h0.86v1H14zM15 0h0.86v1H15zM16 0h0.86v1H16zM17 0h0.86v1H17zM18 0h0.86v1H18zM19 0h0.86v1H19zM20 0h0.86v1H20zM21 0h0.86v1H21zM22 0h0.86v1H22zM23 0h0.86v1H23zM24 0h0.86v1H24zM25 0h0.86v1H25zM26 0h0.86v1H26zM27 0h0.86v1H27zM28 0h0.86v1H28zM29 0h0.86v1H29zM30 0h0.86v1H30zM31 0h0.86v1H31zM32 0h0.86v1H32zM33 0h0.86v1H33zM34 0h0.86v1H34zM35 0h0.86v1H35zM36 0h0.86v1H36zM37 0h0.86v1H37zM38 0h0.86v1H38zM39 0h0.86v1H39zM40 0h0.86v1H40zM41 0h0.86v1H41zM42 0h0.86v1H42zM43 0h0.86v1H43zM44 0h0.86v1H44zM45 0h0.86v1H45zM46 0h0.86v1H46zM47 0h0.86v1H47zM48 0h0.86v1H48zM49 0h0.86v1H49zM50 0h0.86v1H50zM51 0h0.86v1H51zM52 0h0.86v1H52zM53 0h0.86v1H53zM54 0h0.86v1H54zM55 0h0.86v1H55zM56 0h0.86v1H56zM57 0h0.86v1H57zM58 0h0.86v1H58zM59 0h0.86v1H59zM60 0h0.86v1H60zM61 0h0.86v1H61zM62 0h0.86v1H62zM63 0h0.86v1H63zM64 0h0.86v1H64zM65 0h0.86v1H65zM66 0h0.86v1H66zM67 0h0.86v1H67zM68 0h0.86v1H68zM69 0h0.86v1H69zM70 0h0.86v1H70zM71 0h0.86v1H71zM72 0h0.86v1H72zM73 0h0.86v1H73zM74 0h0.86v1H74zM75 0h0.86v1H75zM76 0h0.86v1H76zM77 0h0.86v1H77zM78 0h0.86v1H78zM79 0h0.86v1H79zM80 0h0.86v1H80zM81 0h0.86v1H81zM82 0h0.86v1H82zM83 0h0.86v1H83zM84 0h0.86v1H84zM85 0h0.86v1H85zM86 0h0.86v1H86zM87 0h0.86v1H87zM88 0h0.86v1H88zM89 0h0.86v1H89zM90 0h0.86v1H90zM91 0h0.86v1H91zM92 0h0.86v1H92zM93 0h0.86v1H93zM94 0h0.86v1H94zM95 0h0.86v1H95zM96 0h0.86v1H96zM97 0h0.86v1H97zM98 0h0.86v1H98zM99 0h0.86v1H99zM100 0h0.86v1H100zM101 0h0.86v1H101zM102 0h0.86v1H102zM103 0h0.86v1H103zM104 0h0.86v1H104zM105 0h0.86v1H105zM106 0h0.86v1H106zM107 0h0.86v1H107zM108 0h0.86v1H108zM109 0h0.86v1H109zM110 0h0.86v1H110zM111 0h0.86v1H111zM112 0h0.86v1H112zM113 0h0.86v1H113zM114 0h0.86v1H114zM115 0h0.86v1H115zM116 0h0.86v1H116zM117 0h0.86v1H117zM118 0h0.86v1H118zM119 0h0.86v1H119zM120 0h0.86v1H120zM121 0h0.86v1H121zM122 0h0.86v1H122zM123 0h0.86v1H123zM124 0h0.86v1H124zM125 0h0.86v1H125zM126 0h0.86v1H126zM127 0h0.86v1H127zM128 0h0.86v1H128zM129 0h0.86v1H129zM130 0h0.86v1H130zM131 0h0.86v1H131zM132 0h0.86v1H132zM133 0h0.86v1H133zM134 0h0.86v1H134zM135 0h0.86v1H135zM136 0h0.86v1H136zM137 0h0.86v1H137zM138 0h0.86v1H138zM139 0h0.86v1H139zM140 0h0.86v1H140zM141 0h0.86v1H141zM142 0h0.86v1H142zM143 0h0.86v1H143zM144 0h0.86v1H144zM145 0h0.86v1H145zM146 0h0.86v1H146zM147 0h0.86v1H147zM148 0h0.86v1H148zM149 0h0.86v1H149zM150 0h0.86v1H150zM151 0h0.86v1H151zM152 0h0.86v1H152zM153 0h0.86v1H153zM154 0h0.86v1H154zM155 0h0.86v1H155zM156 0h0.86v1H156zM157 0h0.86v1H157zM158 0h0.86v1H158zM159 0h0.86v1H159z"/></svg>
+          <svg class="line-done" viewBox="0 0 160 1" preserveAspectRatio="none"><path fill="#e65f54" d="M3 0h0.86v1H3zM5 0h0.86v1H5zM7 0h0.86v1H7zM8 0h0.86v1H8zM10 0h0.86v1H10zM14 0h0.86v1H14zM16 0h0.86v1H16zM18 0h0.86v1H18zM20 0h0.86v1H20zM21 0h0.86v1H21zM25 0h0.86v1H25zM26 0h0.86v1H26zM29 0h0.86v1H29zM31 0h0.86v1H31zM32 0h0.86v1H32zM34 0h0.86v1H34zM37 0h0.86v1H37zM39 0h0.86v1H39zM40 0h0.86v1H40zM45 0h0.86v1H45zM47 0h0.86v1H47zM48 0h0.86v1H48zM51 0h0.86v1H51zM53 0h0.86v1H53zM56 0h0.86v1H56zM57 0h0.86v1H57zM59 0h0.86v1H59zM61 0h0.86v1H61zM62 0h0.86v1H62zM65 0h0.86v1H65zM66 0h0.86v1H66zM68 0h0.86v1H68zM70 0h0.86v1H70zM72 0h0.86v1H72zM73 0h0.86v1H73zM77 0h0.86v1H77zM79 0h0.86v1H79zM81 0h0.86v1H81zM82 0h0.86v1H82zM85 0h0.86v1H85zM86 0h0.86v1H86zM89 0h0.86v1H89zM92 0h0.86v1H92zM96 0h0.86v1H96zM97 0h0.86v1H97zM99 0h0.86v1H99zM100 0h0.86v1H100zM103 0h0.86v1H103zM107 0h0.86v1H107zM108 0h0.86v1H108z"/><path fill="#e2ae42" d="M1 0h0.86v1H1zM2 0h0.86v1H2zM6 0h0.86v1H6zM12 0h0.86v1H12zM15 0h0.86v1H15zM22 0h0.86v1H22zM24 0h0.86v1H24zM35 0h0.86v1H35zM43 0h0.86v1H43zM44 0h0.86v1H44zM49 0h0.86v1H49zM55 0h0.86v1H55zM60 0h0.86v1H60zM67 0h0.86v1H67zM75 0h0.86v1H75zM83 0h0.86v1H83zM88 0h0.86v1H88zM90 0h0.86v1H90zM93 0h0.86v1H93zM98 0h0.86v1H98zM102 0h0.86v1H102zM105 0h0.86v1H105z"/><path fill="#55b972" d="M0 0h0.86v1H0zM4 0h0.86v1H4zM9 0h0.86v1H9zM11 0h0.86v1H11zM13 0h0.86v1H13zM17 0h0.86v1H17zM19 0h0.86v1H19zM23 0h0.86v1H23zM27 0h0.86v1H27zM28 0h0.86v1H28zM30 0h0.86v1H30zM33 0h0.86v1H33zM36 0h0.86v1H36zM38 0h0.86v1H38zM41 0h0.86v1H41zM42 0h0.86v1H42zM46 0h0.86v1H46zM50 0h0.86v1H50zM52 0h0.86v1H52zM54 0h0.86v1H54zM58 0h0.86v1H58zM63 0h0.86v1H63zM64 0h0.86v1H64zM69 0h0.86v1H69zM71 0h0.86v1H71zM74 0h0.86v1H74zM76 0h0.86v1H76zM78 0h0.86v1H78zM80 0h0.86v1H80zM84 0h0.86v1H84zM87 0h0.86v1H87zM91 0h0.86v1H91zM94 0h0.86v1H94zM95 0h0.86v1H95zM101 0h0.86v1H101zM104 0h0.86v1H104zM106 0h0.86v1H106z"/></svg>
+          <i></i>
+        </div>
+        <figcaption aria-hidden="true">
+          <span>A shoot is one line, a tick a photo.</span>
+          <span class="line-key"><i class="k-pick"></i>37 picked</span>
+          <span class="line-key"><i class="k-review"></i>22 to look at again</span>
+          <span class="line-key"><i class="k-reject"></i>50 rejected</span>
+          <span class="line-key"><i></i>51 to go</span>
+        </figcaption>
+      </figure>
+
+      <figure class="shot shot-grid">
+        <img src="images/grid.jpg" width="2400" height="1380" fetchpriority="high"
+             alt="The culling screen: nine photos of bighorn rams with a line under each in the colour of its decision, the scenes on the left, and a photo's histogram, stars and quick edits on the right." />
       </figure>
     </section>
 
-    <section class="pillars" aria-label="In short">
-      <div class="pillar">
-        <h2>Scores every frame</h2>
+    <section class="points" aria-label="In short">
+      <div>
+        <h2>Every frame is scored</h2>
         <p>Sharpness and exposure for each photo, weighed against the rest of its scene, and a
           pick, review or reject suggestion to start from.</p>
       </div>
-      <div class="pillar">
-        <h2>One key per photo</h2>
+      <div>
+        <h2>One key a photo</h2>
         <p><kbd>P</kbd> pick, <kbd>R</kbd> reject, <kbd>V</kbd> review, and on to the next.
           Stars and colour labels as in Lightroom, kept in every export.</p>
       </div>
-      <div class="pillar">
+      <div>
         <h2>Nothing is uploaded</h2>
         <p>It runs on your machine and leaves your photos where they are. It never changes
           one, and deletes only the originals you tell it to. Every decision lives in the
@@ -86,120 +105,163 @@
       </div>
     </section>
 
-    <section class="feature" id="cull">
-      <div class="feature-text">
-        <p class="kicker pick">Culling</p>
+    <section class="part" id="cull">
+      <div class="part-head">
         <h2>The first pass, done for you.</h2>
         <p>Point it at a folder of a few hundred or a few thousand frames. It groups them into
-          scenes, by folder or by the pauses in the capture times, and suggests the keepers in
-          each. You decide, one key at a time.</p>
-        <ul>
-          <li>Subject detection sorts down the frames that missed the car, and measures
-            sharpness on the subject rather than on the whole frame.</li>
-          <li>Faces grouped into people; focus peaking that measures edge steepness, not
-            contrast; a loupe at real pixels.</li>
-          <li>Compare two to four frames of a burst side by side, zoomed and panned together,
-            and hold <kbd>C</kbd> to see an edited photo as it was shot.</li>
-          <li>HDR brackets found from EXIF and merged into one frame to cull.</li>
-          <li>Nudge the exposure with <kbd>,</kbd> and <kbd>.</kbd>, or anything Quick Develop has, on
-            one photo or the whole selection, and draw a line to straighten one, all without
-            opening the editor.</li>
-          <li>Then clear the rejects off the disk: select them all, click out the few to keep,
-            and send the originals to the Trash, or keep a small JPEG of each for the record.</li>
-        </ul>
+          scenes, by folder or by the pauses between shots, and suggests the keepers in each.
+          You decide, one key at a time.</p>
       </div>
-      <figure class="shot">
-        <img src="images/grid.jpg" width="1800" height="1035" loading="lazy"
-             alt="The culling grid: four photos of cars, each with a suggestion and pick, review and reject buttons, the scenes on the left and the photo's details on the right." />
+      <figure class="shot shot-compare">
+        <img src="images/compare.jpg" width="2400" height="1380" loading="lazy"
+             alt="Four frames of a fox diving into snow, compared: two are picked, one is to be looked at again, one is rejected." />
+        <figcaption>Compare two to four frames of a burst, zoomed and moved together.</figcaption>
       </figure>
+      <ul class="facts">
+        <li><b>Subjects</b>Frames that missed the car, the dog or the bird go to the bottom, and
+          sharpness is measured on the subject rather than on the whole frame.</li>
+        <li><b>Faces</b>Grouped into people over the whole shoot, with a mark on photos where
+          somebody has their eyes shut.</li>
+        <li><b>Focus</b>Peaking that measures how steep an edge is, not how much contrast it
+          has, and a loupe at real pixels.</li>
+        <li><b>HDR brackets</b>Found from their exposures and merged into one frame to cull.</li>
+        <li><b>Quick edit</b>Darken with <kbd>,</kbd> and brighten with <kbd>.</kbd>, or draw a
+          line to straighten, on one photo or the whole selection, without opening the
+          editor.</li>
+        <li><b>Rejects, off the disk</b>Select them all, click out the few to keep, and send the
+          originals to the Trash, or keep a small JPEG of each for the record.</li>
+      </ul>
     </section>
 
-    <section class="feature flip" id="edit">
-      <div class="feature-text">
-        <p class="kicker review">Editing</p>
+    <section class="part" id="edit">
+      <div class="part-head">
         <h2>An editor for the keepers.</h2>
         <p>Everything is non-destructive and previewed at the resolution you export at, down to
-          the original pixels at 100%. RAW files are first-class.</p>
-        <ul>
-          <li>The full slider set and a tone curve, colour mixer and grading.</li>
-          <li>Up to 16 local masks. Click a thing to select it, or select by distance, by tone,
-            by shape, with a brush, or by what it is: subject, background, skin, hair, clothes.</li>
-          <li>Crop and straighten, lens and perspective correction, film emulation built as a
-            chain rather than a filter.</li>
-          <li>A vignette already in the photo, measured from the frame and put on the lens
-            sliders in one click.</li>
-          <li>More than one look of a photo, colour and black and white say, each exported as a
-            file of its own.</li>
-          <li>Twenty looks to start from, each keeping the photo's brightness, and a skin tone
-            control to warm or grade a photo without turning its faces orange.</li>
-          <li>Exports kept under a file size: only the JPEG quality comes down, and only as far
-            as each photo needs.</li>
-          <li>Watermarks from EXIF templates, and presets that stack.</li>
-        </ul>
+          the original pixels at 100%. RAW files are <span class="whole">first-class.</span></p>
       </div>
-      <figure class="shot">
-        <img src="images/editor.jpg" width="1800" height="1035" loading="lazy"
-             alt="The editor: a photo of a car with the adjustment sliders beside it." />
+      <figure class="shot shot-editor">
+        <img src="images/editor.jpg" width="2400" height="1380" loading="lazy"
+             alt="The editor: a bighorn ram fills the screen, with the scene's photos under it and the layers and sliders beside it." />
       </figure>
+
+      <div class="aside">
+        <figure class="shot shot-select">
+          <img src="images/select.jpg" width="2400" height="1380" loading="lazy"
+               alt="One click on an owl has selected all of it, tinted red down to the tip of its tail, and left the branch it sits on." />
+        </figure>
+        <div>
+          <h3>Click a thing to select it</h3>
+          <p>That was one click, on the owl's breast. A photo has up to 16 layers, each
+            with sliders of its own: a thing you click, everything past a distance, the tones
+            in a range, a gradient, a brush, or what the photo has in it, like the background,
+            skin, hair or clothes. Shapes add to each other, take away, or keep only where
+            they meet.</p>
+        </div>
+      </div>
+
+      <ul class="facts">
+        <li><b>RAW files</b>Noise taken out of the sensor's own data by a model, highlights
+          brought back from what the file holds past white, and the lens corrected the way its
+          camera does it.</li>
+        <li><b>Colour</b>Curves, a colour mixer, grading by hue, and a skin tone control to warm
+          or grade a photo without turning its faces orange.</li>
+        <li><b>Portraits</b>Skin, stray hair, creases in clothes, the shape of face and body, a
+          person at a time. Somebody who blinked gets their own eyes back from another
+          frame.</li>
+        <li><b>A series at once</b>Finish one photo and the rest take its edit, each with its
+          exposure and white balance matched to it.</li>
+        <li><b>Repairs</b>Dust and blemishes in one click, and bigger things painted out by a
+          model that runs on your machine too.</li>
+        <li><b>Looks and film</b>Twenty looks that leave a photo's brightness as it was, and film
+          built as a chain rather than a filter: response, dyes, halation, grain.</li>
+        <li><b>Versions</b>More than one look of a photo, colour and black and white say, each
+          exported as a file of its own.</li>
+        <li><b>Exports to a size</b>Kept under the megabytes you set: only the JPEG quality
+          comes down, and only as far as each photo needs.</li>
+        <li><b>Watermarks and presets</b>Watermarks filled in from the shooting data, and
+          presets that carry only the parts you tick.</li>
+      </ul>
     </section>
 
-    <section class="guide" aria-labelledby="guide-title">
-      <h2 id="guide-title">Getting started, in three minutes.</h2>
-      <p>A video guide from a first launch to exported picks.</p>
-      <!-- A thumbnail until clicked: YouTube is only contacted by someone who
-           chooses to watch. -->
-      <button class="guide-video" type="button" data-youtube="{{GUIDE_YOUTUBE_ID}}"
-              aria-label="Play the getting-started video guide (2:51)">
-        <img src="images/guide.jpg" width="1600" height="900" loading="lazy" alt="" />
-      </button>
+    <section class="part" id="watch">
+      <div class="part-head">
+        <h2>Watch it work.</h2>
+        <p>Both were recorded before the app got the look on this page, so some buttons have
+          moved since.</p>
+      </div>
+      <div class="videos">
+        <figure>
+          <video controls playsinline preload="none" poster="media/promo-poster.jpg"
+                 width="1280" height="720" aria-label="A 26-second tour of Pickapicka">
+            <source src="media/promo.mp4" type="video/mp4" />
+          </video>
+          <figcaption><b>A tour</b> 26 seconds</figcaption>
+        </figure>
+        <figure>
+          <!-- A thumbnail until clicked: YouTube is only contacted by someone who
+               chooses to watch. -->
+          <button class="guide-video" type="button" data-youtube="{{GUIDE_YOUTUBE_ID}}"
+                  aria-label="Play the getting-started video guide (2:51)">
+            <img src="images/guide.jpg" width="1600" height="900" loading="lazy" alt="" />
+          </button>
+          <figcaption><b>Getting started</b> From a first launch to exported picks, 2:51</figcaption>
+        </figure>
+      </div>
     </section>
 
-    <section class="download" id="download" aria-labelledby="download-title">
-      <h2 id="download-title">Download</h2>
-      <p class="download-lead">Version {{VERSION}}, released {{RELEASE_DATE}}. Install it once: after that
-        the app finds new versions itself and updates in one click.</p>
+    <section class="part" id="download" aria-labelledby="download-title">
+      <div class="part-head">
+        <h2 id="download-title">Download</h2>
+        <p>Version {{VERSION}}, released {{RELEASE_DATE}}. Install it once: after that the app
+          finds new versions itself and updates in one click.</p>
+      </div>
       <div class="cards">
         <div class="card card-mac" id="mac">
-          <h3><svg class="ico"><use href="#i-apple"/></svg>macOS</h3>
-          <p class="card-sub">Apple Silicon (M1 and later), macOS 12 or later · {{MAC_SIZE}}</p>
-          <p class="note">Three steps, about a minute. No need to know Terminal: it is only
-            where the line below is pasted.</p>
-          <ol class="steps">
-            <li><b>Open Terminal.</b> Press <kbd>⌘</kbd> <kbd>Space</kbd>, type
-              <b>Terminal</b>, and press <kbd>Return</kbd>.</li>
-            <li><b>Copy this line, paste it into Terminal</b> (<kbd>⌘</kbd> <kbd>V</kbd>)
-              <b>and press <kbd>Return</kbd>.</b>
-              <div class="copy-line">
-                <code id="mac-line">curl -fsSL {{SITE_URL}}install.sh | bash</code>
-                <button type="button" class="copy" data-copy="mac-line">Copy</button>
-              </div></li>
-            <li><b>Type your Mac's password</b> (the one you log in with) when it asks, and
-              press <kbd>Return</kbd>. Nothing appears as you type; that is normal. The first
-              time, macOS shows a <i>WARNING</i> about sudo before it asks: that is its usual
-              note. Pickapicka opens by itself once it is installed.</li>
-          </ol>
-          <p class="note">The line downloads the same installer as the button below, checks
-            it against GitHub's checksum and installs it, and it updates itself in the app
-            after that. <a href="{{REPO_URL}}/blob/main/site/install.sh">What the line runs</a>.</p>
-          <details class="pkg-way">
-            <summary>Or download the .pkg yourself</summary>
-            <a class="btn" href="{{MAC_URL}}">Download the .pkg</a>
-            <p class="note">The app is not signed by Apple, so macOS stops the .pkg the first
-              time. Click <b>Done</b>, open <b>System Settings → Privacy &amp; Security</b>,
-              scroll down, click <b>Open Anyway</b> and enter your password, then open the
-              .pkg again. Before macOS 15, <b>right-click → Open</b> instead.</p>
-          </details>
+          <div class="card-side">
+            <h3><svg class="ico"><use href="#i-apple"/></svg>macOS</h3>
+            <p class="card-sub">Apple Silicon (M1 and later), macOS 12 or later. <span class="whole">{{MAC_SIZE}}.</span></p>
+            <p class="note">Three steps, about a minute. No need to know Terminal: it is only
+              where the line is pasted.</p>
+          </div>
+          <div>
+            <ol class="steps">
+              <li><b>Open Terminal.</b> Press <kbd>⌘</kbd> <kbd>Space</kbd>, type
+                <b>Terminal</b>, and press <kbd>Return</kbd>.</li>
+              <li><b>Copy this line, paste it into Terminal</b>
+                <span class="whole">(<kbd>⌘</kbd> <kbd>V</kbd>)</span>
+                <b>and press <kbd>Return</kbd>.</b>
+                <div class="copy-line">
+                  <code id="mac-line">curl -fsSL {{SITE_URL}}install.sh | bash</code>
+                  <button type="button" class="copy" data-copy="mac-line">Copy</button>
+                </div></li>
+              <li><b>Type your Mac's password</b> (the one you log in with) when it asks, and
+                press <kbd>Return</kbd>. Nothing appears as you type; that is normal. The first
+                time, macOS shows a <i>WARNING</i> about sudo before it asks: that is its usual
+                note. Pickapicka opens by itself once it is installed.</li>
+            </ol>
+            <p class="note">The line downloads the same installer as the button below, checks
+              it against GitHub's checksum and installs it, and it updates itself in the app
+              after that. <a href="{{REPO_URL}}/blob/main/site/install.sh">What the line runs</a>.</p>
+            <details class="pkg-way">
+              <summary>Or download the .pkg yourself</summary>
+              <a class="btn" href="{{MAC_URL}}">Download the .pkg</a>
+              <p class="note">The app is not signed by Apple, so macOS stops the .pkg the first
+                time. Click <b>Done</b>, open <b>System Settings → Privacy &amp; Security</b>,
+                scroll down, click <b>Open Anyway</b> and enter your password, then open the
+                .pkg again. Before macOS 15, <b>right-click → Open</b> instead.</p>
+            </details>
+          </div>
         </div>
         <div class="card">
           <h3><svg class="ico"><use href="#i-windows"/></svg>Windows</h3>
-          <p class="card-sub">64-bit (x64) · {{WIN_SIZE}}</p>
+          <p class="card-sub">64-bit (x64). {{WIN_SIZE}}.</p>
           <a class="btn primary" href="{{WIN_URL}}">Download the installer</a>
           <p class="note">The installer is not signed, so SmartScreen asks once:
             <b>More info → Run anyway</b>.</p>
         </div>
         <div class="card">
           <h3>Linux, and anywhere else</h3>
-          <p class="card-sub">With <a href="https://github.com/astral-sh/uv">uv</a> and Python 3.12</p>
+          <p class="card-sub">With <a href="https://github.com/astral-sh/uv">uv</a> and Python 3.12.</p>
           <pre><code>uv tool install \
   git+{{REPO_URL}}
 pickapicka serve</code></pre>
@@ -211,7 +273,8 @@ pickapicka serve</code></pre>
 
   <footer class="bottom">
     <span class="brand-mark small"><svg><use href="#mark"/></svg></span>
-    <span>Pickapicka is free software under the MIT licence.</span>
+    <p>Pickapicka is free software under the MIT licence. Photos: Yellowstone, by the National
+      Park Service, in the public domain.</p>
     <nav aria-label="More">
       <a href="{{REPO_URL}}">GitHub</a>
       <a href="{{REPO_URL}}/tree/main/docs">Docs</a>
