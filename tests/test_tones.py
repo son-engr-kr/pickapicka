@@ -5,8 +5,11 @@ Highlights and Shadows by area.
 """
 from __future__ import annotations
 
+import gc
 import io
 import json
+import threading
+import time
 
 import cv2
 import numpy as np
@@ -277,6 +280,42 @@ def test_a_tile_reads_the_raw_only_for_an_edit_that_shows_what_is_past_white(sho
         photo["edit"] = editing.normalize({"pv": PV, **edit})
         _picture(client.get("/thumb/a.dng"))
         assert len(reads) == count, edit
+
+
+def test_no_file_made_on_the_way_to_another_waits_for_it(tmp_path) -> None:
+    """A tile's lock is held while the light past white is made under its own."""
+    names = [tmp_path / f"{i}.jpg" for i in range(300)]
+    for held in names[:3]:
+        with server._cache_lock(held):
+            gc.collect()
+            for other in names:
+                lock = server._cache_lock(other)
+                free = lock.acquire(blocking=False)
+                assert free == (other != held), (held.name, other.name)
+                if free:
+                    lock.release()
+    del lock
+    gc.collect()
+    assert not [k for k in server._CACHE_LOCKS if k.startswith(str(tmp_path))], "locks nobody holds are kept"
+
+
+def test_a_file_asked_for_twice_at_once_is_made_once(tmp_path) -> None:
+    """The second to ask waits for the first and finds the file there."""
+    made, start = [], threading.Barrier(6)
+
+    def build() -> None:
+        start.wait()
+        with server._cache_lock(tmp_path / "a.jpg"):
+            if not (tmp_path / "a.jpg").exists():
+                time.sleep(0.05)
+                made.append(1)
+                (tmp_path / "a.jpg").touch()
+    threads = [threading.Thread(target=build) for _ in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert made == [1]
 
 
 def test_the_editor_opens_on_one_decode(shoot, monkeypatch) -> None:

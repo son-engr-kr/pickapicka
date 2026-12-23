@@ -15,6 +15,7 @@ import subprocess
 import threading
 import time
 import traceback
+import weakref
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -2460,11 +2461,18 @@ def _thumb_source(ctx: "AppContext", rel_path: str, photo: dict[str, Any] | None
 # Two guards: build into a temp file and rename it into place (readers only ever
 # see a complete file), and serialize builders for the same path so the work is
 # not done twice.
-_CACHE_LOCKS = [threading.Lock() for _ in range(64)]
+#
+# Every file has a lock of its own. A tile's builder holds the tile's while it has
+# the light past white of the RAW made, under another: with a few locks shared by
+# all files, now and then the two were the same one, and the builder waited for
+# itself for good. A lock is kept as long as somebody holds it or waits for it.
+_CACHE_LOCKS: "weakref.WeakValueDictionary[str, threading.Lock]" = weakref.WeakValueDictionary()
+_CACHE_LOCKS_GUARD = threading.Lock()
 
 
 def _cache_lock(key: Path) -> threading.Lock:
-    return _CACHE_LOCKS[hash(str(key)) % len(_CACHE_LOCKS)]
+    with _CACHE_LOCKS_GUARD:
+        return _CACHE_LOCKS.setdefault(str(key), threading.Lock())
 
 
 def _cached_image(path: Path, media_type: str) -> Response:
