@@ -1322,7 +1322,7 @@ without covering or dimming the photo.
 | --- | --- |
 | **Fair skin** | Lights the faces, then takes yellow and orange out of the skin (below). |
 | **Natural portrait** | Exposure until the face is lit, on a Face layer for whatever the rest of the photo has no room for; blemishes healed; light smoothing, wrinkles, neck, eyes and teeth; Glow with the light behind them. |
-| **Make the subject stand out** | Finds the person, animal or vehicle, lights it, and makes the rest darker, greyer and a little soft, with the ground in front darkest. |
+| **Make the subject stand out** | Finds the person, animal or vehicle, lights it, and makes the rest darker, greyer and a little soft, with the ground in front darkest. A dim photo of a person is brightened first, until the face is lit. |
 | **Warm subject, cool surroundings** | The same subject warmer, the rest cooler, a little haze and a soft light on them. |
 | **Landscape that leads the eye** | Exposure, bright and dark parts brought back, a curve steepest where most of the photo's tones lie, a little blue in the darks, Vibrance. |
 | **Film look** | Faded curve, green shadows, quieter yellows and greens, grain, and halation round lights. |

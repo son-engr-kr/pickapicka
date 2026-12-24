@@ -16173,7 +16173,7 @@ const GUIDES = [
     desc: tr("Lights a person, car or animal, and quietens the rest."),
     steps: [
       openingStep({ title: tr("Set for you, starting with the subject"),
-        body: tr("The largest person, animal or vehicle in the photo is taken for the subject and selected on a layer of its own, and everything else on another."),
+        body: tr("The largest person, animal or vehicle in the photo is taken for the subject and selected on a layer of its own, and everything else on another.") + " " + tr("In a dim photo of a person, the whole photo's <b>Exposure</b> goes up as well, until the face is lit."),
         target: ["#mask-list", "#mask-new"] }),
       layerStep("subject", tr("Subject"), ["exposure"], { title: tr("Light on the subject"),
         body: tr("<b>Exposure</b> on the subject's own layer. Stop before it looks cut out and pasted in.") }),

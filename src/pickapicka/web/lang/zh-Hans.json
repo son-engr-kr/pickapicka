@@ -2177,6 +2177,7 @@
   "Lights a person, car or animal, and quietens the rest.": "提亮人物、汽车或动物，让其余部分安静下来。",
   "Set for you, starting with the subject": "自动设置，从主体开始",
   "The largest person, animal or vehicle in the photo is taken for the subject and selected on a layer of its own, and everything else on another.": "把照片中最大的人物、动物或交通工具当作主体，单独选在一个图层上，其余全部选在另一个图层上。",
+  "In a dim photo of a person, the whole photo's <b>Exposure</b> goes up as well, until the face is lit.": "如果是偏暗的人物照片，还会提高整张照片的<b>[[Exposure]]</b>，直到面部足够亮。",
   "Light on the subject": "给主体光线",
   "<b>Exposure</b> on the subject's own layer. Stop before it looks cut out and pasted in.": "主体图层上的<b>[[Exposure]]</b>。在看起来像剪贴上去之前停下。",
   "Bring out the detail": "突出细节",

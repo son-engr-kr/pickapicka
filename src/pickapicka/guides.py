@@ -448,7 +448,8 @@ _QUIET = -45               # Saturation of the rest. By hand it was -70 to -100:
 
 def stand_out(e: Edit, photo: Photo) -> Set:
     """The subject lit, and everything round it darker, greyer and a little soft, with the
-    ground in front of it darkest."""
+    ground in front of it darkest. What a face in a dim photo needs past the lift of its own
+    layer goes on the whole photo: a room that was dark already does not need to be darker."""
     subject, on = _the_subject(photo)
     face = _face(photo) if subject.person else None
     seen = on if face is None else face          # what has to be light enough: dark clothes do not
@@ -465,6 +466,8 @@ def stand_out(e: Edit, photo: Photo) -> Set:
         return float(_middle(out, seen)[0]) >= _NATURAL or _burnt(out) > room
 
     lit["exposure"] = _first(up, 0.0, 0.7, 0.05)
+    if face is not None:
+        _brighten(e, photo, face, _NATURAL, 2.0)
     light = float(_middle(photo.render(e), seen)[0])
 
     def down(stops: float) -> bool:

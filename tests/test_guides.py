@@ -213,6 +213,20 @@ def test_a_person_is_lit_by_the_face_and_not_made_crisp():
     assert not [m for m in got["masks"] if m["type"] == "linear"]     # they reach the bottom edge: no ground
 
 
+def test_a_person_in_a_dim_room_is_lit_before_the_room_is_darkened():
+    photo = _photo(_portrait(0.2), person=True)
+    got = guides.fit("stand-out", _new(), photo).edit
+    around = _area(BODY) < 0.5
+    face, rest = _lab(photo, got, FACE)[0], _lab(photo, got, around)[0]
+    assert abs(face - guides._NATURAL) < 1.5
+    assert got["exposure"] > 0 and _of(got, "auto", "subject")["exposure"] > 0
+    assert face - rest > _lab(photo, _new(exposure=got["exposure"]), FACE)[0] - _lab(photo, _new(exposure=got["exposure"]), around)[0]
+
+
+def test_a_dark_car_does_not_brighten_the_whole_photo():
+    assert guides.fit("stand-out", _new(), _photo(_car(0.15), car=True)).edit["exposure"] == 0
+
+
 def test_the_subject_warms_and_the_rest_cools():
     photo = _photo(_portrait(0.6), person=True)
     before = {k: _lab(photo, _new(dehaze=guides.DEHAZE), v)[2] for k, v in (("face", FACE), ("rest", _area(BODY) < 0.5))}

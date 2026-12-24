@@ -2177,6 +2177,7 @@
   "Lights a person, car or animal, and quietens the rest.": "사람, 차, 동물을 밝히고 나머지는 차분하게 합니다.",
   "Set for you, starting with the subject": "자동으로 맞춤, 피사체부터",
   "The largest person, animal or vehicle in the photo is taken for the subject and selected on a layer of its own, and everything else on another.": "사진에서 가장 큰 사람, 동물, 탈것을 피사체로 보고 레이어 하나로 선택합니다. 나머지는 모두 다른 레이어로 선택합니다.",
+  "In a dim photo of a person, the whole photo's <b>Exposure</b> goes up as well, until the face is lit.": "어두운 인물 사진이면 얼굴이 밝아질 때까지 사진 전체의 <b>[[Exposure]]</b>도 올립니다.",
   "Light on the subject": "피사체에 빛을",
   "<b>Exposure</b> on the subject's own layer. Stop before it looks cut out and pasted in.": "피사체 레이어의 <b>[[Exposure]]</b>입니다. 오려 붙인 것처럼 보이기 전에 멈추세요.",
   "Bring out the detail": "세부 살리기",

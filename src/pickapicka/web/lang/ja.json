@@ -2177,6 +2177,7 @@
   "Lights a person, car or animal, and quietens the rest.": "人、車、動物を明るくし、ほかの部分を落ち着かせます。",
   "Set for you, starting with the subject": "被写体から自動で設定",
   "The largest person, animal or vehicle in the photo is taken for the subject and selected on a layer of its own, and everything else on another.": "写真の中で最も大きい人、動物、乗り物を被写体とみなし、専用のレイヤーで選択します。それ以外はすべて別のレイヤーで選択します。",
+  "In a dim photo of a person, the whole photo's <b>Exposure</b> goes up as well, until the face is lit.": "暗い人物写真では、顔が明るくなるまで写真全体の<b>[[Exposure]]</b>も上げます。",
   "Light on the subject": "被写体に光を",
   "<b>Exposure</b> on the subject's own layer. Stop before it looks cut out and pasted in.": "被写体のレイヤーの<b>[[Exposure]]</b>です。切り抜いて貼ったように見える前に止めてください。",
   "Bring out the detail": "ディテールを引き出す",
