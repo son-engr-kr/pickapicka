@@ -15711,7 +15711,9 @@ function bindTour() {
 // never writes slider values for the user: judgement steps describe what to
 // look for while the user drags the highlighted control themselves. Setup
 // steps offer a "Do it" button that calls the editor's own layer actions, or
-// sets a hue that is worked out rather than judged (gradeStep).
+// sets a hue that is worked out rather than judged (gradeStep). The exception is
+// a guide with `auto`: what it sets can be measured on the photo, so Start sets
+// all of it (its first step's action) and the steps are for changing it.
 function isAutoMaskActive(group) {
   const m = activeMask();
   return !!(m && m.type === "auto" && m.group === group);
@@ -15760,6 +15762,40 @@ async function guideAddRadialMask() {
   await addShape("radial", "add");
 }
 
+// Fair skin's sliders, worked out by the server from the faces in this photo: one
+// change, so that one undo takes it all back.
+async function guideFairSkin() {
+  const rel = editSession.relPath;
+  guideState.auto = null;
+  if (!(await ensureSegmentModel())) return;
+  const before = JSON.stringify(editSession.edit);
+  const res = await fetch("/api/edit/fair-skin", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ rel_path: rel, edit: editSession.edit }),
+  });
+  const got = await res.json();
+  if (editSession.relPath !== rel) return;     // another photo is open by now
+  if (!res.ok) {
+    guideState.auto = { rel, problem: `Not set: ${got.detail}. The steps still work by hand.` };
+    return;
+  }
+  if (JSON.stringify(editSession.edit) !== before) {
+    guideState.auto = { rel, problem: "Not set: the edit changed while the face was measured. Press it again." };
+    return;
+  }
+  editSession.edit = got.edit;
+  guideState.auto = { rel, before, coloured: got.coloured };
+  selectMask(-1, { silent: true });
+  refreshEditUi();
+}
+
+// Whether what guideFairSkin set is still there: an undo of it brings the button back.
+function guideAutoSet() {
+  const a = guideState.auto;
+  return !!(a && a.before && a.rel === editSession.relPath && JSON.stringify(editSession.edit) !== a.before);
+}
+
 function maskAction(group, label) {
   return {
     note: `Adds and selects a ${label} layer`,
@@ -15773,15 +15809,17 @@ function maskAction(group, label) {
 // selected one it points at the layer list and offers Do it, rather than at its
 // slider: a setup step skipped with Next would otherwise leave the slider on the
 // whole photo, or on the layer an earlier step made, and "cool the background"
-// would undo "warm the subject". The slider target is kept as `slider` so the
-// startup check can confirm it exists whichever branch is showing.
-function layerStep(group, label, field, step) {
+// would undo "warm the subject". The slider targets are kept as `slider` so the
+// startup check can confirm they exist whichever branch is showing. `fields` are
+// the sliders the step is about, more than one where they only work together.
+function layerStep(group, label, fields, step) {
+  const sliders = fields.map((f) => `[data-field="${f}"]`);
   return {
     ...step,
     layer: group,
-    slider: `[data-field="${field}"]`,
-    target: () => (isAutoMaskActive(group) ? `[data-field="${field}"]` : ["#mask-list", "#mask-new"]),
-    watchFields: [field],
+    slider: sliders,
+    target: () => (isAutoMaskActive(group) ? sliders : ["#mask-list", "#mask-new"]),
+    watchFields: fields,
     action: {
       note: `No ${label} layer is selected yet. Do it adds one, or selects the one there is.`,
       doneNote: `${label} layer selected`,
@@ -15829,21 +15867,42 @@ function portraitRows(...keys) {
 }
 
 const GUIDES = [
+  // Cooling skin on a layer is a video's (youtu.be/b8b7b5mhQTM), which shows it on
+  // a photo taken outdoors and bright. On a dim one under lamps it leaves skin darker
+  // and green, so here the light comes first, and Tint moves with Temperature.
+  // fairskin.py has the measurements, and sets the sliders in this order.
   {
     id: "fair-skin",
-    name: "Fair skin (cool tone)",
-    desc: "Take out yellow on a Skin layer without paling.",
+    name: "Fair skin (bright and clear)",
+    desc: "Set for this photo's faces, then yours to adjust.",
+    auto: true,
     steps: [
-      { title: "Mask the skin",
-        body: "Cooling the whole photo turns the background blue. Add an automatic <b>Skin</b> layer so your colour sliders act only on skin.",
-        target: ["#mask-list", "#mask-new"],
-        action: maskAction("skin", "Skin") },
-      layerStep("skin", "Skin", "temp", { title: "Cool the skin",
-        body: "Lower <b>Temperature</b> on the Skin layer until the yellow cast leaves the cheeks. Stop before the skin turns grey or purple." }),
-      layerStep("skin", "Skin", "tint", { title: "Balance with Tint",
-        body: "Cooling skin can reveal a green or magenta lean. Nudge <b>Tint</b> until the skin looks clean." }),
+      { title: "Set for you, starting with the light",
+        body: "The face is measured and every slider in this guide set for it. The steps go through them, to change what you want different.<br><br><b>Exposure</b> comes first, on the whole photo: fair skin is bright skin, and a pale face in a dark room looks ghostly. Lower it if something bright behind them burns out.",
+        layer: "photo",
+        target: '[data-field="exposure"]',
+        action: {
+          label: () => "Set automatically",
+          note: () => (guideState.busy ? "Measuring the face\u2026"
+            : (guideState.auto && guideState.auto.rel === editSession.relPath && guideState.auto.problem)
+              || "Measures the faces in this photo and sets the sliders."),
+          doneNote: () => (guideState.auto.coloured
+            ? "Set, but this light is strongly coloured, so the skin keeps some of its cast. Undo takes it all back."
+            : "Set for this photo. Undo takes it all back."),
+          done: guideAutoSet,
+          run: guideFairSkin,
+        } },
+      layerStep("skin", "Skin", ["exposure"], { title: "How fair",
+        body: "This is the one to play with. <b>Exposure</b> on the Skin layer makes the face fairer, or less so. If it starts to look cut out of the photo, take some back here and brighten the whole photo instead." }),
+      layerStep("skin", "Skin", ["temp", "tint"], { title: "Yellow and pink",
+        body: "<b>Temperature</b> down takes yellow out, and <b>Tint</b> up takes out the green that leaves behind, so move them together.<ul><li><b>Looks green or ill</b>: more Tint.</li><li><b>Looks grey</b>: Temperature back up.</li><li><b>Too pink</b>: less Tint.</li></ul>" }),
+      layerStep("skin", "Skin", ["contrast", "saturation"], { title: "Softness",
+        body: "Lower <b>Contrast</b> softens the shadows on the face. <b>Saturation</b> down takes out what orange is left, but too little is what makes a face look lifeless." }),
+      { title: "Smooth, lightly",
+        body: "<b>Smooth skin</b> should fade the blotches and leave the pores.",
+        target: portraitRows("smooth") },
       { title: "Compare with the original",
-        body: "Hold <kbd>C</kbd> (or press and hold this button) to check against the original. If the skin looks ghostly, bring Temperature back up a little.",
+        body: "Hold <kbd>C</kbd> (or press and hold this button) to check against the original. The skin should look better lit, not painted: the lips still red, the hair still black.",
         target: "#edit-compare" },
     ],
   },
@@ -15934,13 +15993,13 @@ const GUIDES = [
         body: "Add an automatic <b>Subject</b> layer so you can warm the subject on its own.",
         target: ["#mask-list", "#mask-new"],
         action: maskAction("subject", "Subject") },
-      layerStep("subject", "Subject", "temp", { title: "Warm the subject",
+      layerStep("subject", "Subject", ["temp"], { title: "Warm the subject",
         body: "Raise <b>Temperature</b> on the Subject layer until the subject feels warm and lit." }),
       { title: "Mask the background",
         body: "Add a separate <b>Background</b> layer for everything behind the subject.",
         target: ["#mask-list", "#mask-new"],
         action: maskAction("background", "Background") },
-      layerStep("background", "Background", "temp", { title: "Cool the surroundings",
+      layerStep("background", "Background", ["temp"], { title: "Cool the surroundings",
         body: "Lower <b>Temperature</b> on the Background layer so the cool surroundings set off the warm subject." }),
       { title: "Dreamy haze",
         body: "Back on the whole photo, lower <b>Dehaze</b> below zero for a soft, dreamy atmosphere.",
@@ -16046,6 +16105,7 @@ const guideState = {
   blemishes: new Set(),
   targetKey: "",
   busy: false,
+  auto: null,          // what an automatic guide set, and on which photo (guideFairSkin)
   scrollTimer: null,
 };
 
@@ -16324,12 +16384,13 @@ function syncGuideAction(step) {
   }
   wrap.classList.remove("hidden");
   const { label, note, doneNote, blocked } = step.action;
+  const say = (words) => (typeof words === "function" ? words() : words);
   const done = !!step.action.done();
   const first = blocked ? blocked() : "";   // what has to be done before it can run
   const btn = $("#guide-do");
   btn.disabled = guideState.busy || done || !!first;
   setBtnLabel(btn, label ? label() : "Do it");
-  $("#guide-setup-note").textContent = done ? doneNote : first || note;
+  $("#guide-setup-note").textContent = done ? say(doneNote) : first || say(note);
 }
 
 function renderGuideProgress() {
@@ -16485,7 +16546,11 @@ function bindGuides() {
   $("#guide-open").addEventListener("click", () => openGuidePanel(!guidePanelOpen()));
   $("#guide-list").addEventListener("click", (e) => {
     const btn = e.target.closest("[data-guide-start]");
-    if (btn) startGuide(btn.dataset.guideStart);
+    if (!btn) return;
+    startGuide(btn.dataset.guideStart);
+    // Only when Start is pressed: a guide carried to the next photo offers it on a
+    // button, so that looking through photos never changes them.
+    if (guideState.guide.auto) runGuideAction();
   });
   $("#guide-next").addEventListener("click", () => guideStep(1));
   $("#guide-back").addEventListener("click", () => guideStep(-1));

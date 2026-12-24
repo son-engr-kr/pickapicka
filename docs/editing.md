@@ -1307,8 +1307,8 @@ each photo's own light, and the rest is copied.
 
 ## Guides
 
-A guide is a step-by-step walk-through of an editing method (cooling skin on a
-layer rather than paling it, building a film look, grading by hue angle,
+A guide is a step-by-step walk-through of an editing method (making skin fair
+without making it pale and lifeless, building a film look, grading by hue angle,
 separating a warm subject from cool surroundings, leading the eye across a
 landscape, or retouching a natural portrait), kept in the editor so a recipe does
 not have to be remembered.
@@ -1318,7 +1318,7 @@ and press **Start**. Each step opens the right tab and panel, highlights the
 control to use, and sits beside the adjustments panel without covering or
 dimming the photo.
 
-- **It never sets slider values for you.** Where a preset puts fixed numbers on
+- **It leaves the judging to you.** Where a preset puts fixed numbers on
   a photo, a guide says what to look for while you drag the highlighted control
   yourself and judge this frame by eye. Setup steps that create and select a
   layer (such as an automatic Skin, Subject or Background mask) offer a **Do
@@ -1329,9 +1329,26 @@ dimming the photo.
   arithmetic, and shows nothing until you raise the Strength, which stays yours.
   The opposite is worked out from the highlights as you set them, so the guide
   works from any first colour.
-- **A step on a layer waits for that layer.** "Cool the skin" points at the
-  layer list, with Do it, until the Skin layer is the one selected, and only
-  then at Temperature. Skipping a setup step with Next can therefore never send
+- **Fair skin sets itself.** Pressing **Start** measures the faces in the photo
+  and sets every slider the guide goes through, as one change that one undo takes
+  back; the steps are then for changing what you want different. It raises
+  **Exposure** on the whole photo until the face is lit (by two stops at most, and
+  less where more of the frame would burn out), adds a **Skin** layer or takes the
+  one there is, and on it moves Temperature and Tint together, lifts Exposure and
+  takes off a little Contrast and Saturation, then sets **Smooth skin** to at least
+  40. Everything else in the edit stays. On the next photo it waits for **Set
+  automatically**, so looking through photos never changes them.
+
+  It aims at one skin colour (CIELAB lightness 61, hue 55 degrees), chosen by eye,
+  for everybody in the photo and whatever their own skin is, so take it as a
+  place to start. It works in this order because cooling alone, which suits a
+  bright photo taken outdoors, takes red out as it puts blue in: on a dim,
+  lamp-lit face (lightness 39, hue 64) Temperature -55 left the skin darker and
+  greener (37 and 72), where this brings it to 61 and 55. Under strongly coloured
+  light, such as a red stage, it says that the skin keeps some of its cast.
+- **A step on a layer waits for that layer.** "Yellow and pink" points
+  at the layer list, with Do it, until the Skin layer is the one selected, and
+  only then at Temperature and Tint. Skipping a setup step with Next can therefore never send
   the slider to the whole photo, or to the layer an earlier step made.
 - **It follows you to the next photo.** Moving to another photo with a guide
   open starts that guide again from its first step, on the new photo's own

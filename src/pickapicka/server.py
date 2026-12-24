@@ -36,7 +36,7 @@ from pydantic import BaseModel, Field
 from . import (
     aifill as aifill_mod, bodyshape, cameras, clickmask, clothes, db, denoise as denoise_mod, depthmask, edges,
     editing, genfill as genfill_mod, facemesh, healing as healing_mod,
-    modelstore, exifinfo, exporting, film as film_mod, folderinfo, fsutil, hdr, imfile,
+    modelstore, exifinfo, exporting, fairskin, film as film_mod, folderinfo, fsutil, hdr, imfile,
     launch, link, looks as looks_mod, lut as lut_mod, matching, metadata as metadata_mod, openeyes,
     originals as originals_mod,
     portrait as portrait_mod, pose,
@@ -84,6 +84,7 @@ FACE_PADDING = 0.85  # crop half-side = max(w, h) * FACE_PADDING (about 70% padd
 WEB_DIR = Path(__file__).parent / "web"
 
 EDIT_PREVIEW_EDGE = 2048   # long edge the live editor previews at (cached, re-graded on drag)
+FAIR_EDGE = 640            # long edge of the frame the fair skin guide measures faces on
 EDIT_VIEW_EDGE = 2560      # long edge the full-size viewer renders edited/RAW photos at
 EDIT_BASE_CACHE_MAX = 4    # photos whose preview arrays are kept (RAW A/B benefits from >1)
 EDIT_VARIANTS_PER_PHOTO = 10  # the decodes, the denoised copy, those corrected, and a draft, fit and sharp size
@@ -5310,6 +5311,31 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
         if ctx.photo_index.get(payload.rel_path) is None:
             raise HTTPException(status_code=404, detail="photo not found")
         return {"edit": editing.auto_tone(ctx.get_corrected_base(payload.rel_path, payload.edit))}
+
+    @app.post("/api/edit/fair-skin")
+    def fair_skin(payload: EditPreviewPayload) -> dict[str, Any]:
+        """The edit with the fair skin guide's sliders set for this photo, measured on
+        its faces (see `fairskin`). Returned, not saved: the guide goes through them.
+        `layer` is the Skin layer's place, and `coloured` says the light's colour was
+        too strong to take out."""
+        _require_loaded()
+        rel = payload.rel_path
+        if ctx.photo_index.get(rel) is None:
+            raise HTTPException(status_code=404, detail="photo not found")
+        e = editing.upgrade(payload.edit)
+        if fairskin.layer_of(e) is None and len(e["masks"]) >= editing.MASK_MAX:
+            raise HTTPException(status_code=400, detail=f"no room for a Skin layer ({editing.MASK_MAX} layers)")
+        base = ctx.get_corrected_base(rel, e)
+        small = _scaled_to(base, FAIR_EDGE)
+        skin = portrait_mod.skin_alpha(ctx.faces_for(rel, e), small.shape)
+        inputs = _render_inputs(ctx, rel, e)
+        layer = ctx.auto_fields(rel, {**e, "masks": [fairskin.new_layer()]})
+        inputs["auto"] = {**(inputs["auto"] or {}), **(layer or {})}
+        found = None if skin is None else fairskin.fit(e, skin, lambda trial: editing.render(
+            small, trial, optics=False, geometry=False, with_watermark=False, **inputs))
+        if found is None:
+            raise HTTPException(status_code=422, detail="no face large enough to measure in this photo")
+        return {"edit": ctx.fitted(rel, found.edit), "layer": found.layer, "coloured": found.coloured}
 
     @app.post("/api/edit/burn-shuffle")
     def burn_shuffle(payload: AutoTonePayload) -> dict[str, Any]:
