@@ -1349,8 +1349,9 @@ without covering or dimming the photo.
   first time.
 - **Where the aims come from.** The hue angles and the order of the steps are those
   of the lectures the guides are made from. The brightness of a face (lightness 55)
-  and of a scene (42) are close to those of photos finished by hand, whose faces had a
-  median of 51 and whose frames had one of 40. The strength of a grade is that of the
+  and of a scene (42) are close to those of photos finished by hand: their faces had a
+  median of 52 when they were edited, or 58 as RAW files are shown since 0.20, and
+  their frames one of 40. The strength of a grade is that of the
   Cinematic look, which turns shadows by 7.6 and highlights by 7.0 in CIELAB (medians
   over real photos). The rest was set by eye. All of it is a place to start from. A
   guide takes 1 to 5 seconds, the longest being the search for blemishes at full size.

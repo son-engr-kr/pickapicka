@@ -20,8 +20,8 @@ Where the numbers come from
 ---------------------------
 The hue angles and the order of the steps are those of the lectures the guides are made
 from (named where the guides are, in app.js). The amounts come from photos finished by
-hand, portraits and scenes: their faces were at CIELAB L* 51, 14 above the middle of the
-frame, and that middle at L* 40; the usual hand-set Dehaze was -17, Glow 8, Skin tone 42
+hand, portraits and scenes: the skin of their faces was at CIELAB L* 52 as they were
+edited, or 58 as RAW files are rendered since 0.20, and the middle of the frame at L* 40; the usual hand-set Dehaze was -17, Glow 8, Skin tone 42
 (all medians). The rest was set by eye on real photos of many kinds. All of them are a
 place to start from.
 """
@@ -232,8 +232,8 @@ def fair_skin(e: Edit, photo: Photo) -> Set:
     return Set(got.edit, ["coloured"] if got.coloured else [])
 
 
-# A natural portrait. Its face is as bright as in the finished ones (L* 51, the brighter
-# quarter 57), not as fair as `fairskin` makes one.
+# A natural portrait. Its face is as bright as in the finished ones (between their L* 52 and
+# 58, see above), not as fair as `fairskin` makes one.
 _NATURAL, _FACE_UP = 55.0, 0.8
 _BEHIND = 12.0             # L* the frame may be above the face before the light is behind them
 _RETOUCH = {"smooth": 35, "wrinkles": 25, "neck": 30, "eyes": 15, "teeth": 15}
