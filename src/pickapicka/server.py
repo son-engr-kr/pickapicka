@@ -46,7 +46,7 @@ from . import (
     updater as updater_mod, userstate, watermark as watermark_mod,
 )
 from .scoring import objects as objects_mod
-from . import cluster, lens as lens_mod, lensdata as lensdata_mod
+from . import cluster, language, lens as lens_mod, lensdata as lensdata_mod
 from .scorer import (
     SUPPORTED_EXTS,
     _is_supported,
@@ -493,6 +493,11 @@ class QuitPayload(BaseModel):
 
 class AssistantPayload(BaseModel):
     on: bool
+
+
+class LanguagePayload(BaseModel):
+    choice: str
+    keep: list[str] = []
 
 
 class UpdateAutoPayload(BaseModel):
@@ -3336,6 +3341,22 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
     def index() -> HTMLResponse:
         return HTMLResponse((WEB_DIR / "index.html").read_text(encoding="utf-8"))
 
+    # The page's words (language.py, i18n.js): a script, so that it is there before the page is drawn.
+    @app.get("/lang.js")
+    def lang_js(request: Request) -> Response:
+        page = language.for_page(userstate.get_language(), request.headers.get("accept-language", ""))
+        return Response(language.script(page), media_type="text/javascript",
+                        headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/language")
+    def set_language(payload: LanguagePayload) -> dict[str, Any]:
+        if payload.choice != "auto" and payload.choice not in language.LANGUAGES:
+            raise HTTPException(status_code=400, detail=f"unknown language: {payload.choice}")
+        if set(payload.keep) - set(language.TERM_GROUPS):
+            raise HTTPException(status_code=400, detail=f"unknown terms: {', '.join(payload.keep)}")
+        userstate.set_language(payload.choice, payload.keep)
+        return userstate.get_language()
+
     # ----- project state & open --------------------------------------
 
     @app.get("/api/state")
@@ -4243,7 +4264,7 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
         if ctx.project_dir is not None and ctx.project_dir == pdir:
             raise HTTPException(
                 status_code=409,
-                detail="this project is open — switch project first, then delete it",
+                detail="this project is open; switch project first, then delete it",
             )
         target = userstate.deleted_project_path(pdir, datetime.now().strftime("%Y%m%d-%H%M"))
         try:
@@ -5402,7 +5423,7 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
             raise HTTPException(
                 status_code=400,
                 detail="that spot is too dark or too bright to read a white "
-                       "balance from — pick something mid-grey",
+                       "balance from; pick something mid-grey",
             )
         return {"wb": wb}
 

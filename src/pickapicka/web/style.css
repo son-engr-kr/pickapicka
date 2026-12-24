@@ -78,6 +78,15 @@
   --sidebar-w: 264px;
   --photo-bg: var(--well);
 }
+/* Chinese characters are drawn differently in Japan and in China, so each language
+   asks for its own fonts; Archivo has the Latin letters. */
+:root:lang(ko) { --font: "Archivo", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans CJK KR", "Noto Sans KR", sans-serif; }
+:root:lang(ja) { --font: "Archivo", "Hiragino Sans", "Yu Gothic UI", "Meiryo", "Noto Sans CJK JP", "Noto Sans JP", sans-serif; }
+:root:lang(zh) { --font: "Archivo", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", "Noto Sans SC", sans-serif; }
+/* Korean breaks its lines between words, not inside them. */
+:root:lang(ko) body { word-break: keep-all; overflow-wrap: break-word; }
+/* The page before i18n.js has put it in its language (language.py). */
+.translating body { visibility: hidden; }
 /* Preferences: what is behind photos. Dark grey, the default, is the well. */
 body[data-photo-bg="black"] { --photo-bg: #000; }
 body[data-photo-bg="grey"] { --photo-bg: #6e6e6e; }
@@ -502,6 +511,7 @@ body:has(#selection-bar:not(.hidden)) #undo-toast { bottom: 92px; }
 @media (min-width: 1100px) {
   .onboard { grid-template-columns: minmax(0, 430px) minmax(0, 640px); justify-content: space-between; align-items: start; max-width: none; margin-top: 44px; }
 }
+#onboard-language { margin: 0 0 14px -8px; }
 .onboard-steps { display: flex; gap: 22px; margin-bottom: 20px; counter-reset: step; font-size: var(--t-sm); color: var(--ink-3); }
 .onboard-steps li::before { counter-increment: step; content: counter(step); margin-right: 7px; font-weight: 600; }
 .onboard-steps li.active { color: var(--ink); font-weight: 600; }

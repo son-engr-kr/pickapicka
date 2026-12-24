@@ -304,6 +304,20 @@ def set_assistant_skill(on: bool) -> None:
     _save(data)
 
 
+# ----- the interface's language (language.py) ---------------------------------
+
+def get_language() -> dict[str, Any]:
+    """{"choice": a language or "auto", "keep": the groups of terms left in English}."""
+    return {"choice": "auto", "keep": [], **_load().get("language", {})}
+
+
+@_changes
+def set_language(choice: str, keep: list[str]) -> None:
+    data = _load()
+    data["language"] = {"choice": choice, "keep": keep}
+    _save(data)
+
+
 # ----- optional models (modelstore.py) --------------------------------------
 # Per model pack: whether its feature is switched on, and when its licence's
 # use restrictions were accepted (the download that carries them needs it).

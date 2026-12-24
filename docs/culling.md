@@ -77,10 +77,17 @@ whole job: decide, filter, move on.
   faces, open), how many are done, the time left, and **Stop**. Stopping a new
   project leaves nothing listed (its RAW previews stay cached for the next
   try); stopping a re-score leaves the project as it was.
-- **Preferences** (the gear, or `⌘,`) hold the app's settings (updates, sound,
-  the tours), what is on the screen (the key bar, the info panel and the
+- **Preferences** (the gear, or `⌘,`) hold the app's settings (its language,
+  updates, sound, the tours), what is on the screen (the key bar, the info panel and the
   filmstrip and their sizes, the loupe, how dark it is behind photos), the
   workspaces, the AI models, and a way to each of the project's own settings.
+
+- **The interface speaks English, Korean, Japanese and Simplified Chinese.** It
+  follows the computer's language until one is chosen in Preferences → General.
+  The names of editing controls, the words of culling (Pick, Review, Reject) and
+  the names of the app's looks can each stay in English while the rest is
+  translated, for anybody who knows them from videos or another editor. Names of
+  files, folders and people are never translated.
 
 ## Scoring and suggestions
 

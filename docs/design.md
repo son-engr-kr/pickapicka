@@ -132,6 +132,8 @@ browser's:
   tours and in these pages.
 - An error says what happened and what to do about it.
 - Numbers come with what they count: "12 left", not a bare 12.
+- Every sentence is translated ([Languages](development.md#languages)), so it is
+  written whole, and a control has room for a longer word than its English one.
 
 ## Checking a change
 
@@ -142,4 +144,5 @@ browser's:
 - Text is at least 4.5:1 on what it stands on.
 - The tours and the guides find controls by their ids. A control that moves or
   goes needs its step changed too (`TOURS`, `GUIDES` in `app.js`).
+- Look at it in Korean or Japanese too: words break and wrap in other places.
 - The page's files are read from disk on each request, so a reload shows a change.

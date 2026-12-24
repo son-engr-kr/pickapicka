@@ -87,7 +87,9 @@ closes the old one. `pickapicka serve` from a terminal runs until it is stopped.
 to switch to another) and has three tabs, **Projects**, **Cull** and **Edit**,
 with what is running in the background, Export, Preferences and help beside
 them. The interface is plain grey, so that nothing beside a photo changes how
-its colours read ([why it looks as it does](docs/design.md)).
+its colours read ([why it looks as it does](docs/design.md)). It comes in
+English, 한국어, 日本語 and 简体中文, and the names of editing controls can stay in
+English in any of them.
 
 **Culling**: per-frame blur and exposure scores, per-scene pick/review/reject
 suggestions, scenes by folder or by EXIF time gap, one-key decisions, focus

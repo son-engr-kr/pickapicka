@@ -60,6 +60,7 @@ uv run python tests/test_launch.py       # the launch intro's address and chime
 uv run pytest tests/test_updater.py     # update checks, checksums, the install scripts
 uv run pytest tests/test_imfile.py      # image files on Korean and other non-ASCII paths
 uv run pytest tests/test_scenes.py      # folder and time-gap scene grouping
+uv run pytest tests/test_languages.py   # which language a page gets, and that each has words for everything
 ```
 
 Most suites collect their own `test_*` functions out of `globals()` and call
@@ -89,6 +90,50 @@ The pictures in the README, the guides and on the website are 1440 by 828 at a
 scale of 5/3, of a made-up shoot: public-domain photos of Yellowstone, nearly all
 by the National Park Service, from Wikimedia Commons. A new picture keeps to
 photos that anybody may use, and shows nobody who could be recognised.
+
+## Languages
+
+The interface comes in English, Korean, Japanese and Simplified Chinese
+(Preferences → General). It is written in English, in `index.html`, `app.js` and
+the server's messages, and the English is the key a translation is found by:
+
+```js
+tr("Undo")                          // a sentence as it is
+tr`Move ${plural(n, "photo")} to ${name}?`   // the key is "Move {0} to {1}?"
+trs(err.detail)                     // what the server said, always in English
+```
+
+Text in `index.html` needs nothing: `web/i18n.js` goes through the page once,
+before `app.js` reads it, and takes an element with words of its own as one
+sentence ("Press <0>?</0> any time to open this."). `data-as-is` leaves an element
+alone, and `data-sense` tells two uses of one word apart.
+
+The words are in `web/lang/<tag>.json`, in three parts. `terms` are the names of
+controls, of culling and of the app's looks, by the groups somebody can keep in
+English; `text` is the rest of the page; `server` is what the server says. In a
+translation:
+
+- `[[Exposure]]` is that control's name, whichever language it is shown in. A
+  sentence that names a term has to write it so.
+- `{0}` stays, in any order. One that only agrees in English
+  (`${n === 1 ? "is" : "are"}`) is left out.
+- Korean writes both forms of a particle after a word it cannot know, `을(를)`,
+  and the page picks one.
+
+After changing or adding a sentence:
+
+```bash
+uv run python tools/languages.py             # what is missing, unused or wrong
+uv run python tools/languages.py --todo ko   # the missing ones, as JSON to fill in
+```
+
+`tests/test_languages.py` fails until every language has it. A sentence is
+better whole than put together from pieces: other languages have another order.
+Text that is saved or compared stays in English, and is translated where it is
+shown ("Person 3" in a project is shown as 인물 3).
+
+A new language is a line in `LANGUAGES` (`language.py`), its file, and the fonts
+it needs in `style.css` (`:root:lang(...)`).
 
 ## The makers' lens corrections
 

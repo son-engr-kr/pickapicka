@@ -4,6 +4,8 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Pickapicka</title>
+  <!-- The words of the language in use (language.py), before anything is drawn. -->
+  <script src="/lang.js"></script>
   <link rel="icon" type="image/png" sizes="32x32" href="/static/icons/favicon-32.png" />
   <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png" />
   <!-- The interface's typeface, and the name's, which the intro shows first thing. -->
@@ -29,7 +31,7 @@
   <script>if (new URLSearchParams(location.search).has("launch")) document.documentElement.classList.add("launching");</script>
   <div id="intro" aria-hidden="true">
     <div class="intro-logo"><div class="intro-glow"></div><div class="intro-mark"><svg class="brand-glyph"><use href="#brand-mark"/></svg></div></div>
-    <div class="intro-name">Pickapicka</div>
+    <div class="intro-name" data-as-is>Pickapicka</div>
   </div>
 
   <!-- The bar every screen shares: which project, which part of the work you
@@ -38,7 +40,7 @@
     <div class="tb-left">
       <button id="about-btn" class="tb-brand" type="button" title="Version and updates" aria-label="Pickapicka: version and updates">
         <span class="tb-mark" aria-hidden="true"><svg class="brand-glyph"><use href="#brand-mark"/></svg></span>
-        <span class="tb-brand-name">Pickapicka</span>
+        <span class="tb-brand-name" data-as-is>Pickapicka</span>
       </button>
       <div class="menu-wrap" id="project-switcher">
         <button id="project-btn" type="button" aria-haspopup="menu" aria-expanded="false"
@@ -75,6 +77,7 @@
           <li class="active">Projects folder</li>
           <li>First project</li>
         </ol>
+        <select id="onboard-language" class="bare" aria-label="Language"></select>
         <h1 class="onboard-title">First, choose where to keep your projects</h1>
         <p class="onboard-lead">
           Your photos are never moved, renamed or changed. The app keeps its own
@@ -571,6 +574,16 @@
         </nav>
         <div class="prefs-panes">
           <section data-pane="general">
+            <label class="pref"><span><b>Language</b><small>Of the app itself. Names of files, folders and people stay as they are.</small></span>
+              <select id="pref-language" aria-label="Language"></select></label>
+            <div id="pref-keep" class="hidden">
+              <label class="pref sub"><span><b>Editing terms in English</b><small>The names of sliders and tools, such as Exposure, Clarity and Brush, as videos and other editors have them.</small></span>
+                <input type="checkbox" class="switch" data-keep="adjust" /></label>
+              <label class="pref sub"><span><b>Culling terms in English</b><small>Cull, Pick, Review, Reject and Undecided.</small></span>
+                <input type="checkbox" class="switch" data-keep="cull" /></label>
+              <label class="pref sub"><span><b>Names of looks in English</b><small>The looks and film stocks the app comes with, such as Pastel and Cinematic.</small></span>
+                <input type="checkbox" class="switch" data-keep="looks" /></label>
+            </div>
             <label class="pref"><span><b>Updates</b><small>Look for a new version on GitHub and download it in the background, so updating is one click. Nothing about your photos is sent.</small></span>
               <input type="checkbox" class="switch" id="pref-update-auto" /></label>
             <div class="pref sub"><span><b id="pref-update-version"></b><small id="pref-update-status"></small></span>
@@ -753,7 +766,7 @@
         <section>
           <h3>Which photos</h3>
           <div class="field">
-            <span class="field-name">From</span>
+            <span class="field-name" data-sense="which scenes">From</span>
             <div class="field-set">
               <span class="seg" id="export-scope">
                 <button type="button" data-scope="all">All scenes</button>
@@ -2019,7 +2032,7 @@
           <select id="bulk-preset-select"><option value="">Choose a preset…</option></select>
         </div>
         <div class="field top">
-          <span class="field-name">To</span>
+          <span class="field-name" data-sense="which photos">To</span>
           <div class="option-cards" id="bulk-scope-cards">
             <button class="option-card" type="button" data-value="selected">
               <span class="option-title">The selection</span>
@@ -2157,6 +2170,7 @@
     </div>
   </div>
 
+  <script src="/static/i18n.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>
