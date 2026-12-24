@@ -19,9 +19,9 @@ So it is done in the order a person would, each step a slider the editor has:
 
 Where it aims
 -------------
-L* 61, hue 55 degrees and chroma at most 26, as the median over the faces' skin. These
-were chosen by eye on one lamp-lit portrait, out of a row of stronger and weaker ones,
-and looked at on eight others. They are a starting point for the person to move, not a
+L* 64.5, hue 55 degrees and chroma about 26 or less, as the median over the faces' skin.
+These were chosen by eye on one lamp-lit portrait, as halfway between two of a row of
+stronger and weaker ones (61 and 68), and looked at on eight others. They are a starting point for the person to move, not a
 measure of what skin should be: everybody in the photo is taken towards them, whatever
 their own skin is.
 
@@ -42,14 +42,14 @@ import numpy as np
 
 from . import editing
 
-LIGHT, HUE, CHROMA = 61.0, 55.0, 26.0
+LIGHT, HUE, CHROMA = 64.5, 55.0, 26.0
 _PALE = 18.0                       # chroma under which skin looks grey
-_LIT = 56.0                        # L* the whole photo's exposure brings the face to; the layer does the rest
-_PHOTO_UP, _SKIN_UP = 2.0, 0.8     # stops, at most
+_LIT = 58.0                        # L* the whole photo's exposure brings the face to; the layer does the rest
+_PHOTO_UP, _SKIN_UP = 2.0, 0.9     # stops, at most
 _STEP = 0.05                       # of a stop: how finely exposures are tried
 _BURNT, _BURN_MORE = 250, 0.02     # a level that is burnt out, and how much more of the frame may be
 
-CONTRAST, SATURATION, SMOOTH = -25, -10, 40
+CONTRAST, SATURATION, SMOOTH = -28, -12, 45
 
 _TEMPS, _TINTS = (-60, 0), (-30, 60)
 _STAY = 0.02                       # what a point of Temperature or Tint costs, in units of colour
@@ -165,15 +165,17 @@ def fit(edit: dict[str, Any] | None, skin: np.ndarray,
         for step in (8, 4, 2):
             balance(step, (adj["temp"], adj["tint"]))
 
-    # 3. the last of the lightness, and what that did to the colour
+    # 3. the last of the lightness. It strengthens the colour, and taking that out again
+    # darkens the skin a little, so each is settled once more after the other.
     def fair(stops: float) -> bool:
         adj["exposure"] = stops
         return _skin_colour(render(e), on)[0] >= LIGHT
 
     adj["exposure"] = _lowest(fair, 0.0, _SKIN_UP)
     if its_own:
-        for step in (4, 2):
+        for step in (15, 8, 4, 2):
             balance(step, (adj["temp"], adj["tint"]))
+        adj["exposure"] = _lowest(fair, 0.0, _SKIN_UP)
     _, chroma, hue = _skin_colour(render(e), on)
 
     # 4. smooth

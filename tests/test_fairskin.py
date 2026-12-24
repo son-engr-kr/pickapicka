@@ -73,7 +73,7 @@ def test_cooling_alone_is_what_makes_skin_green():
 
 
 def test_a_face_that_is_bright_already_is_not_brightened():
-    photo = _photo(1.0)
+    photo = _photo(1.3)
     assert _colour(photo, _new())[0] > fairskin.LIGHT - 1
     got = _fit(photo, _new(exposure=0.1))
     assert got.edit["exposure"] == 0.1 and got.edit["masks"][got.layer]["adj"]["exposure"] <= 0.2

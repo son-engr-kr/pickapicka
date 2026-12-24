@@ -1336,15 +1336,15 @@ dimming the photo.
   less where more of the frame would burn out), adds a **Skin** layer or takes the
   one there is, and on it moves Temperature and Tint together, lifts Exposure and
   takes off a little Contrast and Saturation, then sets **Smooth skin** to at least
-  40. Everything else in the edit stays. On the next photo it waits for **Set
+  45. Everything else in the edit stays. On the next photo it waits for **Set
   automatically**, so looking through photos never changes them.
 
-  It aims at one skin colour (CIELAB lightness 61, hue 55 degrees), chosen by eye,
+  It aims at one skin colour (CIELAB lightness 64.5, hue 55 degrees), chosen by eye,
   for everybody in the photo and whatever their own skin is, so take it as a
   place to start. It works in this order because cooling alone, which suits a
   bright photo taken outdoors, takes red out as it puts blue in: on a dim,
   lamp-lit face (lightness 39, hue 64) Temperature -55 left the skin darker and
-  greener (37 and 72), where this brings it to 61 and 55. Under strongly coloured
+  greener (37 and 72), where this brings it to 65 and 56. Under strongly coloured
   light, such as a red stage, it says that the skin keeps some of its cast.
 - **A step on a layer waits for that layer.** "Yellow and pink" points
   at the layer list, with Do it, until the Skin layer is the one selected, and
