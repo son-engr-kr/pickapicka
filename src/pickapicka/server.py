@@ -1874,8 +1874,8 @@ def _guide_photo(ctx: "AppContext", rel_path: str, edit: dict[str, Any]) -> guid
 
     def covers(layer: dict[str, Any]) -> np.ndarray:
         # A layer that changes nothing is not looked for, so it is asked for as if it did.
-        used = {**layer, "adj": {**layer["adj"], "exposure": 1.0}}
-        return editing.mask_alpha(layer, h, w, auto=ctx.auto_fields(rel_path, {**edit, "masks": [used]}))
+        one = {**edit, "masks": [{**layer, "adj": {**layer["adj"], "exposure": 1.0}}]}
+        return editing.mask_alpha(layer, h, w, auto=ctx.auto_fields(rel_path, one), src=ctx.range_src(rel_path, one))
 
     def subject() -> guides_mod.Subject | None:
         plain = render({**edit, "masks": [], "portrait": None})

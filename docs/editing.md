@@ -1328,6 +1328,10 @@ without covering or dimming the photo.
 | **Film look** | Faded curve, green shadows, quieter yellows and greens, grain, and halation round lights. |
 | **Teal and orange** | 30 degrees in the highlights, 185 to 200 in the shadows, each as strong as this photo needs. |
 | **Opposite colours** | A warm hue the photo has, its opposite 180 degrees away, and a third between them for people or a lot of green. |
+| **Black and white, by colour** | Saturation out, blues darker and greens, reds and skin lighter in the Colour mixer, as an orange filter has them; Contrast where the photo has not the range of a full print; a dark Vignette. |
+| **Dodge and burn, by brightness** | A layer on the bright third of the photo, lifted, and one on the dark third, lowered. The middle of the photo, or the face, stays as bright as it was. |
+| **Sunlight from the side** | A warm, bright, slightly hazy light from the side that is brighter already, the far side darker, and a little Glow. |
+| **Day to dusk** | Exposure down, bright parts further, blue and less colour, dark corners, and a warm light on the faces. |
 
 - **It aims at a result, not at a number.** Where a preset puts the same values on
   every photo, a guide has something measured on the finished picture to reach
@@ -1342,7 +1346,7 @@ without covering or dimming the photo.
 - **What it cannot do, it says.** A photo with no face, or no person, animal or
   vehicle of any size, is left as it was, and the steps still work by hand. A
   photo that is dark and was not shot in daylight, going by its aperture, shutter
-  speed and ISO, is taken for a night and not brightened.
+  speed and ISO, is taken for a night and not brightened, nor turned into dusk.
 - **The subject** is the largest person, animal or vehicle, with one in the middle
   counting for more. People are selected with the automatic Subject mask. Anything
   else is an object mask, which needs a download (126 MB) that the guide offers the
@@ -1353,8 +1357,9 @@ without covering or dimming the photo.
   median of 52 when they were edited, or 58 as RAW files are shown since 0.20, and
   their frames one of 40. The strength of a grade is that of the
   Cinematic look, which turns shadows by 7.6 and highlights by 7.0 in CIELAB (medians
-  over real photos). The rest was set by eye. All of it is a place to start from. A
-  guide takes 1 to 5 seconds, the longest being the search for blemishes at full size.
+  over real photos). The rest was set by eye, the four techniques at the end of the list
+  entirely. All of it is a place to start from. A
+  guide takes 1 to 8 seconds, the longest being the search for blemishes at full size.
 - **Fair skin** raises **Exposure** on the whole photo until the face is lit (by two
   stops at most, and less where more of the frame would burn out), adds a **Skin**
   layer or takes the one there is, and on it moves Temperature and Tint together,

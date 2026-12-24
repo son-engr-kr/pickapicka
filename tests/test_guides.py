@@ -78,9 +78,9 @@ def _photo(pixels, person=False, car=False, blemishes=(), daylight=False) -> gui
     subject = guides.Subject(guides.auto_layer("subject"), guides.auto_layer("background"), True) if person \
         else guides.Subject(guides.object_layer(CAR_BOX, False), guides.object_layer(CAR_BOX, True), False) if car else None
     return guides.Photo(
-        render=lambda e: editing.render(pixels, {**e, "portrait": None}, auto=every(e), optics=False, faces=[]),
+        render=lambda e: editing.render(pixels, {**e, "portrait": None}, auto=every(e), optics=False, faces=[], src=pixels),
         skin=_area(FACE) if person else None,
-        covers=lambda layer: editing.mask_alpha(layer, H, W, auto=every({"masks": [layer]})),
+        covers=lambda layer: editing.mask_alpha(layer, H, W, auto=every({"masks": [layer]}), src=pixels),
         subject=lambda: subject, blemishes=lambda: list(blemishes), daylight=daylight)
 
 
@@ -111,6 +111,10 @@ FITTING = {
     "film-look": lambda: _photo(_scene()),
     "teal-orange": lambda: _photo(_scene()),
     "opposite-colours": lambda: _photo(_scene()),
+    "black-white": lambda: _photo(_scene()),
+    "dodge-burn": lambda: _photo(_scene()),
+    "side-light": lambda: _photo(_scene()),
+    "dusk": lambda: _photo(_scene()),
 }
 
 
@@ -135,7 +139,7 @@ def test_a_guide_changes_the_photo_and_a_second_time_adds_no_layer(guide):
     assert [(m["type"], m["invert"]) for m in again["masks"]] == [(m["type"], m["invert"]) for m in got["masks"]]
 
 
-@pytest.mark.parametrize("guide", ["film-look", "teal-orange", "opposite-colours"])
+@pytest.mark.parametrize("guide", ["film-look", "teal-orange", "opposite-colours", "dodge-burn"])
 @pytest.mark.parametrize("person", [False, True])
 def test_a_guide_about_colour_leaves_the_brightness(guide, person):
     photo = _photo(_portrait(0.8), person=True) if person else _photo(_scene())
@@ -143,7 +147,8 @@ def test_a_guide_about_colour_leaves_the_brightness(guide, person):
     where = _area(FACE) > 0.5 if person else EVERYWHERE
     assert abs(_lab(photo, got, where)[0] - _lab(photo, _new(), where)[0]) < 1.5
     assert got["exposure"] == 0
-    assert ((got["portrait"] or {}).get("skin_tone", 0) == guides.SKIN_TONE) == person
+    held = (got["portrait"] or {}).get("skin_tone", 0) == guides.SKIN_TONE
+    assert held == (person and guide != "dodge-burn")       # which turns no colour
 
 
 @pytest.mark.parametrize("guide", ["fair-skin", "natural-portrait", "stand-out", "warm-subject"])
@@ -302,6 +307,79 @@ def test_a_zone_is_turned_as_far_as_it_is_asked_to_be():
     share = grading._zone_weights((photo.render(_new()) / np.float32(255)) @ guides._LUMA, 50, 0)[0]
     turned = np.median(np.hypot(*np.moveaxis((now - was)[..., 1:], -1, 0))[share > guides._MOST])
     assert abs(turned - guides._TURN["shadows"]) < 0.6
+
+
+# ----- techniques ---------------------------------------------------------
+
+SKY, WOOD = np.s_[:80, :], np.s_[80:170, :]
+
+
+def test_black_and_white_keeps_a_blue_and_a_red_of_one_brightness_apart():
+    halves = np.empty((H, W, 3))
+    halves[:, :150], halves[:, 150:] = (0.10, 0.16, 0.42), (0.42, 0.10, 0.13)
+    photo = _photo(_codes(halves))
+    blue, red = np.s_[:, 10:140], np.s_[:, 160:290]
+    plain = _new(saturation=-100)
+    got = guides.fit("black-white", _new(), photo).edit
+    before = _lab(photo, plain, red)[0] - _lab(photo, plain, blue)[0]
+    assert _lab(photo, got, red)[0] - _lab(photo, got, blue)[0] > before + 10
+    assert max(abs(v) for v in _lab(photo, got, EVERYWHERE)[1:]) < 0.5         # no colour is left
+
+
+def test_contrast_is_only_added_to_a_black_and_white_that_lacks_it():
+    flat = guides.fit("black-white", _new(), _photo(_codes(np.full((H, W, 3), 0.2) * np.linspace(0.6, 1.4, W)[None, :, None])))
+    full = guides.fit("black-white", _new(), _photo(np.tile(np.linspace(0, 255, W).astype(np.uint8)[None, :, None], (H, 1, 3))))
+    assert flat.edit["contrast"] > 0 == full.edit["contrast"]
+
+
+def test_the_lights_are_dodged_and_the_darks_burned_on_layers_of_their_own():
+    photo = _photo(_scene(0.7))
+    got = guides.fit("dodge-burn", _new(), photo).edit
+    lights, darks = ([m for m in got["masks"] if there(m)] for there in (guides._brights, guides._darks))
+    assert len(got["masks"]) == 2 and len(lights) == len(darks) == 1
+    assert lights[0]["adj"]["exposure"] > 0 > darks[0]["adj"]["exposure"]
+    apart = [_lab(photo, e, SKY)[0] - _lab(photo, e, WOOD)[0] for e in (_new(), got)]
+    assert apart[1] > apart[0] + 3
+
+
+@pytest.mark.parametrize("right", [False, True])
+def test_the_sun_comes_from_the_side_that_is_brighter_already(right):
+    pixels = _wall(0.8)
+    photo = _photo(_codes(pixels if right else pixels[:, ::-1]))
+    got = guides.fit("side-light", _new(), photo).edit
+    sun = next(m for m in got["masks"] if m["type"] == "radial")
+    assert sun["cx"] == (1.0 if right else 0.0) and guides._from_side(sun)
+    near, far = (np.s_[:100, 250:], np.s_[:, :50]) if right else (np.s_[:100, :50], np.s_[:, 250:])
+    was, now = (_lab(photo, e, near) for e in (_new(), got))
+    assert now[0] > was[0] + 3 and now[2] > was[2] + 5                         # brighter and warmer
+    assert _lab(photo, got, far)[0] < _lab(photo, _new(), far)[0]
+
+
+def test_the_sun_and_the_soft_light_do_not_take_each_others_layer():
+    photo = _photo(_portrait(), person=True)
+    soft = guides.fit("warm-subject", _new(), photo).edit
+    both = guides.fit("side-light", soft, photo).edit
+    assert [guides._from_side(m) for m in both["masks"] if m["type"] == "radial"] == [False, True]
+    assert guides.fit("warm-subject", both, photo).edit["masks"][-2:] == both["masks"][-2:]
+
+
+def test_dusk_is_dark_and_blue_with_a_lamp_on_the_face():
+    lit = _wall(4.0)
+    lit[BODY], lit[FACE] = CLOTH, SKIN
+    photo = _photo(_codes(lit), person=True, daylight=True)
+    got = guides.fit("dusk", _new(), photo).edit
+    was, now = (_lab(photo, e, EVERYWHERE) for e in (_new(), got))
+    assert now[0] < was[0] * 0.8 and now[2] < was[2] - 3
+    assert _of(got, "auto", "face")["exposure"] > 0
+    assert _lab(photo, got, FACE)[0] == pytest.approx(guides._DUSK_FACE, abs=2)
+    again = guides.fit("dusk", got, photo).edit
+    assert again["exposure"] == pytest.approx(got["exposure"], abs=0.3)        # twice is not twice as dark
+
+
+def test_a_night_is_not_turned_into_dusk():
+    with pytest.raises(guides.NotHere, match="dark already"):
+        guides.fit("dusk", _new(), _photo(_scene(0.05)))
+
 
 
 # ----- the server ---------------------------------------------------------

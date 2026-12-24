@@ -15818,9 +15818,26 @@ function bindTour() {
 // What a step's layer has to be, by role: one automatic group, a hand-placed
 // shape, or the photo's subject and what is round it, which are an automatic
 // group for people and an object, or all but it, for a car or a dog.
+// How a shape with no group of its own is told to be a step's, and where Do it
+// puts one: the same tests as in guides.py, which looks for them too.
+const GUIDE_RIM = 0.12;
+const fromSide = (m) => !(m.cx > GUIDE_RIM && m.cx < 1 - GUIDE_RIM);
+const farSide = (m) => Math.abs(m.y1 - m.y2) < 0.02;
+const byBrightness = (m) => !!m.range_luma && !m.range_color;
+const GUIDE_SHAPES = {
+  linear: { type: "linear", is: (m) => !farSide(m) },
+  radial: { type: "radial", is: (m) => !fromSide(m) },
+  sun: { type: "radial", is: fromSide, at: { feather: 85, cx: 1, cy: 0.15, rx: 0.95, ry: 1 } },
+  shade: { type: "linear", is: farSide, at: { x1: 0, y1: 0.5, x2: 0.5, y2: 0.5 } },
+  brights: { type: "range", is: (m) => byBrightness(m) && m.range_luma.hi >= 100,
+             at: { range_luma: { lo: 60, hi: 100, feather_lo: 25, feather_hi: 0 } } },
+  darks: { type: "range", is: (m) => byBrightness(m) && m.range_luma.lo <= 0,
+           at: { range_luma: { lo: 0, hi: 30, feather_lo: 0, feather_hi: 25 } } },
+};
+
 function isGuideLayer(m, role) {
   if (!m || !m.type || (m.parts && m.parts.length)) return false;
-  if (role === "linear" || role === "radial") return m.type === role && !m.invert;
+  if (GUIDE_SHAPES[role]) return m.type === GUIDE_SHAPES[role].type && !m.invert && GUIDE_SHAPES[role].is(m);
   if (m.type === "object") return (role === "subject" && !m.invert) || (role === "background" && m.invert);
   return m.type === "auto" && m.group === role && !m.invert;
 }
@@ -15852,9 +15869,13 @@ async function guideAddLayer(role) {
     return;
   }
   selectMask(-1, { silent: true });
-  if (role === "linear" || role === "radial") await addShape(role, "add");
-  else await addShape("auto", "add", role);
+  const shape = GUIDE_SHAPES[role];
+  await (shape ? addShape(shape.type, "add") : addShape("auto", "add", role));
   const created = activeMask();
+  if (shape && shape.at && created && created.type) {
+    Object.assign(created, structuredClone(shape.at));
+    maskChanged(true);
+  }
   if (created && !created.type) deleteMask(editSession.activeMask);
 }
 
@@ -16334,6 +16355,109 @@ const GUIDES = [
       PEOPLE_STEP,
       { ...COMPARE_STEP,
         body: tr("Hold <kbd>C</kbd> (or press and hold this button) to check against the original. If the colours are the first thing you notice, lower both Strengths.") },
+    ],
+  },
+  // Techniques: each is one idea carried through, and changes the whole photo.
+  {
+    id: "black-white",
+    name: tr("Black and white, by colour"),
+    desc: tr("Dark skies and light skin, as with a colour filter."),
+    steps: [
+      openingStep({ title: tr("Set for you, starting with the colour out"),
+        body: tr("With <b>Saturation</b> at \u2212100, red and green of the same brightness turn into the same grey. The next step keeps them apart."),
+        layer: "photo",
+        target: '[data-field="saturation"]',
+        sets: photoSets("saturation") }),
+      { title: tr("Choose how dark each colour is"),
+        body: tr("The <b>Colour mixer</b> still sees the colours. <b>Luminance</b> down on blue darkens a sky, and up on orange lights skin, as an orange filter does on black and white film. If a sky turns blotchy, bring blue back up."),
+        layer: "photo",
+        band: "blue",
+        target: ["#hsl-bands", "#hsl-fields"],
+        sets: bandSets("red", "orange", "yellow", "green", "aqua", "blue") },
+      { title: tr("Black, white and all between"),
+        body: tr("<b>Contrast</b> goes up until the photo runs from nearly black to nearly white, and stays where it was if it does already. Take it back for fog or soft light."),
+        layer: "photo",
+        target: '[data-field="contrast"]',
+        sets: photoSets("contrast") },
+      { title: tr("Hold the edges in"),
+        body: tr("A slightly dark <b>Vignette</b> keeps the eye inside the frame, which matters more without colour to hold it."),
+        layer: "photo",
+        target: '[data-field="vignette"]',
+        sets: photoSets("vignette") },
+      { ...COMPARE_STEP,
+        body: tr("Hold <kbd>C</kbd> (or press and hold this button) to check against the original. What stood out by its colour should now stand out by its brightness.") },
+    ],
+  },
+  {
+    id: "dodge-burn",
+    name: tr("Dodge and burn, by brightness"),
+    desc: tr("Lifts the lights and deepens the darks for depth."),
+    steps: [
+      openingStep({ title: tr("Set for you, on two layers"),
+        body: tr("Darkroom printers held light back from some parts and gave others more. Here one layer selects the bright third of the photo and another the dark third, by brightness, so there is nothing to paint and no edge to see."),
+        target: ["#mask-list", "#mask-new"] }),
+      layerStep("brights", tr("Brights"), ["exposure"], { title: tr("Dodge: lift the lights"),
+        body: tr("<b>Exposure</b> up on the bright parts makes light look like it lands there. Stop before white things lose their detail.") }),
+      layerStep("darks", tr("Darks"), ["exposure"], { title: tr("Burn: deepen the darks"),
+        body: tr("<b>Exposure</b> down on the dark parts gives the photo weight. If hair or dark clothes turn into one black shape, bring it back up.") }),
+      layerStep("brights", tr("Brights"), ["temp"], { title: tr("Yours: warm light"),
+        body: tr("The guide leaves the colour alone. A little <b>Temperature</b> on the bright parts only looks like late sun, and the shadows stay cool.") }),
+      { ...COMPARE_STEP,
+        body: tr("Hold <kbd>C</kbd> (or press and hold this button) to check against the original. It should look deeper, not brighter or darker.") },
+    ],
+  },
+  {
+    id: "side-light",
+    name: tr("Sunlight from the side"),
+    desc: tr("Low, warm sun from the brighter side of the photo."),
+    steps: [
+      openingStep({ title: tr("Set for you, starting with where it comes from"),
+        body: tr("The guide puts the sun on the side that is the brighter one already, so the shadows in the photo agree with it. To move it, drag its <b>Radial</b> layer along the edge."),
+        target: ["#mask-list", "#mask-new"] }),
+      layerStep("sun", tr("Sun"), ["temp", "exposure"], { title: tr("Warm and bright"),
+        body: tr("<b>Temperature</b> is how low the sun is, and <b>Exposure</b> how strong. Sunlight that is warm but not bright looks like a stain, so move them together.") }),
+      layerStep("sun", tr("Sun"), ["dehaze"], { title: tr("Light in the air"),
+        body: tr("<b>Dehaze</b> below zero on the same layer lets the light hang in the air, as it does when you shoot towards the sun.") }),
+      layerStep("shade", tr("Far side"), ["exposure"], { title: tr("Let the far side fall off"),
+        body: tr("Light from one side leaves the other darker. A <b>Gradient</b> from the far edge does that, and makes the sun look stronger without raising it.") }),
+      { title: tr("A soft bloom"),
+        body: tr("A little <b>Glow</b> on the whole photo spreads the brightest parts."),
+        layer: "photo",
+        target: '[data-field="glow"]',
+        sets: photoSets("glow") },
+      { ...COMPARE_STEP,
+        body: tr("Hold <kbd>C</kbd> (or press and hold this button) to check against the original. If a shadow in the photo points towards the sun, move the sun to the other side.") },
+    ],
+  },
+  {
+    id: "dusk",
+    name: tr("Day to dusk"),
+    desc: tr("Turns daylight into blue evening, as films do."),
+    steps: [
+      openingStep({ title: tr("Set for you, starting with the light down"),
+        body: tr("Films shoot evenings by day and darken them. <b>Exposure</b> goes down until the photo is as dark as one taken after sunset. It works best without hard sun and shadows."),
+        layer: "photo",
+        target: '[data-field="exposure"]',
+        sets: photoSets("exposure") }),
+      { title: tr("Put the sky out"),
+        body: tr("A bright sky gives the day away, so <b>Highlights</b> come down further than the rest."),
+        layer: "photo",
+        target: '[data-field="highlights"]',
+        sets: photoSets("highlights") },
+      { title: tr("Blue, with less colour"),
+        body: tr("After sunset the light is blue and colours are hard to see: <b>Temperature</b> and <b>Saturation</b> down."),
+        layer: "photo",
+        target: ['[data-field="temp"]', '[data-field="saturation"]'],
+        sets: photoSets("temp", "saturation") },
+      layerStep("face", tr("Face"), ["exposure", "temp"], { title: tr("A lamp on the faces"),
+        body: tr("Where there are faces, a <b>Face</b> layer lights and warms them, as a street lamp or a window would. Keep it dimmer than you would by day.") }),
+      { title: tr("Darker corners"),
+        body: tr("A dark <b>Vignette</b> closes the evening in."),
+        layer: "photo",
+        target: '[data-field="vignette"]',
+        sets: photoSets("vignette") },
+      { ...COMPARE_STEP,
+        body: tr("Hold <kbd>C</kbd> (or press and hold this button) to check against the original. If it only looks underexposed, make it bluer before you make it brighter.") },
     ],
   },
 ];

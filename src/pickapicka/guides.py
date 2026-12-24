@@ -154,10 +154,12 @@ def _brighten(e: Edit, photo: Photo, on: np.ndarray, light: float, most: float) 
 # ----- layers -------------------------------------------------------------
 
 def _same(a: Edit, b: Edit) -> bool:
-    """Whether two layers select the same thing: one automatic group, or one object."""
+    """Whether two layers select the same thing: one automatic group, or one object. What a
+    drawn shape or a range of brightness is for is not in it: see `_shape`."""
     if (a["type"], a["invert"], a["parts"]) != (b["type"], b["invert"], b["parts"]):
         return False
-    return a.get("group") == b.get("group") if a["type"] == "auto" else a.get("box") == b.get("box")
+    key = {"auto": "group", "object": "box"}.get(a["type"])
+    return key is not None and a[key] == b[key]
 
 
 def _room(e: Edit) -> None:
@@ -435,7 +437,8 @@ def warm_subject(e: Edit, photo: Photo) -> Set:
     spot = _mask("radial", feather=80, cx=float(np.median(xs)) / w, cy=float(np.median(ys)) / h,
                  rx=float(np.clip((np.percentile(xs, 95) - np.percentile(xs, 5)) / w, 0.15, 0.6)),
                  ry=float(np.clip((np.percentile(ys, 95) - np.percentile(ys, 5)) / h, 0.15, 0.6)))
-    old = next((m for m in e["masks"] if m["type"] == "radial" and not m["parts"] and not m["invert"]), None)
+    old = next((m for m in e["masks"] if m["type"] == "radial" and not m["parts"] and not m["invert"]
+                and not _from_side(m)), None)
     adj = _layer(e, spot) if old is None else old["adj"]
     adj.update(exposure=0.25, contrast=8)
     return Set(e)
@@ -519,6 +522,186 @@ def landscape(e: Edit, photo: Photo) -> Set:
     return Set(_hold_light(reference, e, photo), ["dark"] if night else [])
 
 
+# ----- techniques ---------------------------------------------------------
+
+def _light(photo: Photo, e: Edit) -> np.ndarray:
+    return _lab(photo.render(e))[..., 0]
+
+
+def _shape(e: Edit, like: Edit, there: Callable[[Edit], bool]) -> Edit:
+    """The adjustments of the first layer that is one shape of the kind `there` asks for, or of
+    `like` added to the edit, which has to be one itself."""
+    assert there(like), like
+    old = next((m for m in e["masks"] if m["type"] == like["type"] and not m["parts"] and not m["invert"]
+                and there(m)), None)
+    if old is None:
+        return _layer(e, like)
+    old.update(enabled=True, amount=100)
+    return old["adj"]
+
+
+# As an orange filter on the lens has it: the hues of each colour, how far its CIELAB L* goes,
+# and the bands of the mixer that take it there.
+_FILTER = ((190.0, 260.0, -12.0, ("blue", "aqua"), -60), (60.0, 170.0, 5.0, ("green", "yellow"), 40),
+           (-20.0, 45.0, 6.0, ("orange", "red"), 40))
+_SPREAD, _HARDER = 72.0, 45        # L* from the darkest twentieth to the brightest, and Contrast at most
+
+
+def black_white(e: Edit, photo: Photo) -> Set:
+    """No colour, with what were different colours kept apart: blues go dark, greens and skin
+    light, each by an amount measured on it. Then contrast up to the range of a full print."""
+    before = photo.render(e)
+    hue, colour = _hues(before)
+    e["saturation"], e["vibrance"] = -100, 0
+    for low, high, by, bands, most in _FILTER:
+        on = ((hue - low) % 360 <= high - low) & (colour > 0.12)
+        if on.mean() < 0.02:
+            continue
+        mixer = copy.deepcopy(e["hsl"] or {})
+        was = float(np.median(_light(photo, {**e, "hsl": editing.normalize_hsl(
+            {**mixer, **{b: {**mixer.get(b, {}), "lum": 0} for b in bands}})})[on]))
+
+        def turned(v: float) -> bool:
+            e["hsl"] = editing.normalize_hsl({**mixer, **{b: {**mixer.get(b, {}), "lum": round(v)} for b in bands}})
+            return abs(float(np.median(_light(photo, e)[on])) - was) >= abs(by)
+
+        turned(_first(turned, 0, most, 2))
+    reference = copy.deepcopy(e)
+
+    def spread(v: float) -> bool:
+        dark, bright = np.percentile(_light(photo, {**e, "contrast": v}), [5, 95])
+        return bool(bright - dark >= _SPREAD)
+
+    e["contrast"] = _first(spread, max(0, e["contrast"]), _HARDER, 3)
+    e["vignette"] = min(e["vignette"], -12)
+    return Set(_hold_light(reference, e, photo))
+
+
+_PART = 0.30               # of the frame: how much of it is the brights, and the darks
+_DODGE, _BURN = 5.0, -4.0  # L* the two go up and down by
+
+
+def _brights(m: Edit) -> bool:
+    return bool(m["range_luma"]) and not m["range_color"] and m["range_luma"]["hi"] >= 100
+
+
+def _darks(m: Edit) -> bool:
+    return bool(m["range_luma"]) and not m["range_color"] and m["range_luma"]["lo"] <= 0
+
+
+def dodge_burn(e: Edit, photo: Photo) -> Set:
+    """Depth from light and shade: a layer on the bright third of the photo, lifted, and one on
+    the dark third, lowered, each found by its brightness and fading into the rest. The middle,
+    or the face, stays as bright as it was."""
+    reference = copy.deepcopy(e)
+
+    def band(lo: float, hi: float) -> Edit:
+        return _mask("range", range_luma={"lo": lo, "hi": hi, "feather_lo": 25 if lo else 0, "feather_hi": 0 if lo else 25})
+
+    def share(m: Edit) -> float:
+        return float(photo.covers(m).mean())
+
+    lo = _first(lambda v: share(band(v, 100)) >= _PART, 90, 20, 5)
+    hi = _first(lambda v: share(band(0, v)) >= _PART, 5, 60, 5)
+    for like, there, by, most in ((band(lo, 100), _brights, _DODGE, 0.8), (band(0, hi), _darks, _BURN, -0.8)):
+        adj = _shape(e, like, there)
+        adj["exposure"] = 0.0
+        on = photo.covers(like) > _MOST
+        if on.mean() < _ENOUGH:
+            continue
+        plain = photo.render(e)
+        was, room = float(_middle(plain, on)[0]), _burnt(plain) + _BURN_MORE / 2
+
+        def moved(stops: float) -> bool:
+            adj["exposure"] = stops
+            out = photo.render(e)
+            return abs(float(_middle(out, on)[0]) - was) >= abs(by) or _burnt(out) > room
+
+        adj["exposure"] = _first(moved, 0.0, most, 0.05)
+    return Set(_hold_light(reference, e, photo))
+
+
+_SUN = {"temp": 14.0, "exposure": 9.0}      # CIELAB b* and L* the lit side goes up by
+_RIM = 0.12                # of the frame: a light this near its side, or past it, comes from there
+
+
+def _from_side(m: Edit) -> bool:
+    return not _RIM < m["cx"] < 1 - _RIM
+
+
+def _far_side(m: Edit) -> bool:
+    return abs(m["y1"] - m["y2"]) < 0.02
+
+
+def side_light(e: Edit, photo: Photo) -> Set:
+    """Low sun from the side of the photo that is the brighter one already, so that the shadows
+    in it agree: warm, a little hazy, and with the other side falling off."""
+    light = _light(photo, e)
+    h, w = light.shape
+    third, upper = w // 3, light[: h * 2 // 3]
+    right = float(upper[:, -third:].mean()) > float(upper[:, :third].mean())
+    rows = cv2.GaussianBlur((upper[:, -third:] if right else upper[:, :third]).mean(axis=1)[:, None], (1, 0), h / 12)
+    side = 1.0 if right else 0.0
+    sun = _mask("radial", feather=85, cx=side, cy=round(min(float(np.argmax(rows)) / h, 0.45), 3), rx=0.95,
+                ry=round(0.95 * w / h, 3) if w < h else 1.0)
+    adj = _shape(e, sun, _from_side)
+    adj.update(temp=0, exposure=0.0, dehaze=-12)
+    on = photo.covers(sun) > _MOST
+    room = _burnt(photo.render(e)) + _BURN_MORE
+    for key, axis, most, step in (("temp", 2, 75, 1), ("exposure", 0, 1.0, 0.05)):
+        was = float(_middle(photo.render(e), on)[axis])
+
+        def there(v: float) -> bool:
+            adj[key] = v
+            out = photo.render(e)
+            return float(_middle(out, on)[axis]) >= was + _SUN[key] or (key == "exposure" and _burnt(out) > room)
+
+        adj[key] = _first(there, 0, most, step)
+    shade = _mask("linear", feather=100, x1=1.0 - side, y1=0.5, x2=0.5, y2=0.5)
+    _shape(e, shade, _far_side).update(exposure=-0.5)
+    e["glow"] = max(e["glow"], 10)
+    return Set(e)
+
+
+_DUSK, _DUSK_BLUE = 25.0, -10.0    # L* and b* of the middle of the frame at the end of the day
+_DUSK_SKY, _DUSK_FACE = 62.0, 38.0
+
+
+def dusk(e: Edit, photo: Photo) -> Set:
+    """Day for night, as films shoot it: the light down, the brightest parts further, the whole
+    of it blue, and a lamp's light on the faces."""
+    e["exposure"], e["highlights"] = max(0.0, e["exposure"]), max(0, e["highlights"])    # so that twice is no darker
+    everywhere = np.ones(_light(photo, e).shape, bool)
+    own = float(_middle(photo.render({**e, "vignette": 0}), everywhere)[0])
+    if own <= _DUSK + 5 and not photo.daylight:
+        raise NotHere("this photo is dark already")
+    aim = min(_DUSK, own * 0.7)        # hard sun leaves a photo's middle dark by day too
+
+    def down(key: str, ok: Callable[[np.ndarray], bool], most: float, step: float) -> None:
+        def there(v: float) -> bool:
+            return ok(photo.render({**e, key: v}))
+        e[key] = _first(there, e[key], most, step)
+
+    down("exposure", lambda out: float(_middle(out, everywhere)[0]) <= aim, -3.0, 0.05)
+    if e["highlights"] > -80:
+        down("highlights", lambda out: float(np.percentile(_lab(out)[..., 0], 97)) <= _DUSK_SKY, -80, 5)
+    if e["temp"] > -60:
+        down("temp", lambda out: float(_middle(out, everywhere)[2]) <= _DUSK_BLUE, -60, 1)
+    e["saturation"] = min(e["saturation"], -15)
+    e["vignette"] = min(e["vignette"], -18)
+    face = _face(photo)
+    if face is not None:
+        adj = _layer(e, auto_layer("face"))
+        adj.update(exposure=0.0, temp=25)
+
+        def lit(stops: float) -> bool:
+            adj["exposure"] = stops
+            return float(_middle(photo.render(e), face)[0]) >= _DUSK_FACE
+
+        adj["exposure"] = _first(lit, 0.0, 1.5, 0.05)
+    return Set(e)
+
+
 GUIDES: dict[str, Callable[[Edit, Photo], Set]] = {
     "fair-skin": fair_skin,
     "natural-portrait": natural_portrait,
@@ -528,6 +711,10 @@ GUIDES: dict[str, Callable[[Edit, Photo], Set]] = {
     "film-look": film_look,
     "teal-orange": teal_orange,
     "opposite-colours": opposite_colours,
+    "black-white": black_white,
+    "dodge-burn": dodge_burn,
+    "side-light": side_light,
+    "dusk": dusk,
 }
 
 
