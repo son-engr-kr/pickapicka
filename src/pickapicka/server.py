@@ -1809,6 +1809,14 @@ class AppContext:
             rel_path, PhotoArrays.WHOLE if whole else PhotoArrays.BASE,
             lambda: self._decode_scaled(rel_path, None, whole=whole))
 
+    def blemishes(self, rel_path: str, edit: dict[str, Any] | None) -> list[dict[str, Any]]:
+        """Spot heals for the blemishes on every face, looked for on the plain 8-bit
+        photo at full size, which for a RAW is the light up to white."""
+        faces = self.faces_for(rel_path, edit)
+        if not faces:
+            return []
+        return portrait_mod.find_blemishes(srgb_mod.to_u8(self.get_corrected_full(rel_path, edit)), faces)
+
     def full_layers(self, rel_path: str, edit: dict[str, Any] | None) -> list[tuple[np.ndarray, float]]:
         """The corrected full-resolution frames an edit is rendered from and how
         much of each, for `srgb.mix`. Left unmixed so that a 1:1 window can mix
@@ -4822,9 +4830,8 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
         _require_loaded()
         if ctx.photo_index.get(payload.rel_path) is None:
             raise HTTPException(status_code=404, detail="photo not found")
-        faces = ctx.faces_for(payload.rel_path, payload.edit)
-        full = ctx.get_corrected_full(payload.rel_path, payload.edit)
-        return {"ops": portrait_mod.find_blemishes(full, faces), "faces": len(faces)}
+        return {"ops": ctx.blemishes(payload.rel_path, payload.edit),
+                "faces": len(ctx.faces_for(payload.rel_path, payload.edit))}
 
     def _for_eyes(payload: EyesPayload) -> None:
         _require_loaded()
