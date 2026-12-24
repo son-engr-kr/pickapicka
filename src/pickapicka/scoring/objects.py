@@ -219,12 +219,18 @@ def detect(img_path: str, classes: Iterable[str] | None = None,
     """
     img = imfile.imread(img_path)
     assert img is not None, f"failed to read {img_path}"
+    return detect_in(img, classes, conf), img.shape[1], img.shape[0]
+
+
+def detect_in(img: np.ndarray, classes: Iterable[str] | None = None,
+              conf: float = _CONF_DEFAULT) -> list[dict[str, Any]]:
+    """`detect`'s objects, in a picture that is loaded already, as BGR."""
     h, w = img.shape[:2]
     keep = None
     if classes is not None:
         keep = {COCO_CLASSES.index(c) for c in classes if c in COCO_CLASSES}
         if not keep:
-            return [], w, h
+            return []
 
     blob, ratio = _preprocess(img)
     session = _get_session()
@@ -243,4 +249,4 @@ def detect(img_path: str, classes: Iterable[str] | None = None,
             "score": round(score, 4),
             "bbox_xywh": [x0, y0, x1 - x0, y1 - y0],
         })
-    return objects, w, h
+    return objects

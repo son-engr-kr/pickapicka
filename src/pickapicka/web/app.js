@@ -15808,35 +15808,40 @@ function bindTour() {
 
 // ---------- step-by-step editing guides ----------
 // Non-modal walk-throughs of retouching and grading recipes. Unlike TOURS, a
-// guide never dims the photo, blocks clicks or captures the keyboard, and it
-// never writes slider values for the user: judgement steps describe what to
-// look for while the user drags the highlighted control themselves. Setup
-// steps offer a "Do it" button that calls the editor's own layer actions, or
-// sets a hue that is worked out rather than judged (gradeStep). The exception is
-// a guide with `auto`: what it sets can be measured on the photo, so Start sets
-// all of it (its first step's action) and the steps are for changing it.
-function isAutoMaskActive(group) {
-  const m = activeMask();
-  return !!(m && m.type === "auto" && m.group === group);
+// guide never dims the photo, blocks clicks or captures the keyboard. Start sets
+// every slider the guide is about for the photo that is open, measured on it by
+// the server (guides.py), as one change; the steps then go through them, with
+// what each was set to, for the user to change while the highlighted control is
+// under their hand. A guide also works by hand from a photo it could not measure:
+// a step about a layer or a hue has a "Do it" button that makes or sets one.
+
+// What a step's layer has to be, by role: one automatic group, a hand-placed
+// shape, or the photo's subject and what is round it, which are an automatic
+// group for people and an object, or all but it, for a car or a dog.
+function isGuideLayer(m, role) {
+  if (!m || !m.type || (m.parts && m.parts.length)) return false;
+  if (role === "linear" || role === "radial") return m.type === role && !m.invert;
+  if (m.type === "object") return (role === "subject" && !m.invert) || (role === "background" && m.invert);
+  return m.type === "auto" && m.group === role && !m.invert;
 }
 
-function isMaskKindActive(kind) {
-  const m = activeMask();
-  return !!(m && m.type === kind);
+function isGuideLayerActive(role) { return isGuideLayer(activeMask(), role); }
+
+function findGuideLayer(edit, role) {
+  return ((edit && edit.masks) || []).findIndex((m) => isGuideLayer(m, role));
 }
 
-function findAutoMaskIndex(group) {
-  const masks = (editSession.edit && editSession.edit.masks) || [];
-  return masks.findIndex((m) => m.type === "auto" && m.group === group && !(m.parts && m.parts.length));
+function selectExistingGuideLayer(role) {
+  const idx = findGuideLayer(editSession.edit, role);
+  if (idx < 0 || isGuideLayerActive(role)) return;
+  selectMask(idx);
+  // An object's layer comes with its tool in hand and its mask in red. A step is
+  // about how the photo looks, so both are put away.
+  if (activeMask().type === "object") { setEditTool(null); returnTint(); }
 }
 
-function selectExistingAutoMask(group) {
-  const idx = findAutoMaskIndex(group);
-  if (idx >= 0 && editSession.activeMask !== idx) selectMask(idx);
-}
-
-async function guideAddAutoMask(group) {
-  const idx = findAutoMaskIndex(group);
+async function guideAddLayer(role) {
+  const idx = findGuideLayer(editSession.edit, role);
   if (idx >= 0) {
     const m = editSession.edit.masks[idx];
     if (!m.enabled) {
@@ -15847,94 +15852,195 @@ async function guideAddAutoMask(group) {
     return;
   }
   selectMask(-1, { silent: true });
-  await addShape("auto", "add", group);
+  if (role === "linear" || role === "radial") await addShape(role, "add");
+  else await addShape("auto", "add", role);
   const created = activeMask();
   if (created && !created.type) deleteMask(editSession.activeMask);
 }
 
-async function guideAddRadialMask() {
-  const masks = (editSession.edit && editSession.edit.masks) || [];
-  const idx = masks.findIndex((m) => m.type === "radial" && !(m.parts && m.parts.length));
-  if (idx >= 0) {
-    selectMask(idx);
-    return;
-  }
-  selectMask(-1, { silent: true });
-  await addShape("radial", "add");
-}
-
-// Fair skin's sliders, worked out by the server from the faces in this photo: one
+// The running guide's sliders, worked out by the server from this photo: one
 // change, so that one undo takes it all back.
-async function guideFairSkin() {
-  const rel = editSession.relPath;
+async function guideSet() {
+  const rel = editSession.relPath, id = guideState.guide.id;
+  const problem = (text) => { guideState.auto = { rel, id, problem: text }; };
   guideState.auto = null;
-  if (!(await ensureSegmentModel())) return;
+  if (!(await ensureSegmentModel())) { problem(tr("Not set: the model could not be downloaded.")); return; }
   const before = JSON.stringify(editSession.edit);
-  const res = await fetch("/api/edit/fair-skin", {
+  const res = await fetch("/api/edit/guide", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ rel_path: rel, edit: editSession.edit }),
+    body: JSON.stringify({ guide: id, rel_path: rel, edit: editSession.edit }),
   });
   const got = await res.json();
   if (editSession.relPath !== rel) return;     // another photo is open by now
-  if (!res.ok) {
-    guideState.auto = { rel, problem: tr`Not set: ${trs(got.detail)}. The steps still work by hand.` };
+  if (got.model) {
+    if (await needModel(got.model)) return guideSet();
+    problem(tr("Not set: this photo needs that download. The steps still work by hand."));
     return;
   }
+  if (!res.ok) { problem(tr`Not set: ${trs(got.detail)}. The steps still work by hand.`); return; }
   if (JSON.stringify(editSession.edit) !== before) {
-    guideState.auto = { rel, problem: tr("Not set: the edit changed while the face was measured. Press it again.") };
+    problem(tr("Not set: the edit changed while the photo was measured. Press it again."));
     return;
   }
   editSession.edit = got.edit;
-  guideState.auto = { rel, before, coloured: got.coloured };
+  for (const { layer, layerName } of guideState.steps.filter((st) => st.layerName)) {
+    const m = got.edit.masks[findGuideLayer(got.edit, layer)];
+    if (m && !m.name) m.name = layerName;
+  }
+  guideState.auto = { rel, id, before, after: JSON.stringify(got.edit), notes: got.notes };
   selectMask(-1, { silent: true });
   refreshEditUi();
 }
 
-// Whether what guideFairSkin set is still there: an undo of it brings the button back.
-function guideAutoSet() {
+// What guideSet did to the photo that is open, or null: also once an undo has
+// taken it back, which brings the button back with it.
+function guideWasSet() {
   const a = guideState.auto;
-  return !!(a && a.before && a.rel === editSession.relPath && JSON.stringify(editSession.edit) !== a.before);
+  return a && a.after && a.rel === editSession.relPath && guideState.guide && a.id === guideState.guide.id
+    && JSON.stringify(editSession.edit) !== a.before ? a : null;
 }
 
-function maskAction(group, label) {
-  return {
-    note: tr`Adds and selects a ${label} layer`,
-    doneNote: tr`${label} layer selected`,
-    done: () => isAutoMaskActive(group),
-    run: () => guideAddAutoMask(group),
-  };
-}
+const GUIDE_NOTES = {
+  coloured: tr("Set, but this light is strongly coloured, so the skin keeps some of its cast. Undo takes it all back."),
+  backlit: tr("Set. The light is behind them, so there is a little Glow too. Undo takes it all back."),
+  dark: tr("Set, and left dark, since it was dark there. Undo takes it all back."),
+};
 
-// A judgement step that acts on one automatic layer. Until that layer is the
-// selected one it points at the layer list and offers Do it, rather than at its
-// slider: a setup step skipped with Next would otherwise leave the slider on the
-// whole photo, or on the layer an earlier step made, and "cool the background"
-// would undo "warm the subject". The slider targets are kept as `slider` so the
-// startup check can confirm they exist whichever branch is showing. `fields` are
-// the sliders the step is about, more than one where they only work together.
-function layerStep(group, label, fields, step) {
-  const sliders = fields.map((f) => `[data-field="${f}"]`);
+// The first step of every guide: the button that sets it all, and a list of what
+// that came to. Start presses it.
+function openingStep(step) {
   return {
     ...step,
-    layer: group,
-    slider: sliders,
-    target: () => (isAutoMaskActive(group) ? sliders : ["#mask-list", "#mask-new"]),
-    watchFields: fields,
+    body: `${tr("Start measures this photo and sets every slider in this guide for it. Go through the steps to change what you want different.")}<br><br>${step.body}`,
+    opening: true,
     action: {
-      note: tr`No ${label} layer is selected yet. Do it adds one, or selects the one there is.`,
-      doneNote: tr`${label} layer selected`,
-      done: () => isAutoMaskActive(group),
-      run: () => guideAddAutoMask(group),
+      label: () => tr("Set automatically"),
+      note: () => {
+        const a = guideState.auto;
+        return guideState.busy ? tr("Measuring the photo\u2026")
+          : (a && a.rel === editSession.relPath && a.id === guideState.guide.id && a.problem)
+            || tr("Measures this photo and sets the sliders.");
+      },
+      doneNote: () => GUIDE_NOTES[guideWasSet().notes[0]] || tr("Set for this photo. Undo takes it all back."),
+      done: () => !!guideWasSet(),
+      run: guideSet,
     },
   };
 }
 
-// A step on one zone of Colour grading. Its hue is arithmetic, and shows nothing
-// until Strength is up, so a button may set it (`hue` works it out, or is left
-// out where the choice is the user's); the Strength, which is the judgement, stays
-// with them. While another zone is picked the step points at the zone buttons, for
-// the reason layerStep points at the layers.
+// ----- what was set, in words -----
+// A step's `sets` reads what it is about off an edit, as [name, value, digits,
+// whose] rows, or with "" for digits a [name, anything] that has no number to show.
+// The line under the step is the rows that setting the guide changed.
+function photoSets(...keys) {
+  return (e) => keys.map((k) => {
+    const f = EDIT_FIELDS.find((x) => x.k === k);
+    return [f.label, e[k], f];
+  });
+}
+
+function layerSets(role, label, keys) {
+  return (e) => {
+    const m = e.masks[findGuideLayer(e, role)];
+    return keys.map((k) => {
+      const f = EDIT_FIELDS.find((x) => x.k === k);
+      return [f.label, m ? m.adj[k] : EDIT_NEUTRAL[k], f, label];
+    });
+  };
+}
+
+function portraitSets(...keys) {
+  return (e) => keys.map((k) => [$(`#portrait-${k}`).closest(".look-row").querySelector(".look-name").textContent,
+                                 (e.portrait || {})[k] || 0, { min: 0 }]);
+}
+
+function filmSets(...keys) {
+  return (e) => keys.map((k) => [FILM_FIELDS.find((x) => x.k === k).label, (e.film || {})[k] || 0, { min: 0 }]);
+}
+
+function gradeSets(zone) {
+  const name = GRADE_ZONES.find((z) => z.k === zone).label;
+  return (e) => {
+    const v = (e.grading || {})[zone] || {};
+    return [[tr("Hue"), v.sat ? v.hue : null, { min: 0, unit: "\u00b0" }, name], [tr("Strength"), v.sat || 0, { min: 0 }, name]];
+  };
+}
+
+function curveSets(...channels) {
+  return (e) => channels.map((k) => [tr`${CURVE_CHANNELS.find((c) => c.k === k).label} curve`, JSON.stringify(e[k]), null]);
+}
+
+function bandSets(...bands) {
+  return (e) => bands.map((k) => [HSL_BANDS.find((b) => b.k === k).label, canonHsl({ [k]: (e.hsl || {})[k] }), null]);
+}
+
+function spotSets() {
+  return (e) => [[tr("Spots"), ((e.healing || {}).ops || []).length, { min: 0 }]];
+}
+
+function guideSetRows(step) {
+  const a = guideWasSet();
+  if (!step.sets || !a) return [];
+  const was = step.sets(JSON.parse(a.before)), now = step.sets(JSON.parse(a.after));
+  return now.filter((row, k) => row[1] !== was[k][1]);
+}
+
+function guideRowText([name, value, field]) {
+  if (!field) return escapeHtml(name);
+  const text = Math.abs(value).toFixed(field.fmt || 0) + (field.unit || "");
+  return `${escapeHtml(name)} <b>${value < 0 ? "\u2212" : field.min < 0 && value > 0 ? "+" : ""}${text}</b>`;
+}
+
+function renderGuideSet(step) {
+  const el = $("#guide-set");
+  el.classList.toggle("hidden", !guideWasSet() || !(step.sets || step.opening));
+  if (el.classList.contains("hidden")) return;
+  if (!step.opening) {
+    const rows = guideSetRows(step);
+    el.innerHTML = rows.length ? tr`Set for this photo: ${rows.map(guideRowText).join(", ")}`
+      : tr("Nothing was needed here on this photo.");
+    return;
+  }
+  const by = new Map();        // whose sliders, "" for the whole photo's, in the order of the steps
+  for (const row of guideState.guide.steps.flatMap(guideSetRows)) {
+    const whose = row[3] || "";
+    by.set(whose, [...(by.get(whose) || []), guideRowText(row)]);
+  }
+  el.innerHTML = [...by].map(([whose, rows]) =>
+    `<p>${whose ? `${escapeHtml(whose)}: ` : ""}${rows.join(", ")}</p>`).join("");
+}
+
+// A step that acts on one layer. Until that layer is the selected one it points
+// at the layer list and offers Do it, rather than at its slider: the slider would
+// otherwise be the whole photo's, or an earlier step's layer's, and "cool the
+// background" would undo "warm the subject". The slider targets are kept as
+// `slider` so the startup check can confirm they exist whichever branch is
+// showing. `fields` are the sliders the step is about, more than one where they
+// only work together.
+function layerStep(role, label, fields, step) {
+  const sliders = fields.map((f) => `[data-field="${f}"]`);
+  return {
+    ...step,
+    layer: role,
+    layerName: label,
+    slider: sliders,
+    target: () => (isGuideLayerActive(role) ? sliders : ["#mask-list", "#mask-new"]),
+    watchFields: fields,
+    sets: layerSets(role, label, fields),
+    action: {
+      note: tr`No ${label} layer is selected yet. Do it adds one, or selects the one there is.`,
+      doneNote: tr`${label} layer selected`,
+      done: () => isGuideLayerActive(role),
+      run: () => guideAddLayer(role),
+    },
+  };
+}
+
+// A step on one zone of Colour grading. `hue` works its hue out, for the button
+// that sets it (nothing shows until Strength is up), or is left out where the
+// choice is the user's. While another zone is picked the step points at the zone
+// buttons, for the reason layerStep points at the layers.
 function gradeStep(zone, hue, step) {
   const rows = ['[data-grade-row="hue"]', '[data-grade-row="sat"]'];
   const at = zone === "midtones" ? [".grade-tool", ...rows] : rows;   // its choices are by the wheel
@@ -15942,6 +16048,7 @@ function gradeStep(zone, hue, step) {
     ...step,
     layer: "photo",
     zone,
+    sets: gradeSets(zone),
     slider: at,
     target: () => (gradeState.zone === zone ? at : "#grade-zones"),
     ...(hue && { action: {
@@ -15960,6 +16067,12 @@ function gradeStep(zone, hue, step) {
   };
 }
 
+// The hue guideSet gave a zone on this photo, else the one the lecture names.
+function guideHue(zone, lecture) {
+  const a = guideWasSet(), v = a && (JSON.parse(a.after).grading || {})[zone];
+  return v && v.sat ? r1(v.hue) : lecture;
+}
+
 function portraitRows(...keys) {
   return () => keys.map((k) => {
     const el = $(`#portrait-${k}`);
@@ -15968,6 +16081,24 @@ function portraitRows(...keys) {
   });
 }
 
+const COMPARE_STEP = { title: tr("Compare with the original"), target: "#edit-compare" };
+
+// Two steps of the colour guides, whose hues can reach a face.
+const PEOPLE_STEP = {
+  title: tr("If there are people"),
+  body: tr("Skin lies in the midtones, at around 30\u00b0, so a green or blue there shows on faces first. Raise <b>Skin tone</b> to hold faces and hands near their own colour whatever the grade does."),
+  layer: "photo",
+  target: portraitRows("skin_tone"),
+  sets: portraitSets("skin_tone"),
+};
+const SMOOTH_STEP = {
+  title: tr("Smooth, lightly"),
+  body: tr("<b>Smooth skin</b> should fade the blotches and leave the pores."),
+  target: portraitRows("smooth"),
+  sets: portraitSets("smooth"),
+};
+
+// What each one sets, and from what, is in guides.py under the same id.
 const GUIDES = [
   // Cooling skin on a layer is a video's (youtu.be/b8b7b5mhQTM), which shows it on
   // a photo taken outdoors and bright. On a dim one under lamps it leaves skin darker
@@ -15976,36 +16107,149 @@ const GUIDES = [
   {
     id: "fair-skin",
     name: tr("Fair skin (bright and clear)"),
-    desc: tr("Set for this photo's faces, then yours to adjust."),
-    auto: true,
+    desc: tr("Lights the faces, then clears yellow and red from the skin."),
     steps: [
-      { title: tr("Set for you, starting with the light"),
-        body: tr("The face is measured and every slider in this guide set for it. The steps go through them, to change what you want different.<br><br><b>Exposure</b> comes first, on the whole photo: fair skin is bright skin, and a pale face in a dark room looks ghostly. Lower it if something bright behind them burns out."),
+      openingStep({ title: tr("Set for you, starting with the light"),
+        body: tr("<b>Exposure</b> comes first, on the whole photo: fair skin is bright skin, and a pale face in a dark room looks ghostly. Lower it if something bright behind them burns out."),
         layer: "photo",
         target: '[data-field="exposure"]',
-        action: {
-          label: () => tr("Set automatically"),
-          note: () => (guideState.busy ? tr("Measuring the face\u2026")
-            : (guideState.auto && guideState.auto.rel === editSession.relPath && guideState.auto.problem)
-              || tr("Measures the faces in this photo and sets the sliders.")),
-          doneNote: () => (guideState.auto.coloured
-            ? tr("Set, but this light is strongly coloured, so the skin keeps some of its cast. Undo takes it all back.")
-            : tr("Set for this photo. Undo takes it all back.")),
-          done: guideAutoSet,
-          run: guideFairSkin,
-        } },
+        sets: photoSets("exposure") }),
       layerStep("skin", tr("Skin"), ["exposure"], { title: tr("How fair"),
         body: tr("This is the one to play with. <b>Exposure</b> on the Skin layer makes the face fairer, or less so. If it starts to look cut out of the photo, take some back here and brighten the whole photo instead.") }),
       layerStep("skin", tr("Skin"), ["temp", "tint"], { title: tr("Yellow and pink"),
         body: tr("<b>Temperature</b> down takes yellow out, and <b>Tint</b> up takes out the green that leaves behind, so move them together.<ul><li><b>Looks green or ill</b>: more Tint.</li><li><b>Looks grey</b>: Temperature back up.</li><li><b>Too pink</b>: less Tint.</li></ul>") }),
       layerStep("skin", tr("Skin"), ["contrast", "saturation"], { title: tr("Softness"),
         body: tr("Lower <b>Contrast</b> softens the shadows on the face. <b>Saturation</b> down takes out what orange is left, but too little is what makes a face look lifeless.") }),
-      { title: tr("Smooth, lightly"),
-        body: tr("<b>Smooth skin</b> should fade the blotches and leave the pores."),
-        target: portraitRows("smooth") },
-      { title: tr("Compare with the original"),
-        body: tr("Hold <kbd>C</kbd> (or press and hold this button) to check against the original. The skin should look better lit, not painted: the lips still red, the hair still black."),
-        target: "#edit-compare" },
+      SMOOTH_STEP,
+      { ...COMPARE_STEP,
+        body: tr("Hold <kbd>C</kbd> (or press and hold this button) to check against the original. The skin should look better lit, not painted: the lips still red, the hair still black.") },
+    ],
+  },
+  {
+    id: "natural-portrait",
+    name: tr("Natural portrait"),
+    desc: tr("Lights the face, heals blemishes and retouches lightly."),
+    steps: [
+      openingStep({ title: tr("Set for you, starting with the light"),
+        body: tr("<b>Exposure</b> comes first, on the whole photo: as much as the face needs, and no more than the brightest parts can take."),
+        layer: "photo",
+        target: '[data-field="exposure"]',
+        sets: photoSets("exposure") }),
+      layerStep("face", tr("Face"), ["exposure"], { title: tr("Lift the face"),
+        body: tr("Where the rest of the photo is bright already, <b>Exposure</b> on a Face layer goes the rest of the way. Keep it believable for the light behind them.") }),
+      { title: tr("Remove blemishes"),
+        body: tr("The spots found on the face are healed. <b>Heal &amp; red eye</b> above lists them, to take any back, and its <b>Spot</b> clears what is left."),
+        target: ".portrait-blemish-row",
+        sets: spotSets() },
+      SMOOTH_STEP,
+      { title: tr("Soften smile lines, keep the person"),
+        body: tr("Raise <b>Wrinkles</b> lightly to soften smile lines and creases. Do not erase them, or the face looks like a different person."),
+        target: portraitRows("wrinkles"),
+        sets: portraitSets("wrinkles") },
+      { title: tr("Soften neck lines"),
+        body: tr("Bring up <b>Neck lines</b> slightly so the neck matches the face while keeping the natural jaw shadow."),
+        target: portraitRows("neck"),
+        sets: portraitSets("neck") },
+      { title: tr("Eyes and teeth, sparingly"),
+        body: tr("<b>Whiten eyes</b> clears redness and <b>Whiten teeth</b> takes the yellow out. Very white ones look wrong immediately."),
+        target: portraitRows("teeth", "eyes"),
+        sets: portraitSets("teeth", "eyes") },
+      { title: tr("Soft highlight bloom"),
+        body: tr("With the light behind them, a little <b>Glow</b> on the whole photo makes the bright parts bloom softly."),
+        layer: "photo",
+        target: '[data-field="glow"]',
+        sets: photoSets("glow") },
+      { title: tr("Yours: under the eyes"),
+        body: tr("The guide leaves <b>Dark circles</b> alone. It lifts the shadow under the eyes, and with it the aegyo-sal shading many women draw on deliberately. Raise it only where there is none."),
+        target: portraitRows("dark_circles") },
+      { title: tr("Yours: the face's shape"),
+        body: tr("The guide leaves <b>Face shape</b> alone too. Go in small amounts, and hold <kbd>C</kbd> to compare with the original so the face keeps its character."),
+        target: portraitRows(...FACE_SHAPE_KEYS) },
+    ],
+  },
+  {
+    id: "stand-out",
+    name: tr("Make the subject stand out"),
+    desc: tr("Lights a person, car or animal, and quietens the rest."),
+    steps: [
+      openingStep({ title: tr("Set for you, starting with the subject"),
+        body: tr("The largest person, animal or vehicle in the photo is taken for the subject and selected on a layer of its own, and everything else on another."),
+        target: ["#mask-list", "#mask-new"] }),
+      layerStep("subject", tr("Subject"), ["exposure"], { title: tr("Light on the subject"),
+        body: tr("<b>Exposure</b> on the subject's own layer. Stop before it looks cut out and pasted in.") }),
+      layerStep("subject", tr("Subject"), ["contrast", "vibrance", "clarity"], { title: tr("Bring out the detail"),
+        body: tr("<b>Contrast</b>, <b>Vibrance</b> and <b>Clarity</b> bring out paint, metal and fur. On people they are left alone, because they roughen skin.") }),
+      layerStep("background", tr("Background"), ["exposure", "saturation"], { title: tr("Quieten the rest"),
+        body: tr("Lower <b>Exposure</b> and <b>Saturation</b> until the eye goes to the subject first. At \u2212100 Saturation, the subject is the only colour in the photo.") }),
+      layerStep("background", tr("Background"), ["blur"], { title: tr("Soften the rest"),
+        body: tr("A little <b>Defocus</b> looks like a wider aperture. With too much, the outline of the subject gives it away.") }),
+      layerStep("linear", tr("Ground"), ["exposure", "contrast"], { title: tr("Darken the ground"),
+        body: tr("Where there is ground in front of the subject, a <b>Gradient</b> darkens it from the bottom edge up. Drag its line on the photo to where the dark should end.") }),
+      { ...COMPARE_STEP,
+        body: tr("Hold <kbd>C</kbd> (or press and hold this button) to check against the original. If you notice the dark before you notice the subject, bring the background's Exposure back up.") },
+    ],
+  },
+  {
+    id: "warm-subject",
+    name: tr("Warm subject, cool surroundings"),
+    desc: tr("Warms the subject and cools everything round it."),
+    steps: [
+      openingStep({ title: tr("Set for you, starting with the subject"),
+        body: tr("The largest person, animal or vehicle in the photo is taken for the subject and selected on a layer of its own, and everything else on another."),
+        target: ["#mask-list", "#mask-new"] }),
+      layerStep("subject", tr("Subject"), ["temp"], { title: tr("Warm the subject"),
+        body: tr("Raise <b>Temperature</b> on the Subject layer until the subject feels warm and lit.") }),
+      layerStep("background", tr("Background"), ["temp"], { title: tr("Cool the surroundings"),
+        body: tr("Lower <b>Temperature</b> on the Background layer so the cool surroundings set off the warm subject.") }),
+      { title: tr("Dreamy haze"),
+        body: tr("Back on the whole photo, lower <b>Dehaze</b> below zero for a soft, dreamy atmosphere."),
+        layer: "photo",
+        target: '[data-field="dehaze"]',
+        sets: photoSets("dehaze") },
+      layerStep("radial", tr("Soft light"), ["exposure", "contrast"], { title: tr("A soft light on them"),
+        body: tr("A <b>Radial</b> layer over the face, or over the subject, with a touch of <b>Exposure</b> and <b>Contrast</b> to draw the eye. Drag it on the photo to move the light.") }),
+    ],
+  },
+  {
+    id: "landscape-eye",
+    name: tr("Landscape that leads the eye"),
+    desc: tr("Balances the light, then shapes depth with curves."),
+    steps: [
+      openingStep({ title: tr("Set for you, then decide what comes first"),
+        body: tr("The rest is judgement. Look at the frame and decide what should be seen <b>first</b>, <b>second</b> and <b>third</b>. Every change you make from here serves that order."),
+        target: null }),
+      { title: tr("Yours: white balance"),
+        body: tr("The mood is your choice, so the guide leaves it alone. Set <b>Temperature</b> and <b>Tint</b> before the rest, so every brightness choice is judged in the final colour."),
+        layer: "photo",
+        target: ['[data-field="temp"]', '[data-field="tint"]'] },
+      { title: tr("Exposure"),
+        body: tr("<b>Exposure</b> brings the middle of the frame up to where a finished photo has it, and leaves a night alone. Lower it a little if the brightest thing, such as light on water, should stand out more."),
+        layer: "photo",
+        target: '[data-field="exposure"]',
+        sets: photoSets("exposure") },
+      { title: tr("Recover dynamic range"),
+        body: tr("Use <b>Highlights</b> and <b>Shadows</b> to bring back bright sky or water detail and open dark areas without flattening the scene."),
+        layer: "photo",
+        target: ['[data-field="highlights"]', '[data-field="shadows"]'],
+        sets: photoSets("highlights", "shadows") },
+      { title: tr("Shape contrast on the curve"),
+        body: tr("The <b>RGB</b> curve is steepest across the tones most of this photo is made of. Move the steep part to the tones that separate your main subjects."),
+        layer: "photo",
+        channel: "curve",
+        target: ".edit-curve-wrap",
+        sets: curveSets("curve") },
+      { title: tr("Tint with R, G and B curves"),
+        body: tr("The <b>B</b> curve puts a little blue in the darkest tones and takes some out of the brightest. For another mood use the <b>R</b>, <b>G</b> and <b>B</b> curves rather than the Colour mixer, which bands skies and water more easily."),
+        layer: "photo",
+        channel: "curve_b",
+        channels: ["curve_r", "curve_g", "curve_b"],
+        target: ["#curve-channels", ".edit-curve-wrap"],
+        sets: curveSets("curve_r", "curve_g", "curve_b") },
+      { title: tr("A little more colour"),
+        body: tr("<b>Vibrance</b> lifts the quiet colours and leaves the loud ones as they are."),
+        layer: "photo",
+        target: '[data-field="vibrance"]',
+        sets: photoSets("vibrance") },
     ],
   },
   {
@@ -16013,57 +16257,63 @@ const GUIDES = [
     name: tr("Film look"),
     desc: tr("Faded curve, green shadows, film hues and grain."),
     steps: [
-      { title: tr("Pull and lift the shadows"),
-        body: tr("On the <b>RGB</b> curve, pull the lower-left shadows down for a vintage feel, then lift the black corner back up slightly so dark detail is not lost. Zoom in (<kbd>F</kbd>) to check."),
+      openingStep({ title: tr("Set for you, starting with the fade"),
+        body: tr("On the <b>RGB</b> curve the black corner is lifted, the shadows just above it are pulled down and white stops short of the top, as on a print. The photo stays as bright as it was."),
         layer: "photo",
         channel: "curve",
-        target: ".edit-curve-wrap" },
+        target: ".edit-curve-wrap",
+        sets: curveSets("curve") }),
       { title: tr("Add green to the shadows"),
         body: tr("On the <b>G</b> channel curve, lift the shadow end slightly while keeping midtones and highlights near the diagonal, so only the shadows take on a film green."),
         layer: "photo",
         channel: "curve_g",
-        target: ".edit-curve-wrap" },
+        target: ".edit-curve-wrap",
+        sets: curveSets("curve_g") },
       { title: tr("Shift yellows and greens"),
         body: tr("Yellows and greens are the key film colours. Shift their <b>Hue</b> and <b>Saturation</b> in the <b>Colour mixer</b> to mute digital greens and warm the yellows."),
         layer: "photo",
         band: "yellow",
-        target: ["#hsl-bands", "#hsl-fields"] },
+        target: ["#hsl-bands", "#hsl-fields"],
+        sets: bandSets("yellow", "green") },
       { title: tr("Vibrance up, Saturation down"),
         body: tr("Raise <b>Vibrance</b> and lower overall <b>Saturation</b> a little so subtle tones stay rich while loud colours calm down."),
         layer: "photo",
-        target: ['[data-field="vibrance"]', '[data-field="saturation"]'] },
+        target: ['[data-field="vibrance"]', '[data-field="saturation"]'],
+        sets: photoSets("vibrance", "saturation") },
       { title: tr("Soften Texture"),
         body: tr("Lower <b>Texture</b> slightly to take the sharp digital edge off fine detail."),
         layer: "photo",
-        target: '[data-field="texture"]' },
-      { title: tr("Add film grain"),
-        body: tr("Turn on <b>Emulate film</b> or pick a datasheet stock, then set <b>Grain</b> to taste. Optionally add <b>Halation</b> for warm glow around bright lights."),
+        target: '[data-field="texture"]',
+        sets: photoSets("texture") },
+      { title: tr("Grain and halation"),
+        body: tr("With <b>Emulate film</b> on, set <b>Grain</b> to taste. <b>Halation</b> is the red glow film has round bright lights, so it is only set for a photo with lights in it."),
         layer: "photo",
         target: () => ($("#film-enabled").checked
-          ? '[data-film-row="grain"]'
-          : [".film-enable", "#film-stocks", "#film-emulsions"]) },
+          ? ['[data-film-row="grain"]', '[data-film-row="halation"]']
+          : [".film-enable", "#film-stocks", "#film-emulsions"]),
+        sets: filmSets("grain", "halation") },
+      PEOPLE_STEP,
     ],
   },
   // The next two are a lecture's way of grading by hue angle
-  // (youtu.be/y5BZH9uR7HE). The angles are the lecture's.
+  // (youtu.be/y5BZH9uR7HE). The angles are the lecture's; the Strengths are worked
+  // out on the photo.
   {
     id: "teal-orange",
     name: tr("Teal and orange, by hue angle"),
     desc: tr("The cinema look from two numbers, 30\u00b0 and 190\u00b0."),
     steps: [
-      { title: tr("A colour is an angle"),
-        body: tr("On the hue wheel every colour is a number. Learn these six and you can place any other: <b>red 0\u00b0</b>, <b>yellow 60\u00b0</b>, <b>green 120\u00b0</b>, <b>cyan 180\u00b0</b>, <b>blue 240\u00b0</b>, <b>magenta 300\u00b0</b>. Orange is halfway from red to yellow, so 30\u00b0. Teal is just past cyan, about 190\u00b0."),
+      openingStep({ title: tr("A colour is an angle"),
+        body: tr("On the hue wheel every colour is a number: <b>red 0\u00b0</b>, <b>yellow 60\u00b0</b>, <b>green 120\u00b0</b>, <b>cyan 180\u00b0</b>, <b>blue 240\u00b0</b>, <b>magenta 300\u00b0</b>. Orange is halfway from red to yellow, so 30\u00b0. Teal is just past cyan, about 190\u00b0."),
         layer: "photo",
-        target: "#grade-wheel" },
-      gradeStep("highlights", () => 30, { title: tr("Orange in the highlights"),
-        body: tr("Press the button below, or click the number beside <b>Hue</b> and type 30. The photo does not change yet. Then raise <b>Strength</b> until the bright areas turn warm, and stop before white walls and clouds look painted.") }),
-      gradeStep("shadows", () => 190, { title: tr("Teal in the shadows"),
-        body: tr("The same for the <b>Shadows</b>, at 190. Raise <b>Strength</b> until the dark areas lean teal and set off the orange. Go by eye: a saturation number from a Lightroom video does not carry over.") }),
-      gradeStep("shadows", null, { title: tr("Fit the teal to this photo"),
-        body: tr("Teal runs from 185 (greener) to 200 (bluer). Click the <b>Hue</b> number and step it with the up and down keys until it belongs to this scene.") }),
-      { title: tr("Compare with the original"),
-        body: tr("Hold <kbd>C</kbd> (or press and hold this button) to check against the original. If the colours are the first thing you notice, lower both Strengths."),
-        target: "#edit-compare" },
+        target: "#grade-wheel" }),
+      gradeStep("highlights", () => guideHue("highlights", 30), { title: tr("Orange in the highlights"),
+        body: tr("Orange, 30\u00b0, with <b>Strength</b> as far up as the bright areas of this photo need to turn warm. Lower it if white walls and clouds look painted.") }),
+      gradeStep("shadows", () => guideHue("shadows", 190), { title: tr("Teal in the shadows"),
+        body: tr("Teal runs from 185 (greener) to 200 (bluer), and leans the way the photo's own blues and greens do. Raise <b>Strength</b> until the dark areas set off the orange. Go by eye: a saturation number from a Lightroom video does not carry over.") }),
+      PEOPLE_STEP,
+      { ...COMPARE_STEP,
+        body: tr("Hold <kbd>C</kbd> (or press and hold this button) to check against the original. If the colours are the first thing you notice, lower both Strengths.") },
     ],
   },
   {
@@ -16071,128 +16321,19 @@ const GUIDES = [
     name: tr("Opposite colours, with a midtone"),
     desc: tr("Two hues 180\u00b0 apart, and a third between."),
     steps: [
-      gradeStep("highlights", () => 30, { title: tr("Start from one colour"),
-        body: tr("The other hues are worked out from this one. The button takes orange, 30\u00b0, but any colour on the wheel will do. Raise <b>Strength</b> until you can see it in the bright areas.") }),
+      openingStep({ title: tr("Set for you, from the photo's own colour"),
+        body: tr("The guide looks for a warm colour in the bright areas and builds on it: its opposite in the shadows, and a third between the two where it is needed. Any colour on the wheel will do to start from."),
+        layer: "photo",
+        target: "#grade-wheel" }),
+      gradeStep("highlights", () => guideHue("highlights", 30), { title: tr("Start from one colour"),
+        body: tr("The other hues are worked out from this one: the photo's own, or orange at 30\u00b0 where it has none. If you change it, set the shadows again in the next step.") }),
       gradeStep("shadows", () => gradeRelations("shadows")[0].hue, { title: tr("Its opposite in the shadows"),
-        body: tr("Opposites face each other on the wheel, so add or take away 180: orange at 30\u00b0 is answered by sky blue at 210\u00b0. Set it and raise <b>Strength</b>. This is colder than teal, and a harder contrast.") }),
+        body: tr("Opposites face each other on the wheel, so add or take away 180: orange at 30\u00b0 is answered by sky blue at 210\u00b0. This is colder than teal, and a harder contrast. To soften it, lower this <b>Strength</b> first.") }),
       gradeStep("midtones", null, { title: tr("Settle the midtones"),
-        body: tr("Both colours reach into the midtones. If it looks muddy there, or the blue stands out, pick a third colour by the wheel and raise <b>Strength</b> a little. If not, skip this.<ul><li><b>Next to highlights</b>: warm and kind to skin, a film look.</li><li><b>Halfway</b>: neutral, for scenes full of green. Go easy, green looks strong early.</li><li><b>Next to shadows</b>: teal all over and uneasy, like cross-processed film.</li></ul>") }),
-      { title: tr("If there are people"),
-        body: tr("Skin lies in the midtones, at around 30\u00b0, so a green or blue there shows on faces first. Raise <b>Skin tone</b> to hold faces and hands near their own colour whatever the grade does."),
-        layer: "photo",
-        target: portraitRows("skin_tone") },
-      { title: tr("Compare with the original"),
-        body: tr("Hold <kbd>C</kbd> (or press and hold this button) to check against the original. To soften the contrast, lower the shadows' Strength first."),
-        target: "#edit-compare" },
-    ],
-  },
-  {
-    id: "warm-subject",
-    name: tr("Warm subject, cool surroundings"),
-    desc: tr("Warm Subject mask against a cool Background."),
-    steps: [
-      { title: tr("Mask the subject"),
-        body: tr("Add an automatic <b>Subject</b> layer so you can warm the subject on its own."),
-        target: ["#mask-list", "#mask-new"],
-        action: maskAction("subject", tr("Subject")) },
-      layerStep("subject", tr("Subject"), ["temp"], { title: tr("Warm the subject"),
-        body: tr("Raise <b>Temperature</b> on the Subject layer until the subject feels warm and lit.") }),
-      { title: tr("Mask the background"),
-        body: tr("Add a separate <b>Background</b> layer for everything behind the subject."),
-        target: ["#mask-list", "#mask-new"],
-        action: maskAction("background", tr("Background")) },
-      layerStep("background", tr("Background"), ["temp"], { title: tr("Cool the surroundings"),
-        body: tr("Lower <b>Temperature</b> on the Background layer so the cool surroundings set off the warm subject.") }),
-      { title: tr("Dreamy haze"),
-        body: tr("Back on the whole photo, lower <b>Dehaze</b> below zero for a soft, dreamy atmosphere."),
-        layer: "photo",
-        target: '[data-field="dehaze"]' },
-      { title: tr("Spotlight the centre (optional)"),
-        body: tr("Optionally add a <b>Radial</b> mask, drag it over the centre on the photo, and add a touch of <b>Exposure</b> and <b>Contrast</b> to draw the eye."),
-        target: () => (isMaskKindActive("radial")
-          ? ['[data-field="exposure"]', '[data-field="contrast"]']
-          : ["#mask-list", "#mask-new"]),
-        watchFields: ["exposure", "contrast"],
-        action: {
-          note: tr("Adds and selects a Radial layer"),
-          doneNote: tr("Radial layer selected"),
-          done: () => isMaskKindActive("radial"),
-          run: guideAddRadialMask,
-        } },
-    ],
-  },
-  {
-    id: "landscape-eye",
-    name: tr("Landscape that leads the eye"),
-    desc: tr("Set hierarchy, mood and depth with tone curves."),
-    steps: [
-      { title: tr("Decide the order of attention"),
-        body: tr("Before touching any control, look at the frame and decide what should be seen <b>first</b>, <b>second</b> and <b>third</b>. Every move that follows serves that order."),
-        target: null },
-      { title: tr("Set white balance first"),
-        body: tr("Choose a cool or warm mood and set <b>Temperature</b> and <b>Tint</b> first, so every brightness choice is judged in the final colour."),
-        layer: "photo",
-        target: ['[data-field="temp"]', '[data-field="tint"]'] },
-      { title: tr("Lower Exposure for separation"),
-        body: tr("Lower <b>Exposure</b> a little so the brightest subject, such as light on water, stands out more clearly from the rest of the frame."),
-        layer: "photo",
-        target: '[data-field="exposure"]' },
-      { title: tr("Recover dynamic range"),
-        body: tr("Use <b>Highlights</b> and <b>Shadows</b> to bring back bright sky or water detail and open dark areas without flattening the scene."),
-        layer: "photo",
-        target: ['[data-field="highlights"]', '[data-field="shadows"]'] },
-      { title: tr("Shape contrast on the curve"),
-        body: tr("Steepen the main <b>RGB</b> tone curve across the tones that separate your main subjects."),
-        layer: "photo",
-        channel: "curve",
-        target: ".edit-curve-wrap" },
-      { title: tr("Tint with R, G and B curves"),
-        body: tr("Add colour to highlights, midtones or shadows with the <b>R</b>, <b>G</b> and <b>B</b> curves rather than the Colour mixer, which bands skies and water more easily."),
-        layer: "photo",
-        channel: "curve_b",
-        channels: ["curve_r", "curve_g", "curve_b"],
-        target: ["#curve-channels", ".edit-curve-wrap"] },
-    ],
-  },
-  {
-    id: "natural-portrait",
-    name: tr("Natural portrait"),
-    desc: tr("Light touch on skin and eyes; face shape last."),
-    steps: [
-      { title: tr("Remove blemishes"),
-        body: tr("Press <b>Remove blemishes</b> to clear temporary spots automatically, or use <b>Spot</b> in Heal &amp; red eye above for anything left."),
-        target: ".portrait-blemish-row" },
-      { title: tr("Soften smile lines, keep the person"),
-        body: tr("Raise <b>Wrinkles</b> lightly to soften smile lines and creases. Do not erase them, or the face looks like a different person."),
-        target: portraitRows("wrinkles") },
-      { title: tr("Soften neck lines"),
-        body: tr("Bring up <b>Neck lines</b> slightly so the neck matches the face while keeping the natural jaw shadow."),
-        target: portraitRows("neck") },
-      { title: tr("Whiten eyes sparingly"),
-        body: tr("Raise <b>Whiten eyes</b> just a little to clear redness. Very white eyes look wrong immediately."),
-        target: portraitRows("eyes") },
-      { title: tr("Watch out for aegyo-sal"),
-        body: tr("<b>Dark circles</b> lifts under-eye shadow, which can erase the aegyo-sal shading many women draw on deliberately. Keep it low or leave it at zero when makeup is there."),
-        target: portraitRows("dark_circles") },
-      { title: tr("Lift a backlit face"),
-        body: tr("If backlight leaves the face dark, add a <b>Face</b> (or <b>Skin</b>) layer and raise <b>Exposure</b> slightly. Keep it believable for the light behind them."),
-        target: () => (isAutoMaskActive("face") || isAutoMaskActive("skin")
-          ? '[data-field="exposure"]'
-          : ["#mask-list", "#mask-new"]),
-        watchFields: ["exposure"],
-        action: {
-          note: tr("Adds and selects a Face layer"),
-          doneNote: tr("Face layer selected"),
-          done: () => isAutoMaskActive("face") || isAutoMaskActive("skin"),
-          run: () => guideAddAutoMask("face"),
-        } },
-      { title: tr("Soft highlight bloom (optional)"),
-        body: tr("On the whole photo, add a little <b>Glow</b> so bright backlight blooms softly."),
-        layer: "photo",
-        target: '[data-field="glow"]' },
-      { title: tr("Face shape last"),
-        body: tr("Adjust <b>Face shape</b> last, in small amounts. Hold <kbd>C</kbd> to compare with the original so the face keeps its character."),
-        target: portraitRows(...FACE_SHAPE_KEYS) },
+        body: tr("Both colours reach into the midtones. If it looks muddy there, or the blue stands out, a third colour ties them together.<ul><li><b>Next to highlights</b>: warm and kind to skin. Set where there are people.</li><li><b>Halfway</b>: neutral. Set for scenes full of green.</li><li><b>Next to shadows</b>: teal all over and uneasy, like cross-processed film.</li></ul>") }),
+      PEOPLE_STEP,
+      { ...COMPARE_STEP,
+        body: tr("Hold <kbd>C</kbd> (or press and hold this button) to check against the original. If the colours are the first thing you notice, lower both Strengths.") },
     ],
   },
 ];
@@ -16207,7 +16348,7 @@ const guideState = {
   blemishes: new Set(),
   targetKey: "",
   busy: false,
-  auto: null,          // what an automatic guide set, and on which photo (guideFairSkin)
+  auto: null,          // what setting a guide did, and on which photo (guideSet)
   scrollTimer: null,
 };
 
@@ -16408,7 +16549,7 @@ function revealGuideStep(step) {
   // the Adjust tab opens below, and Glow would land on the Face layer.
   if (step.layer === "photo" && activeMask()) selectMask(-1);
   else if (step.layer && step.layer !== "photo" && step.layer !== "keep") {
-    selectExistingAutoMask(step.layer);
+    selectExistingGuideLayer(step.layer);
   }
   if (step.channel && curveState.channel !== step.channel) {
     curveState.channel = step.channel;
@@ -16470,6 +16611,7 @@ function showGuideStep(dir = 1) {
   $("#guide-count").textContent = `${guideState.i + 1} / ${n}`;
   $("#guide-title").textContent = step.title;
   $("#guide-body").innerHTML = step.body;
+  renderGuideSet(step);
   $("#guide-back").disabled = guideState.i === 0;
   setBtnLabel($("#guide-next"), guideState.i === n - 1 ? tr("Done") : tr("Next"));
   syncGuideAction(step);
@@ -16570,6 +16712,7 @@ function syncGuideStep() {
     renderGuideProgress();
   }
   if (step.action) syncGuideAction(step);
+  renderGuideSet(step);
   if (typeof step.target === "function") {
     const els = visibleGuideEls(step);
     const key = guideElementKey(els);
@@ -16652,7 +16795,7 @@ function bindGuides() {
     startGuide(btn.dataset.guideStart);
     // Only when Start is pressed: a guide carried to the next photo offers it on a
     // button, so that looking through photos never changes them.
-    if (guideState.guide.auto) runGuideAction();
+    runGuideAction();
   });
   $("#guide-next").addEventListener("click", () => guideStep(1));
   $("#guide-back").addEventListener("click", () => guideStep(-1));
@@ -16679,6 +16822,10 @@ function bindGuides() {
     if (guideState.guide) placeGuideSpot(visibleGuideEls(guideState.steps[guideState.i]));
   });
   $$("#edit-modal .edit-tab").forEach((tab) => ro.observe(tab));
+  // The card grows once there is something to say it set: its buttons stay in view.
+  new ResizeObserver(() => {
+    if (guideState.guide) placeGuideCard(visibleGuideEls(guideState.steps[guideState.i]));
+  }).observe($("#guide-card"));
 
   window.addEventListener("resize", () => {
     if (guideState.guide) placeGuide(visibleGuideEls(guideState.steps[guideState.i]));

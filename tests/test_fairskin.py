@@ -138,17 +138,21 @@ def opened(tmp_path, monkeypatch):
     monkeypatch.setattr(portrait, "skin_alpha", lambda faces, shape, *a: on(shape) if seen["face"] else None)
     monkeypatch.setattr(segment, "class_mask", lambda rgb, group, key=None: on(rgb.shape))
     app = server.create_app(proj / "picks.json")
-    route = next(r.endpoint for r in app.routes if getattr(r, "path", None) == "/api/edit/fair-skin")
+    route = next(r.endpoint for r in app.routes if getattr(r, "path", None) == "/api/edit/guide")
     return route, db.load(proj / "picks.json")["photos"][0]["rel_path"], proj / "picks.json", seen
+
+
+def _payload(rel, edit=None):
+    return server.GuidePayload(guide="fair-skin", rel_path=rel, edit=edit or {})
 
 
 def test_the_server_hands_back_an_edit_and_saves_nothing(opened):
     route, rel, saved, seen = opened
     was = saved.read_bytes()
-    got = route(server.EditPreviewPayload(rel_path=rel, edit={}))
-    layer = got["edit"]["masks"][got["layer"]]
+    got = route(_payload(rel))
+    [layer] = got["edit"]["masks"]
     assert layer["group"] == "skin" and layer["adj"]["tint"] > 0 and got["edit"]["exposure"] > 0.5
-    assert got["coloured"] is False and editing.normalize(got["edit"]) == got["edit"]
+    assert got["notes"] == [] and editing.normalize(got["edit"]) == got["edit"]
     assert saved.read_bytes() == was
 
 
@@ -156,9 +160,9 @@ def test_the_server_says_when_there_is_no_face_or_no_room(opened):
     route, rel, _, seen = opened
     full = [{"type": "radial", "adj": {"exposure": 0.1}}] * editing.MASK_MAX
     with pytest.raises(HTTPException) as no_room:
-        route(server.EditPreviewPayload(rel_path=rel, edit=_new(masks=full)))
-    assert no_room.value.status_code == 400
+        route(_payload(rel, _new(masks=full)))
+    assert no_room.value.status_code == 422 and "no room" in no_room.value.detail
     seen["face"] = False
     with pytest.raises(HTTPException) as no_face:
-        route(server.EditPreviewPayload(rel_path=rel, edit={}))
-    assert no_face.value.status_code == 422
+        route(_payload(rel))
+    assert no_face.value.status_code == 422 and "no face" in no_face.value.detail

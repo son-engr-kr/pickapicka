@@ -29,7 +29,7 @@ WEB = SRC / "web"
 
 # The modules whose errors and progress reach the page. The command line's own
 # (commands, link, skill, launch) are for a terminal, and stay in English.
-SERVER_MODULES = ("server", "aifill", "cluster", "exporting", "fsutil", "genfill", "hdr", "imfile", "lut",
+SERVER_MODULES = ("server", "aifill", "cluster", "exporting", "fsutil", "genfill", "guides", "hdr", "imfile", "lut",
                   "modelstore", "openeyes", "projects", "scorer", "segment", "updater")
 
 HOLE = re.compile(r"\{(\d+)\}")
@@ -245,7 +245,7 @@ def _every(el: _Element):
 
 # What a message is stored under on its way to the page, and the calls that take one.
 MESSAGE_KEYS = {"error", "message", "note", "stage", "current", "detail"}
-MESSAGE_CALLS = {"HTTPException", "progress", "progress_cb", "_fail", "notes.append"}
+MESSAGE_CALLS = {"HTTPException", "NotHere", "progress", "progress_cb", "_fail", "notes.append"}
 # Raised for the code that catches them, with a name or a path and no sentence.
 NOT_SAID = {"AssertionError", "ModelMissing", "OriginalMissing", "Stopped"}
 # Functions that return a message for another to send.

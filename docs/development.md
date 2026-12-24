@@ -55,6 +55,7 @@ uv run pytest tests/test_tones.py        # Highlights and Shadows by area, light
 uv run pytest tests/test_denoise.py      # AI denoise round a stand-in for its model
 uv run pytest tests/test_matching.py     # a series matched to one finished photo
 uv run pytest tests/test_fairskin.py     # the fair skin guide's sliders, on made-up skin under a known light
+uv run pytest tests/test_guides.py       # the other guides': subjects, light and colour, on made-up photos
 uv run python tests/test_app_entry.py    # the bundled app starting with no console
 uv run python tests/test_launch.py       # the launch intro's address and chime
 uv run pytest tests/test_updater.py     # update checks, checksums, the install scripts

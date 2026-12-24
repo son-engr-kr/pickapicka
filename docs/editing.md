@@ -1307,37 +1307,58 @@ each photo's own light, and the rest is copied.
 
 ## Guides
 
-A guide is a step-by-step walk-through of an editing method (making skin fair
-without making it pale and lifeless, building a film look, grading by hue angle,
-separating a warm subject from cool surroundings, leading the eye across a
-landscape, or retouching a natural portrait), kept in the editor so a recipe does
-not have to be remembered.
+A guide is an editing method that is set for the photo in front of you and then
+walked through step by step, so a recipe does not have to be remembered or
+worked out again on every photo.
 
-Press **Guides**, at the foot of the column of tabs, pick a guide from the list,
-and press **Start**. Each step opens the right tab and panel, highlights the
-control to use, and sits beside the adjustments panel without covering or
-dimming the photo.
+Press **Guides**, at the foot of the column of tabs, pick one from the list, and
+press **Start**. Start measures the photo and sets every slider the method uses,
+as one change that one undo takes back. Each step then opens the right tab and
+panel, highlights the control, says what to look for and what it was set to
+("Set for this photo: Exposure +0.65"), and sits beside the adjustments panel
+without covering or dimming the photo.
 
-- **It leaves the judging to you.** Where a preset puts fixed numbers on
-  a photo, a guide says what to look for while you drag the highlighted control
-  yourself and judge this frame by eye. Setup steps that create and select a
-  layer (such as an automatic Skin, Subject or Background mask) offer a **Do
-  it** button so the sliders that follow act on that layer.
-- **A hue it works out, it can set.** The two guides on hue angle, *Teal and
-  orange* (30 and 190 degrees) and *Opposite colours, with a midtone* (180 degrees
-  apart, and a third between), have a button such as **Set 30°**. That is
-  arithmetic, and shows nothing until you raise the Strength, which stays yours.
-  The opposite is worked out from the highlights as you set them, so the guide
-  works from any first colour.
-- **Fair skin sets itself.** Pressing **Start** measures the faces in the photo
-  and sets every slider the guide goes through, as one change that one undo takes
-  back; the steps are then for changing what you want different. It raises
-  **Exposure** on the whole photo until the face is lit (by two stops at most, and
-  less where more of the frame would burn out), adds a **Skin** layer or takes the
-  one there is, and on it moves Temperature and Tint together, lifts Exposure and
-  takes off a little Contrast and Saturation, then sets **Smooth skin** to at least
-  45. Everything else in the edit stays. On the next photo it waits for **Set
-  automatically**, so looking through photos never changes them.
+| Guide | What Start does |
+| --- | --- |
+| **Fair skin** | Lights the faces, then takes yellow and orange out of the skin (below). |
+| **Natural portrait** | Exposure until the face is lit, on a Face layer for whatever the rest of the photo has no room for; blemishes healed; light smoothing, wrinkles, neck, eyes and teeth; Glow with the light behind them. |
+| **Make the subject stand out** | Finds the person, animal or vehicle, lights it, and makes the rest darker, greyer and a little soft, with the ground in front darkest. |
+| **Warm subject, cool surroundings** | The same subject warmer, the rest cooler, a little haze and a soft light on them. |
+| **Landscape that leads the eye** | Exposure, bright and dark parts brought back, a curve steepest where most of the photo's tones lie, a little blue in the darks, Vibrance. |
+| **Film look** | Faded curve, green shadows, quieter yellows and greens, grain, and halation round lights. |
+| **Teal and orange** | 30 degrees in the highlights, 185 to 200 in the shadows, each as strong as this photo needs. |
+| **Opposite colours** | A warm hue the photo has, its opposite 180 degrees away, and a third between them for people or a lot of green. |
+
+- **It aims at a result, not at a number.** Where a preset puts the same values on
+  every photo, a guide has something measured on the finished picture to reach
+  (how bright the face is, how far the shadows have turned teal) and moves the
+  slider until this photo is there. What has nothing to work on is left alone, and
+  its step says so: no halation without lights, no Ground layer where there is no ground.
+- **What is yours stays yours.** A guide touches only the sliders it is about.
+  Colour guides keep the brightness, of the face where there is one. The shape of a
+  face, dark circles and a landscape's white balance are never set: their steps
+  point at them and leave them to you. On the next photo a guide waits for
+  **Set automatically**, so looking through photos never changes them.
+- **What it cannot do, it says.** A photo with no face, or no person, animal or
+  vehicle of any size, is left as it was, and the steps still work by hand. A
+  photo that is dark and was not shot in daylight, going by its aperture, shutter
+  speed and ISO, is taken for a night and not brightened.
+- **The subject** is the largest person, animal or vehicle, with one in the middle
+  counting for more. People are selected with the automatic Subject mask. Anything
+  else is an object mask, which needs a download (126 MB) that the guide offers the
+  first time.
+- **Where the aims come from.** The hue angles and the order of the steps are those
+  of the lectures the guides are made from. The brightness of a face (lightness 55)
+  and of a scene (42) are close to those of photos finished by hand, whose faces had a
+  median of 51 and whose frames had one of 40. The strength of a grade is that of the
+  Cinematic look, which turns shadows by 7.6 and highlights by 7.0 in CIELAB (medians
+  over real photos). The rest was set by eye. All of it is a place to start from. A
+  guide takes 1 to 5 seconds, the longest being the search for blemishes at full size.
+- **Fair skin** raises **Exposure** on the whole photo until the face is lit (by two
+  stops at most, and less where more of the frame would burn out), adds a **Skin**
+  layer or takes the one there is, and on it moves Temperature and Tint together,
+  lifts Exposure and takes off a little Contrast and Saturation, then sets **Smooth
+  skin** to at least 45.
 
   It aims at one skin colour (CIELAB lightness 64.5, hue 55 degrees), chosen by eye,
   for everybody in the photo and whatever their own skin is, so take it as a

@@ -36,7 +36,7 @@ from pydantic import BaseModel, Field
 from . import (
     aifill as aifill_mod, bodyshape, cameras, clickmask, clothes, db, denoise as denoise_mod, depthmask, edges,
     editing, genfill as genfill_mod, facemesh, healing as healing_mod,
-    modelstore, exifinfo, exporting, fairskin, film as film_mod, folderinfo, fsutil, hdr, imfile,
+    modelstore, exifinfo, exporting, film as film_mod, folderinfo, fsutil, guides as guides_mod, hdr, imfile,
     launch, link, looks as looks_mod, lut as lut_mod, matching, metadata as metadata_mod, openeyes,
     originals as originals_mod,
     portrait as portrait_mod, pose,
@@ -84,7 +84,6 @@ FACE_PADDING = 0.85  # crop half-side = max(w, h) * FACE_PADDING (about 70% padd
 WEB_DIR = Path(__file__).parent / "web"
 
 EDIT_PREVIEW_EDGE = 2048   # long edge the live editor previews at (cached, re-graded on drag)
-FAIR_EDGE = 640            # long edge of the frame the fair skin guide measures faces on
 EDIT_VIEW_EDGE = 2560      # long edge the full-size viewer renders edited/RAW photos at
 EDIT_BASE_CACHE_MAX = 4    # photos whose preview arrays are kept (RAW A/B benefits from >1)
 EDIT_VARIANTS_PER_PHOTO = 10  # the decodes, the denoised copy, those corrected, and a draft, fit and sharp size
@@ -177,6 +176,12 @@ class MaskReadyPayload(BaseModel):
 
 class PrefetchPayload(BaseModel):
     rel_paths: list[str]
+
+
+class GuidePayload(BaseModel):
+    guide: str
+    rel_path: str
+    edit: dict[str, Any] = {}
 
 
 class EditPreviewPayload(BaseModel):
@@ -1856,6 +1861,31 @@ def _scaled_to(frame: np.ndarray, edge: int) -> np.ndarray:
     return frame if scale >= 1.0 else cv2.resize(
         frame, (max(1, int(w * scale)), max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
 
+
+
+def _guide_photo(ctx: "AppContext", rel_path: str, edit: dict[str, Any]) -> guides_mod.Photo:
+    """A photo as the guides measure it: small, with its lens corrected as `edit` has it."""
+    small = ctx.get_fit_base(rel_path, edit, guides_mod.EDGE)
+    h, w = small.shape[:2]
+
+    def render(trial: dict[str, Any]) -> np.ndarray:
+        return editing.render(small, trial, optics=False, geometry=False, with_watermark=False,
+                              **_render_inputs(ctx, rel_path, trial))
+
+    def covers(layer: dict[str, Any]) -> np.ndarray:
+        # A layer that changes nothing is not looked for, so it is asked for as if it did.
+        used = {**layer, "adj": {**layer["adj"], "exposure": 1.0}}
+        return editing.mask_alpha(layer, h, w, auto=ctx.auto_fields(rel_path, {**edit, "masks": [used]}))
+
+    def subject() -> guides_mod.Subject | None:
+        plain = render({**edit, "masks": [], "portrait": None})
+        return guides_mod.subject_of(objects_mod.detect_in(plain[..., ::-1], guides_mod.SUBJECTS, guides_mod.SURE), w, h)
+
+    def blemishes() -> list[dict[str, Any]]:
+        return ctx.blemishes(rel_path, edit)
+
+    return guides_mod.Photo(render, portrait_mod.skin_alpha(ctx.faces_for(rel_path, edit), small.shape),
+                            covers, subject, blemishes, guides_mod.daylight(ctx.photo_meta(rel_path)))
 
 
 def _project_cover(project_dir: Path, photos: list[dict[str, Any]]) -> str | None:
@@ -5340,30 +5370,23 @@ def create_app(initial_db_path: Path | None = None, lifespan: Any = None) -> Fas
             raise HTTPException(status_code=404, detail="photo not found")
         return {"edit": editing.auto_tone(ctx.get_corrected_base(payload.rel_path, payload.edit))}
 
-    @app.post("/api/edit/fair-skin")
-    def fair_skin(payload: EditPreviewPayload) -> dict[str, Any]:
-        """The edit with the fair skin guide's sliders set for this photo, measured on
-        its faces (see `fairskin`). Returned, not saved: the guide goes through them.
-        `layer` is the Skin layer's place, and `coloured` says the light's colour was
-        too strong to take out."""
+    @app.post("/api/edit/guide")
+    def set_guide(payload: GuidePayload) -> dict[str, Any]:
+        """The edit with a guide's sliders set for this photo, measured on it (see
+        `guides`). Returned, not saved: the guide goes through them. `notes` name what the
+        person should know of it, for the page to say."""
         _require_loaded()
         rel = payload.rel_path
         if ctx.photo_index.get(rel) is None:
             raise HTTPException(status_code=404, detail="photo not found")
+        if payload.guide not in guides_mod.GUIDES:
+            raise HTTPException(status_code=400, detail=f"no such guide: {payload.guide}")
         e = editing.upgrade(payload.edit)
-        if fairskin.layer_of(e) is None and len(e["masks"]) >= editing.MASK_MAX:
-            raise HTTPException(status_code=400, detail=f"no room for a Skin layer ({editing.MASK_MAX} layers)")
-        base = ctx.get_corrected_base(rel, e)
-        small = _scaled_to(base, FAIR_EDGE)
-        skin = portrait_mod.skin_alpha(ctx.faces_for(rel, e), small.shape)
-        inputs = _render_inputs(ctx, rel, e)
-        layer = ctx.auto_fields(rel, {**e, "masks": [fairskin.new_layer()]})
-        inputs["auto"] = {**(inputs["auto"] or {}), **(layer or {})}
-        found = None if skin is None else fairskin.fit(e, skin, lambda trial: editing.render(
-            small, trial, optics=False, geometry=False, with_watermark=False, **inputs))
-        if found is None:
-            raise HTTPException(status_code=422, detail="no face large enough to measure in this photo")
-        return {"edit": ctx.fitted(rel, found.edit), "layer": found.layer, "coloured": found.coloured}
+        try:
+            got = guides_mod.fit(payload.guide, e, _guide_photo(ctx, rel, e))
+        except guides_mod.NotHere as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        return {"edit": ctx.fitted(rel, got.edit), "notes": got.notes}
 
     @app.post("/api/edit/burn-shuffle")
     def burn_shuffle(payload: AutoTonePayload) -> dict[str, Any]:
