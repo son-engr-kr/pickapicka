@@ -5436,7 +5436,7 @@ function setGradeZone(zone) {
 function renderGradePanel() {
   const touched = GRADE_ZONES.filter((z) => gradeZoneTouched(z.k)).length;
   $("#grade-summary-state").textContent =
-    touched ? `${touched} zone${touched > 1 ? "s" : ""}` : "";
+    touched ? plural(touched, "zone") : "";
   $$("#grade-zones .grade-zone").forEach((b) => {
     b.classList.toggle("active", b.dataset.gradeZone === gradeState.zone);
     b.classList.toggle("touched", gradeZoneTouched(b.dataset.gradeZone));
@@ -5543,8 +5543,8 @@ function renderHslPanel() {
   // Only the colours something is done to, as the server keeps them.
   const picked = currentPoints().filter((q) => HSL_FIELDS.some((f) => r1(q[f.k]) !== 0)).length;
   $("#hsl-summary-state").textContent = [
-    touched ? `${touched} band${touched > 1 ? "s" : ""}` : "",
-    picked ? `${picked} colour${picked > 1 ? "s" : ""}` : "",
+    touched ? plural(touched, "band") : "",
+    picked ? plural(picked, "colour") : "",
   ].filter(Boolean).join(tr(", "));
   $("#hsl-bands").innerHTML = HSL_BANDS.map((b) =>
     `<button type="button" class="hsl-band${b.k === hslState.band ? " active" : ""}` +
